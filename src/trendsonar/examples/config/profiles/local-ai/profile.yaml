@@ -1,0 +1,11 @@
+# Profile identity — see src/trendsonar/config.py for the keys.
+# `language` (optional) overrides settings.yaml > digest.language for this profile.
+display_name: "Local AI"
+
+features:
+  - model_rankings     # model notoriety block, mentions extracted from the corpus
+  - machine_inventory  # installed Ollama models passed to the synthesis prompt
+
+email:
+  subject: "Local AI — {date}"
+  recipient: "you@example.com"   # used when delivery.method is smtp

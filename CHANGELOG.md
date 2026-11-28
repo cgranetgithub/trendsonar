@@ -1,0 +1,53 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
+project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0.0,
+a minor version may change the configuration format; such changes are listed here.
+
+## [0.1.0] - Unreleased
+
+First public release.
+
+### Added
+
+- **Pipeline** orchestrated with LangGraph, one run per profile: `collect` (RSS feeds, plus
+  optional search) → `dedup` (articles already delivered, near-duplicate titles) → `filter`
+  (light local LLM score, kept articles stored in a sliding-window corpus) → `fulltext`
+  (local full-text extraction with trafilatura, verified extractive excerpts) → `synthesize`
+  (balanced selection over publication days and sources, heavy local LLM, Markdown to HTML)
+  → `grounding` (independent sources per trend claim, figures absent from the cited article;
+  deterministic) → `send`.
+- **Digest memory and rigor rules** added by the code to every synthesis prompt: headings of
+  the last digests sent, so a trend already developed is not repeated.
+- **Resilience contract**: each node degrades the run instead of killing it, articles are
+  marked seen only after a successful delivery, a degraded digest still goes out with its run
+  log, email delivery is retried, and an exception outside the nodes sends an alert and
+  exits with an error. A preflight waits for Ollama and checks that the configured models exist.
+- **Optional features** declared per profile in `profile.yaml > features`: `accounts`
+  (deterministic signals on followed companies), `regulatory` (verified regulatory deadlines
+  with a countdown), `model_rankings` (model notoriety weighted by freshness, extracted from
+  the corpus) and `machine_inventory` (installed Ollama models passed to the synthesis).
+- **Delivery** by `smtp` (STARTTLS or implicit TLS, certificate verified, credentials in
+  `.env`) or `file` (the archived HTML digest is the delivery). Every digest is also archived
+  as HTML and Markdown.
+- **Digest language** chosen in `settings.yaml > digest.language`, overridable per profile.
+- **CLI** `trendsonar` with `run` (`--profile`, `--force`, `--dry-run`), `check` (configuration,
+  credentials, Ollama and models), `init` (scaffolds a configuration from the packaged
+  examples), `daemon` (scheduler mode for troubleshooting) and `audit-report`; `--home` and
+  `TRENDSONAR_HOME` select the configuration and data folders, XDG folders otherwise.
+- **Configuration validation** listing every problem with its file before a run.
+- **Packaged examples**: neutral `settings.yaml` and three example profiles (`security`,
+  `general-ai`, `local-ai`), copied by `trendsonar init`.
+- **SSRF guard**: full-text fetching refuses non-`http(s)` URLs and hosts resolving to
+  non-public addresses, on every redirect hop.
+- **Optional SearXNG search** (`search.enabled`, off by default) against a local instance,
+  with protections against false multiples (same story relayed by several sites, press
+  releases, republishers); a deployment in `deploy/searxng/`.
+- **Optional audit** (`audit.enabled`, off by default): a frontier model rereads the digest
+  and its corpus and rates it on five criteria, with a diagnosis per pipeline stage; it can
+  neither edit nor block the digest. Backends `claude_cli` and `api`; ratings over time with
+  `trendsonar audit-report`.
+- **systemd user units** in `deploy/systemd/`: a template service and example weekly timers.
+- Offline test suite (network cut during the run) and CI running pytest and ruff.

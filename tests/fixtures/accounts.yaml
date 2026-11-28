@@ -1,0 +1,86 @@
+# Test fixture for the accounts node (business variant: "Signals on your accounts").
+#
+# Every company below is FICTITIOUS. Each entry exists to exercise one matching rule of
+# src/trendsonar/nodes/accounts.py; the comment next to it says which. Same structure as a real
+# accounts.yaml (see src/trendsonar/nodes/accounts.py).
+#
+# Fields:
+#   name     — name shown in the digest, and first name searched for in articles
+#   aliases  — other spellings searched for (acronym, short name, brand name)
+#   kind     — target, fund, network, competitor
+#   priority — High / Medium / Low; used to sort the block
+#   context  — if present, the article must ALSO contain one of these words
+
+settings:
+  max_age_days: 21
+  max_signals: 15
+
+# Shared context list, through a YAML anchor as real files do.
+_health_software: &health_software
+  - santé
+  - healthtech
+  - health
+  - medtech
+  - logiciel
+  - software
+
+accounts:
+  # Plain whole-word name: must not match "Quilloran" nor "Quilloraenergy".
+  - name: "Quillora"
+    kind: target
+    priority: High
+  # Accented name: English headlines write it "Varenia".
+  - name: "Varénia"
+    kind: target
+    priority: High
+  # Fund found through its short alias.
+  - name: "Morvelle Capital Partners"
+    aliases: ["Morvelle"]
+    kind: fund
+    priority: High
+  # Common word as a company name: context required.
+  - name: "Resonance"
+    kind: target
+    priority: High
+    context: [cancer, oncologie, télésurveillance, santé, health]
+  # Common word (a fruit) as a company name: context required.
+  - name: "Clementine"
+    kind: target
+    priority: High
+    context: [dyslexie, dyslexia, santé]
+  # Ubiquitous public co-investor: only health/software deals count.
+  - name: "Publinvest"
+    kind: fund
+    priority: High
+    context: *health_software
+  # Fund whose name contains "LBO": the name alone must not be an event.
+  - name: "LBO Atlantique"
+    kind: fund
+    priority: High
+  # Name with "&": the parent group alone ("Barlow & Barlow") is not this account.
+  - name: "Barlow & Barlow Ventures – BBV"
+    aliases: ["BBV", "Barlow & Barlow Ventures"]
+    kind: fund
+    priority: Low
+  # Medium priority: sorted after the High accounts.
+  - name: "Talvane Partners"
+    aliases: ["Talvane"]
+    kind: fund
+    priority: Medium
+  # Padding entries, so the file has the size of a small real list.
+  - name: "Orbelis Software"
+    kind: target
+    priority: Medium
+  - name: "Nexaril"
+    kind: target
+    priority: Low
+  - name: "Cobaltine Conseil"
+    kind: competitor
+    priority: Low
+  - name: "Réseau Ardoise"
+    kind: network
+    priority: Medium
+  # An entry without a name is skipped by compile_accounts.
+  - name: ""
+    kind: target
+    priority: Low

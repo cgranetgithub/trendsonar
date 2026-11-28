@@ -1,0 +1,44 @@
+# Environnement Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# Credentials
+.env
+
+# A checkout used as its own trendsonar home (config/ and data/ at the root): your
+# configuration and data stay out of git. The shipped examples live in
+# src/trendsonar/examples/config/ (copied by `trendsonar init`).
+/config/
+/data/
+
+# Local data (cache, DB, generated reports)
+data/db/
+data/reports/
+data/archive/
+
+# Logs
+*.log
+
+# Claude Code: .claude/ is versioned (working method shared by all sessions),
+# except machine-specific config and the subagents' worktrees
+.claude/settings.local.json
+.claude/worktrees/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/

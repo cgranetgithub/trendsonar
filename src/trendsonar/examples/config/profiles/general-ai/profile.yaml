@@ -1,0 +1,9 @@
+# Profile identity — see src/trendsonar/config.py for the keys.
+# `language` (optional) overrides settings.yaml > digest.language for this profile.
+display_name: "General AI"
+
+features: []
+
+email:
+  subject: "General AI — {date}"
+  recipient: "you@example.com"   # used when delivery.method is smtp

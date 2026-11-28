@@ -1,0 +1,33 @@
+# trendsonar's local SearXNG instance, as a systemd USER unit — see README.md.
+#
+# A systemd unit rather than a docker-compose.yml: the `docker compose` plugin is not
+# installed on the server, and the trendsonar timers are already user units.
+# With "linger" enabled for your user (loginctl enable-linger), so the unit starts at boot without an open session.
+#
+# Installation: see deploy/searxng/README.md (symlink + daemon-reload + enable).
+
+[Unit]
+Description=Local SearXNG for trendsonar (complementary search)
+Documentation=file://%h/trendsonar/deploy/searxng/README.md
+
+[Service]
+# A container left over from a hard stop would hold the name: remove it first.
+# The "-" tolerates failure when it does not exist.
+ExecStartPre=-/usr/bin/docker rm -f searxng-trendsonar
+# - 127.0.0.1 only: a single client, the pipeline, and the anti-bot limiter is
+#   disabled in settings.yml. Never publish this port on the network.
+# - The secret key comes from deploy/searxng/.env (not versioned, see the README).
+# - Pinned image version: "latest" changes every day, and a format change
+#   in the JSON API would break collection. Bump the version by hand, then check
+#   `uv run pytest tests/test_search.py` and a `trendsonar run`.
+ExecStart=/usr/bin/docker run --rm --name searxng-trendsonar \
+    -p 127.0.0.1:8888:8080 \
+    --env-file %h/trendsonar/deploy/searxng/.env \
+    -v %h/trendsonar/deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro \
+    searxng/searxng:2026.9.23-dcf1d477a
+ExecStop=/usr/bin/docker stop searxng-trendsonar
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target

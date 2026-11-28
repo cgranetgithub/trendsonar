@@ -1,0 +1,8 @@
+# Blank issues are disabled: every issue starts from a template.
+# Security problems must not be reported as issues: use the repository's private
+# vulnerability reporting, see SECURITY.md. The bug report template repeats this at the top.
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/cgranetgithub/trendsonar/security/advisories/new
+    about: Please do not open a public issue for a security problem; see SECURITY.md.

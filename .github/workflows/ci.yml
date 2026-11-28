@@ -1,0 +1,69 @@
+# Continuous integration — tests and lint on every PR and every push to main.
+#
+# Why (external review of 07/10/2026): the repository no longer has human review, the PR is
+# reviewed by the very session that wrote it. This workflow is the only independent safety net. It
+# would have blocked the send_alert NameError (ruff F821), which stayed invisible for a month.
+#
+# No secrets, no network in the tests (tests/conftest.py cuts sockets), no
+# LLM call: the suite runs in ~1 s, the cost in Actions minutes is negligible.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      # One failing Python version must not hide the result of the other
+      fail-fast: false
+      matrix:
+        # Every version declared in pyproject.toml's classifiers
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      # Pinned versions, published more than two weeks before 07/10/2026
+      - uses: astral-sh/setup-uv@v10.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Dependencies (test + audit, as locally)
+        run: uv sync --extra test --extra audit
+
+      - name: Tests
+        run: uv run pytest -q
+
+      # "F" errors only (undefined names, unused imports…): these are bugs,
+      # not style. ruff is not a project dependency, uvx runs it separately.
+      - name: Lint (ruff, F rules)
+        run: uvx ruff@0.14.0 check src tests --select F
+
+      # The examples are data files inside the package: `trendsonar init` copies them from
+      # the installed wheel. A packaging change that drops them would only show up on a
+      # fresh install, so the wheel is built and inspected here.
+      - name: Wheel (build, packaged examples present)
+        run: |
+          uv build --wheel --out-dir dist
+          uv run python -c "
+          import glob, sys, zipfile
+          wheels = glob.glob('dist/trendsonar-*.whl')
+          if len(wheels) != 1:
+              sys.exit(f'expected one wheel, found {wheels}')
+          names = zipfile.ZipFile(wheels[0]).namelist()
+          base = 'trendsonar/examples/config/'
+          wanted = [base + 'settings.yaml', base + '.env.example'] + [
+              f'{base}profiles/{p}/{f}.yaml'
+              for p in ('security', 'general-ai', 'local-ai')
+              for f in ('profile', 'sources', 'prompts')]
+          missing = [w for w in wanted if w not in names]
+          if missing:
+              sys.exit(f'missing from {wheels[0]}: {missing}')
+          print(f'{wheels[0]}: {len(names)} files, the {len(wanted)} example files present')
+          "

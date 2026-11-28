@@ -1,0 +1,154 @@
+ollama:
+  base_url: "http://localhost:11434"
+  model_filter: "qwen3.5:9b"       # fast article scoring (filter node)
+  model_synthesize: "qwen3.8:27b"  # writing the final digest (synthesize node)
+                                   # Chosen on 06/09/2026: Artificial Analysis
+                                   # intelligence index 41.4 versus 29.0
+                                   # for qwen3.6:27b, at equal size. Measured at 32K
+                                   # context: 17 GB, 100% GPU, where qwen3.6:27b
+                                   # took 25 GB and spilled 12% onto the CPU.
+  # Context window allocated to the synthesis model. Ollama pre-allocates the KV cache for
+  # it at load time: weights + KV cache must fit in VRAM, or generation spills to RAM and
+  # drops from ~30 to ~4 tokens/s. 32K fits a 27B model on 24 GB; lower it on a smaller
+  # card. It must hold the prompt (~3K), the thinking (~5K) and the answer (~1K).
+  num_ctx_synthesize: 32768
+
+# How the digest reaches its reader.
+#   smtp — an email, through any SMTP server. Credentials come from the environment
+#          (EMAIL_SENDER, EMAIL_PASSWORD in .env — template: .env.example), the recipient from each
+#          profile's profile.yaml.
+#   file — no email: the digest is the HTML archive written under the data directory
+#          (reports/{profile}/{date}.html). Useful to try trendsonar without an SMTP account.
+# Either way, articles are marked « seen » only once delivery succeeded.
+delivery:
+  method: file         # start with file; switch to smtp once .env holds the credentials
+  smtp:
+    host: "smtp.gmail.com"
+    port: 587
+    security: starttls   # starttls (port 587) | ssl (port 465)
+
+pipeline:
+  max_articles_per_source: 8     # cap per source — keeps a prolific source from monopolizing the digest
+  max_articles_for_synthesis: 50 # max articles sent to the synthesis LLM (top scores of the corpus)
+  synthesis_window_days: 14      # sliding corpus window (days) — wider = better convergences
+  min_articles_for_synthesis: 5  # below this threshold: no digest generated, avoids hallucinating on a single article
+
+  # Number of INDEPENDENT sources required before a claim may be presented as a
+  # trend. Two posts from the same blog count as one source.
+  # See the doctrine at the top of CLAUDE.md: we look for underlying trends, not news.
+  # Raising this threshold makes digests rarer and safer — that is the intended direction.
+  min_sources_per_trend: 3
+
+  # Maximum number of articles from the SAME source in the corpus sent to the synthesis LLM.
+  # On 10/09/2026, Nature Machine Learning took 13 of the 50 general-ai slots, while
+  # the digest counted them — rightly — as a single source. A quarter of the synthesis
+  # budget went to a source that weighs as one in the convergence count.
+  max_per_source_in_synthesis: 5
+
+  # PUBLICATION horizon over which the selection is spread, in days. The collection window
+  # (synthesis_window_days) says what we discovered recently; this horizon says how deep
+  # into the news we want to see a trend settle in. Six weeks: wide enough
+  # for an underlying movement to take shape, bounded enough that a year-old post,
+  # dragged along by a poorly maintained RSS feed, does not claim a slot all by itself.
+  synthesis_content_days: 42
+
+# Counter-review of the digest by a frontier model — DISABLED by default.
+#
+# The pipeline stays 100% local as long as `enabled` is false: the node is not even
+# added to the graph. Two backends:
+#   - "claude_cli" (default): headless Claude Code (`claude -p`), logged in with your own
+#     Claude subscription — nothing billed per call, it counts against the plan's usage
+#     limits. The login expires about monthly (`claude auth status --text`); the audit warns
+#     in the run report 10 days before, then `/login` in Claude Code on the server.
+#   - "api": the Anthropic SDK (`uv sync --extra audit`) with ANTHROPIC_API_KEY in .env or
+#     `ant auth login`, billed to an Anthropic Console organization (API usage is never
+#     charged to a claude.ai plan; Max includes monthly API credits that can be linked to a
+#     Console organization). Required if the digests ever go to third parties.
+#
+# What this sends off the server: the digest; the titles, sources, briefs and full text
+# (capped at 8,000 characters per article) of the corpus, all already public; and the
+# synthesis instructions as sent — profile prompt, rigor rules, headings of the previous
+# digests and, for local-ai, the inventory of the machine's Ollama models.
+audit:
+  enabled: false
+  backend: "claude_cli"     # claude_cli (subscription) | api (Console billing)
+  claude_bin: "claude"      # full path if `claude` is not on the systemd user PATH
+  model: "claude-opus-5-5"
+  max_web_searches: 6      # cap on web searches per audit — bounds the cost
+  # Output cap, thinking included: Claude Opus 5.5 always thinks, and thinking is billed
+  # and counted as output. 8,000 would cut the verdict off on a full-text corpus.
+  max_tokens: 32000        # backend "api" only: Claude Code manages its own output cap
+  timeout_s: 900           # a review of ~60k tokens with web search takes several minutes
+  # Prices per million tokens, to compute the real cost of each audit (backend "api") or
+  # its API list-price equivalent (backend "claude_cli", shown as covered by the plan).
+  # Here and not in the code: they change without notice, and a wrong figure in a
+  # report is worse than no figure at all.
+  pricing:
+    input_per_mtok: 4.0       # Claude Opus 5.5, Anthropic docs as of 2026-11
+    output_per_mtok: 20.0
+    web_search_per_1k: 10.0   # web searches are billed separately from tokens
+
+# Complementary search via a local SearXNG instance — DISABLED by default.
+#
+# RSS feeds are a fixed list: they cannot tell whether a topic is seen ELSEWHERE.
+# A few queries per profile (`search_queries` in sources.yaml) add articles
+# from other outlets, which then go through the whole pipeline (dedup, filter score, corpus).
+# The goal is diversity of independent sources, not freshness.
+#
+# Prerequisite: the deploy/searxng/ instance running (see its README). Instance missing
+# or unreachable → a ⚠️ line in the log, and the run continues with the RSS feeds alone.
+search:
+  # Needs the deploy/searxng/ instance (see its README). Turning it on or off breaks
+  # nothing: with false, the pipeline uses the RSS feeds only.
+  enabled: false
+  base_url: "http://localhost:8888"
+  # "news" category only: measured on 07/10/2026, "general" returned SEO pages,
+  # LinkedIn posts and no date on 29 results.
+  categories: "news"
+  time_range: "month"       # day | week | month | year — a month covers the synthesis horizon
+  results_per_query: 10     # results read per query (roughly a first page)
+  max_articles: 15          # TOTAL cap on articles brought in by search, per run
+  # Articles from a single domain, at most. One: each domain counts as one voice, as the
+  # grounding node assumes, and an aggregator republishing three press releases does not
+  # weigh three times.
+  max_per_source: 1
+  timeout_s: 20             # per query — SearXNG itself waits ~3 s for its engines
+  pause_s: 2                # between two queries: engines quickly suspend bursts
+  # Domains that are not media, or not independent media: we want no results
+  # from them. msn.com republishes other outlets' articles under its own domain —
+  # keeping it would count the same piece twice, once at the author's, once
+  # at MSN (seen in the 07/10/2026 run).
+  exclude_domains:
+    - msn.com
+    - linkedin.com
+    - youtube.com
+    - facebook.com
+    - x.com
+    - twitter.com
+    - instagram.com
+    - tiktok.com
+    - reddit.com
+    - pinterest.com
+  # URL patterns of press releases: a vendor announcement is not an article,
+  # even when hosted by a newspaper (freep.com/press-release/…, measured on 07/10/2026).
+  # Wire services are written without extension: prnewswire.co.uk showed up on the
+  # first try, where "prnewswire.com" would have let it through.
+  exclude_url_patterns:
+    - "/press-release"
+    - "/pressrelease"
+    - "prnewswire."
+    - "businesswire."
+    - "globenewswire."
+    - "einpresswire."
+    - "accessnewswire."
+
+digest:
+  # Language the digest is written in — the only user-facing language setting. Code,
+  # prompts, logs and email chrome are English. A profile can override it with a
+  # `language:` key in its profile.yaml.
+  language: "en"
+  # Used ONLY by `trendsonar daemon`, a troubleshooting mode. Normally scheduling comes from
+  # the weekly systemd timers (deploy/systemd/trendsonar@*.timer) and this value is ignored.
+  schedule_hour: 7
+  # Time zone of schedule_hour in daemon mode; empty = the machine's local time zone.
+  timezone: ""

@@ -1,0 +1,430 @@
+import argparse
+import sys
+import time
+from datetime import date
+
+import httpx
+from dotenv import load_dotenv
+
+from trendsonar.config import ConfigError, feature_warnings, list_profiles, load_profile
+from trendsonar.paths import EXAMPLES_HOME, Paths, profile_paths, resolve
+from trendsonar.graph import build_graph
+from trendsonar.state import WatchState
+from trendsonar.nodes.send import make_send_node
+from trendsonar.nodes.synthesize import _render_html, _save_report
+
+
+# Maximum time to wait for Ollama to answer at the start of the run, in seconds.
+#
+# Why: the timers are *user* units and `ollama.service` is a *system* unit.
+# A user service cannot be ordered after a system service, so the `After=ollama.service` /
+# `After=network-online.target` directives of the .service file have no effect.
+# With `Persistent=true`, a missed slot (server off) is caught up a few seconds after the
+# boot — before Ollama has loaded and before DNS answers.
+# Observed on 2026-09-04: local-ai run launched 7 s after the boot, Ollama unreachable,
+# the week's digest lost. We therefore wait on the Python side rather than the systemd side.
+# (The review of 2026-10-07 showed that these runs at boot mostly came from a `Requires=`
+# in the timers, which launched ALL profiles at every startup — removed.
+# The wait remains necessary: `Persistent=true` always catches up a missed slot.)
+OLLAMA_WAIT_TIMEOUT_S  = 300
+OLLAMA_WAIT_INTERVAL_S = 10
+
+
+def wait_for_ollama(base_url: str) -> set[str] | None:
+    """
+    Poll GET /api/tags until Ollama answers, within the timeout limit.
+    Returns the set of installed models, or None if Ollama never answered.
+
+    Ollama exposes the installed models on /api/tags. A name without an explicit tag
+    (e.g. "bge-m3") appears there as "bge-m3:latest".
+    """
+    deadline = time.monotonic() + OLLAMA_WAIT_TIMEOUT_S
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            resp = httpx.get(f"{base_url}/api/tags", timeout=10)
+            resp.raise_for_status()
+            models = {m["name"] for m in resp.json().get("models", [])}
+            if attempt > 1:
+                print(f"[preflight] Ollama available after {attempt} attempts")
+            return models
+        except Exception as e:
+            if time.monotonic() >= deadline:
+                print(f"[preflight] Ollama still unreachable after "
+                      f"{OLLAMA_WAIT_TIMEOUT_S}s ({attempt} attempts): {e}")
+                return None
+            if attempt == 1:
+                print(f"[preflight] Ollama unreachable ({e}) — "
+                      f"waiting up to {OLLAMA_WAIT_TIMEOUT_S}s…")
+            time.sleep(OLLAMA_WAIT_INTERVAL_S)
+
+
+def check_models(profile: dict) -> list[str]:
+    """
+    Check BEFORE launching the pipeline that the configured models (model_filter,
+    model_synthesize) are really installed in Ollama. Returns the list of missing names.
+
+    Why: on 2026-07-25, qwen3.5:9b was deleted from Ollama (model housekeeping) and the
+    pipeline ran for 5 weeks producing empty digests, with no visible error.
+    A missing model is not an error "of one article": the whole run is invalid, so better
+    to know before the pipeline starts.
+
+    Ollama unreachable is treated as a missing model (same consequence), but after a wait:
+    when the server starts, Ollama takes a few tens of seconds to answer.
+    A model that is really absent will not install itself: no useful wait.
+    """
+    ollama_cfg = profile["settings"]["ollama"]
+    wanted = [ollama_cfg["model_filter"], ollama_cfg["model_synthesize"]]
+
+    installed = wait_for_ollama(ollama_cfg["base_url"])
+    if installed is None:
+        return [f"Ollama unreachable at {ollama_cfg['base_url']} "
+                f"after waiting {OLLAMA_WAIT_TIMEOUT_S}s"]
+
+    def is_installed(name: str) -> bool:
+        return name in installed or (":" not in name and f"{name}:latest" in installed)
+
+    return [name for name in wanted if not is_installed(name)]
+
+
+def send_alert(profile: dict, profile_name: str, run_date: str, missing: list[str]):
+    """
+    Send an alert email (in place of the digest) when a model is missing.
+    The user reads emails, not the systemd journal: the alert must arrive through the
+    same channel as the digest. The report is also archived in data/reports/ like a normal
+    digest.
+
+    The retries are those of the send node (SEND_RETRY_DELAYS_S): the first cause of alert
+    is a run right after the boot, when DNS is not yet resolving.
+    """
+    items = "\n".join(f"- `{m}`" for m in missing)
+    note = (
+        f"## ⚠️ Run cancelled — Ollama model(s) not found\n\n{items}\n\n"
+        f"The pipeline was not launched so as not to consume today's articles "
+        f"without being able to score them. Check `ollama list` and settings.yaml, "
+        f"then reinstall the model (`ollama pull <name>`) or change the config."
+    )
+    html = _render_html(note, run_date, 0, profile_name, display_name=profile.get("display_name"))
+    # `force` comes from the profile (set by run()): the variable does not exist in this
+    # scope, and its absence made the alert crash on a NameError — the "model not found"
+    # email never went out (review of 2026-10-07, regression of 2026-09-07).
+    _save_report(html, run_date, profile_name, profile.get("force", False),
+                 reports_dir=profile_paths(profile).reports(profile_name))
+
+    # The send node catches its errors and retries itself: we read its return value to know
+    # whether it went out. Best effort: otherwise, the systemd journal and the archived
+    # report remain the only traces. The service exits with an error, visible in
+    # `systemctl --user`.
+    result = make_send_node(profile)({"digest_html": html, "run_date": run_date,
+                                      "errors": [], "run_log": []})
+    if result.get("errors"):
+        print(f"[{profile_name}] Alert email definitively not sent")
+
+
+def send_failure(profile: dict, profile_name: str, run_date: str, exc: Exception, trace: str):
+    """
+    "Run interrupted" email when the pipeline raises an uncaught exception.
+
+    Same channel as the digest, for the same reason as send_alert: the user reads
+    emails, not journalctl. If the send fails despite the send node's retries, the systemd
+    journal keeps the full trace.
+    """
+    # The trace is put in an indented code block: _md_to_html escapes it, nothing is interpreted
+    last_lines = "\n".join("    " + line for line in trace.strip().splitlines()[-12:])
+    note = (
+        f"## ❌ Run interrupted — {type(exc).__name__}\n\n"
+        f"The pipeline stopped on an unexpected error: {exc}\n\n"
+        f"No article was marked as seen: they will all be picked up again on the next run.\n\n"
+        f"End of the trace (full in `journalctl --user -u trendsonar@{profile_name}`):\n\n"
+        f"{last_lines}"
+    )
+    html = _render_html(note, run_date, 0, profile_name, display_name=profile.get("display_name"))
+    _save_report(html, run_date, profile_name, profile.get("force", False),
+                 reports_dir=profile_paths(profile).reports(profile_name))
+    try:
+        make_send_node(profile)({"digest_html": html, "run_date": run_date,
+                                 "errors": [], "run_log": []})
+    except Exception as send_exc:
+        print(f"[{profile_name}] \"Run interrupted\" email not sent: {send_exc}")
+
+
+def run(profile_name: str, force: bool = False, dry_run: bool = False,
+        paths: Paths | None = None):
+    """
+    Run the complete pipeline for a given profile.
+    - force=True: bypasses the SQLite dedup (useful to test without waiting for the next day)
+    Exits with an error code (visible in systemd) if an Ollama model is missing.
+
+    An invalid configuration exits before anything else, without an email: the delivery
+    settings themselves may be what is wrong. The message names each file and key.
+    """
+    try:
+        profile = load_profile(profile_name, paths)
+    except (ConfigError, ValueError) as e:
+        print(f"[{profile_name}] ❌ {e}", file=sys.stderr)
+        sys.exit(2)
+    # --dry-run implies --force: a test does not consume the dedup, and marks nothing as seen
+    profile["force"] = force or dry_run  # passed to the dedup and send nodes via the profile dict
+    profile["dry_run"] = dry_run         # send does not send; archives always "-force-"
+    run_date = date.today().isoformat()
+
+    # Preflight check: does Ollama answer, and do the configured models exist?
+    missing = check_models(profile)
+    if missing:
+        print(f"[{profile_name}] ❌ Ollama model(s) not found: {missing} — run cancelled")
+        send_alert(profile, profile_name, run_date, missing)
+        sys.exit(1)
+
+    graph = build_graph(profile)
+
+    # Initial state of the graph — most fields are filled in by the successive nodes
+    initial: WatchState = {
+        "profile": profile_name,
+        "articles_raw": [],
+        "articles_filtered": [],
+        "articles_scored": [],
+        "digest_html": "",
+        "digest_md": "",
+        "audit": {},
+        "grounding": [],
+        "figures": [],
+        "report_path": "",
+        "corpus": [],
+        "run_date": run_date,
+        "errors": [],
+        "regulatory_context": "",
+        "regulatory_prompt": "",
+        "run_log": [],
+    }
+
+    print(f"[{profile_name}] Starting — {initial['run_date']}")
+    try:
+        result = graph.invoke(initial)
+    except Exception as e:
+        # Last safety net. Each node catches its own errors, but an exception outside their
+        # try (bug, corrupted database) used to kill the run silently: no email, nothing but
+        # the systemd journal, which the user does not read. No article is marked as seen
+        # (only `send` does that, after a successful send): they will all come back on the
+        # next run.
+        import traceback
+        trace = traceback.format_exc()
+        print(f"[{profile_name}] ❌ Run interrupted: {e}\n{trace}")
+        send_failure(profile, profile_name, run_date, e, trace)
+        sys.exit(1)
+
+    # Full log in systemd: the digest only shows the nodes executed before it, so `send`
+    # never appears there. Here, we see the whole pipeline.
+    for entry in result.get("run_log", []):
+        print(f"[{profile_name}] {entry['icon']} {entry['node']}: "
+              f"{entry['summary']} ({entry['duration_s']:.1f}s)")
+
+    if result["errors"]:
+        print(f"[{profile_name}] Errors: {result['errors']}")
+
+    # The digest covers the sliding-window corpus, not only the articles kept today: the
+    # old count displayed "0 articles in the digest" for runs that had in fact sent a
+    # 50-article digest.
+    n_corpus = len(result.get("corpus") or [])
+    n_new = len(result.get("articles_filtered") or [])
+    print(f"[{profile_name}] Done — digest over {n_corpus} corpus articles "
+          f"({n_new} kept today).")
+
+    # A digest written but never sent is a failure of the run, not a detail of the log.
+    # On 2026-10-12, the security send failed on DNS and the service ended "Finished":
+    # nothing in `systemctl --user --failed` showed it.
+    # Exact prefix: "email sent but marking failed" is not a failed send.
+    # (Must match the error message built in src/trendsonar/nodes/send.py.)
+    if any(e.startswith("send: delivery to") for e in result["errors"]):
+        sys.exit(1)
+
+
+def check(profile_names: list[str], paths: Paths) -> int:
+    """
+    Validate the configuration without running anything: settings, profile files, feature
+    data files, SMTP credentials, and — one attempt, no wait — Ollama and its models.
+    Prints one line per problem; returns the process exit code (0 = ready to run).
+    """
+    import os
+
+    print(f"Configuration: {paths.config_dir} ({paths.origin})")
+    print(f"Data:          {paths.data_dir}")
+    print(f"Credentials:   {paths.dotenv}" + ("" if paths.dotenv.is_file() else " (absent)"))
+    if not paths.settings_file.is_file():
+        print(f"❌ {paths.settings_file}: file not found")
+        return 1
+    names = profile_names or list_profiles(paths)
+    if not names:
+        print(f"❌ no profile found in {paths.profiles_dir}")
+        return 1
+
+    failed = False
+    settings = None
+    for name in names:
+        try:
+            profile = load_profile(name, paths)
+        except (ConfigError, ValueError) as e:
+            failed = True
+            print(f"❌ {name}: {e}")
+            continue
+        settings = profile["settings"]
+        warnings = feature_warnings(profile)
+        features = ", ".join(profile["features"]) or "none"
+        print(f"{'⚠️ ' if warnings else '✅'} {name}: {len(profile['sources'])} feeds, "
+              f"features: {features}")
+        for w in warnings:
+            print(f"   ⚠️ {w}")
+
+    if settings is None:
+        return 1
+    if settings["delivery"]["method"] == "smtp":
+        missing = [v for v in ("EMAIL_SENDER", "EMAIL_PASSWORD") if not os.environ.get(v)]
+        if missing:
+            failed = True
+            print(f"❌ delivery smtp: environment variable(s) not set: {', '.join(missing)} "
+                  f"(put them in {paths.dotenv}; `trendsonar init` ships a .env.example)")
+    ollama = settings["ollama"]
+    try:
+        resp = httpx.get(f"{ollama['base_url']}/api/tags", timeout=5)
+        resp.raise_for_status()
+        installed = {m["name"] for m in resp.json().get("models", [])}
+        for key in ("model_filter", "model_synthesize"):
+            name = ollama[key]
+            if name not in installed and f"{name}:latest" not in installed:
+                failed = True
+                print(f"❌ ollama: {key} `{name}` is not installed (ollama pull {name})")
+    except Exception as e:
+        failed = True
+        print(f"❌ ollama: unreachable at {ollama['base_url']} — {e}")
+    print("❌ configuration not ready" if failed else "✅ configuration ready")
+    return 1 if failed else 0
+
+
+def init(paths: Paths) -> int:
+    """
+    Create a configuration folder from the examples shipped in the package. Never overwrites:
+    a folder that already holds anything is someone's configuration (a settings.yaml, or
+    customized profiles waiting for one), so nothing is copied into it.
+    """
+    import shutil
+
+    target = paths.config_dir
+    if target.exists() and any(target.iterdir()):
+        print(f"❌ {target} is not empty — nothing copied. "
+              f"Edit what is there, or move the folder away to start again.")
+        return 1
+    source = EXAMPLES_HOME / "config"
+    shutil.copytree(source, target, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    paths.data_dir.mkdir(parents=True, exist_ok=True)
+    profiles = ", ".join(list_profiles(paths))
+    print(f"✅ Configuration created in {target} ({paths.origin})\n"
+          f"   Profiles: {profiles}\n"
+          f"   Data:     {paths.data_dir}\n"
+          f"Next steps:\n"
+          f"   1. ollama pull the two models named in {paths.settings_file}\n"
+          f"   2. trendsonar check\n"
+          f"   3. trendsonar run --profile security   (the digest is written under "
+          f"{paths.data_dir / 'reports'})\n"
+          f"   For email delivery: copy {target / '.env.example'} to {paths.dotenv}, fill it in,\n"
+          f"   then set delivery.method: smtp")
+    return 0
+
+
+def daemon(profile_name: str, paths: Paths):
+    """
+    Troubleshooting mode: an APScheduler loop that runs the profile EVERY DAY at
+    digest.schedule_hour. It does NOT reproduce a weekly schedule — the systemd timers of
+    deploy/systemd/ are the normal route; this is a fallback for a machine without them.
+    """
+    from apscheduler.schedulers.blocking import BlockingScheduler
+
+    try:
+        profile = load_profile(profile_name, paths)
+    except (ConfigError, ValueError) as e:
+        print(f"[{profile_name}] ❌ {e}", file=sys.stderr)
+        sys.exit(2)
+    digest_cfg = profile["settings"].get("digest") or {}
+    hour = digest_cfg.get("schedule_hour", 7)
+
+    # No time zone configured → APScheduler uses the machine's local time zone.
+    scheduler = BlockingScheduler(timezone=digest_cfg.get("timezone") or None)
+    scheduler.add_job(run, "cron", args=[profile_name],
+                      kwargs={"paths": paths}, hour=hour, minute=0)
+    print(f"[{profile_name}] Scheduler active — DAILY run at {hour}:00 "
+          f"(fallback mode: the normal route is a systemd timer)")
+    try:
+        scheduler.start()
+    except KeyboardInterrupt:
+        print("\nStopping.")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    home_help = ("Folder holding config/, data/ and .env (default: $TRENDSONAR_HOME, then the "
+                 "current directory if it holds config/settings.yaml, then "
+                 "~/.config/trendsonar + ~/.local/share/trendsonar)")
+    # Accepted before or after the command. The subcommand copy must not have a default:
+    # argparse would overwrite `trendsonar --home X run` with the subcommand's None.
+    home = argparse.ArgumentParser(add_help=False)
+    home.add_argument("--home", default=argparse.SUPPRESS, help=home_help)
+
+    parser = argparse.ArgumentParser(
+        prog="trendsonar",
+        description="Detects the underlying trends of a domain from RSS feeds, with open-weight "
+                    "LLMs through Ollama.")
+    parser.add_argument("--home", default=None, help=home_help)
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    run_p = sub.add_parser("run", parents=[home], help="Run the pipeline once for a profile")
+    run_p.add_argument("--profile", required=True, help="Profile name (a folder of <config>/profiles)")
+    run_p.add_argument("--force", action="store_true",
+                       help="Ignore the « seen » state (re-run without waiting for new articles)")
+    run_p.add_argument("--dry-run", action="store_true",
+                       help="Whole pipeline, nothing delivered, nothing marked seen "
+                            "(implies --force, archive set apart)")
+
+    check_p = sub.add_parser("check", parents=[home],
+                             help="Validate the configuration, credentials and Ollama")
+    check_p.add_argument("--profile", help="Only this profile (default: all)")
+
+    sub.add_parser("init", parents=[home],
+                   help="Create a configuration folder from the shipped examples")
+
+    daemon_p = sub.add_parser("daemon", parents=[home],
+                              help="Troubleshooting: run a profile every day at digest.schedule_hour")
+    daemon_p.add_argument("--profile", required=True)
+
+    # Its own options (--last, --details, --json…) are passed through to audit_report.main.
+    sub.add_parser("audit-report", parents=[home], add_help=False,
+                   help="Audit ratings over time (options: trendsonar audit-report --help)")
+    return parser
+
+
+def main(argv: list[str] | None = None):
+    parser = build_parser()
+    args, extra = parser.parse_known_args(argv)
+    if extra and args.command != "audit-report":
+        parser.error(f"unrecognized arguments: {' '.join(extra)}")
+    paths = resolve(args.home)
+    # Credentials (EMAIL_SENDER, EMAIL_PASSWORD…) from the configuration's own .env — never
+    # from a file found by walking up from the code (see paths.py). Variables already set in
+    # the environment win.
+    if paths.dotenv.is_file():
+        load_dotenv(paths.dotenv, override=False)
+
+    if args.command == "check":
+        sys.exit(check([args.profile] if args.profile else [], paths))
+    if args.command == "init":
+        sys.exit(init(paths))
+    if args.command == "run":
+        run(args.profile, force=args.force, dry_run=args.dry_run, paths=paths)
+    elif args.command == "daemon":
+        daemon(args.profile, paths)
+    elif args.command == "audit-report":
+        from trendsonar import audit_report
+        home = ["--home", args.home] if args.home else []
+        sys.exit(audit_report.main(home + extra))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,29 @@
+[Unit]
+Description=trendsonar — weekly digest, profile %i
+# Started ONLY by its timer (trendsonar@<profile>.timer). Timers must NOT
+# carry `Requires=trendsonar@<profile>.service`: on a timer, Requires= starts the service
+# at the same time as the timer, hence at every boot and every `enable --now`. Until
+# 07/10/2026, all profiles ran this way in parallel at every machine start
+# (three digests on a Tuesday, 06/10), and enabling a timer started a run.
+# These are *user* units: they cannot be ordered after `ollama.service`,
+# which is a *system* unit — the directive would be silently ignored. With
+# `Persistent=true`, a missed slot is caught up a few seconds after boot, hence
+# before Ollama and DNS are ready. The waiting is done in Python: see
+# `wait_for_ollama()` in src/trendsonar/main.py. Do not rely on systemd ordering here.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# The `trendsonar` command installed by `uv tool install --editable <checkout>` lives in
+# ~/.local/bin. It must exist before the first timer fires: otherwise systemd fails at exec
+# (203/EXEC) before any trendsonar code runs, and no alert email can go out. Configuration
+# and data are resolved by trendsonar/paths.py (TRENDSONAR_HOME, else ~/.config/trendsonar and
+# ~/.local/share/trendsonar); uncomment the Environment line to point at another home.
+#Environment=TRENDSONAR_HOME=%h/trendsonar
+ExecStart=%h/.local/bin/trendsonar run --profile %i
+StandardOutput=journal
+StandardError=journal
+# No [Install] section: the unit is never enabled on its own, the timer triggers
+# it. (User= and WantedBy=multi-user.target, present before 07/10/2026, have no
+# effect on a user unit.)

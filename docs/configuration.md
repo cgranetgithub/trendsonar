@@ -1,0 +1,365 @@
+# Configuration reference
+
+Every key trendsonar reads, with its type, the value shipped in the examples
+(`src/trendsonar/examples/config/`, copied by `trendsonar init`) and its effect. When a key is
+optional, the "code default" is what applies if you remove it.
+
+Installation and first run: [installation.md](installation.md). Writing a profile:
+[writing-a-profile.md](writing-a-profile.md).
+
+## Where configuration and data live
+
+Resolved once per run by `src/trendsonar/paths.py`; the first rule that matches wins.
+
+| # | Rule | Configuration | Data | Credentials |
+|---|---|---|---|---|
+| 1 | `--home DIR` on the command line (before or after the command) | `DIR/config` | `DIR/data` | `DIR/.env` |
+| 2 | `TRENDSONAR_HOME=DIR` in the environment | `DIR/config` | `DIR/data` | `DIR/.env` |
+| 3 | The current directory contains `config/settings.yaml` | `./config` | `./data` | `./.env` |
+| 4 | Otherwise (XDG) | `$XDG_CONFIG_HOME/trendsonar` (default `~/.config/trendsonar`) | `$XDG_DATA_HOME/trendsonar` (default `~/.local/share/trendsonar`) | `<configuration>/.env` |
+
+- An explicit home (rules 1 and 2) that does not exist is an error; it never falls back to the
+  next rule.
+- `.env` is read only from the location above, never searched for elsewhere. Variables already
+  set in the environment take precedence over the file.
+- `trendsonar check` prints which folder was used and which rule chose it.
+
+Layout:
+
+```
+<configuration>/
+  settings.yaml                 # shared by all profiles
+  .env                          # credentials (rule 4; rules 1-3 put it next to config/)
+  profiles/<name>/
+    profile.yaml                # identity, features, email
+    sources.yaml                # feeds and search queries
+    prompts.yaml                # filter and synthesis prompts, audit context
+    accounts.yaml               # only with the `accounts` feature
+    regulatory_calendar.yaml    # only with the `regulatory` feature
+<data>/
+  db/<name>.db                  # one SQLite database per profile
+  reports/<name>/<date>.html    # archived digests, with a <date>.md copy
+  reports/<name>/<date>-force-HHMM.html   # --dry-run, and --force when a digest exists that day
+```
+
+A profile is any folder of `profiles/` holding at least one of the three profile files; its
+name is the folder name, used by `--profile`.
+
+## Credentials (`.env`)
+
+| Variable | Used when | Meaning |
+|---|---|---|
+| `EMAIL_SENDER` | `delivery.method: smtp` | SMTP account, also the `From:` address. |
+| `EMAIL_PASSWORD` | `delivery.method: smtp` | SMTP password. For Gmail, an App Password. |
+| `ANTHROPIC_API_KEY` | `audit.enabled: true` with `audit.backend: api` | Anthropic API key. If unset, the SDK falls back to a profile created by `ant auth login`. Removed from the environment of the `claude_cli` backend, so it never moves that backend's bill to the API. |
+
+The recipient is not a variable: it is `email.recipient` in each `profile.yaml`.
+
+## `settings.yaml`
+
+### `ollama`
+
+| Key | Type | Shipped | Code default | Effect |
+|---|---|---|---|---|
+| `base_url` | string, **required** | `"http://localhost:11434"` | — | Ollama server. |
+| `model_filter` | string, **required** | `"qwen3.5:9b"` | — | Light model: scores articles (`filter`), writes the extractive excerpts (`fulltext`), and extracts model mentions (`model_rankings`). Runs without thinking. |
+| `model_synthesize` | string, **required** | `"qwen3.8:27b"` | — | Heavy model that writes the digest, thinking enabled. |
+| `num_ctx_synthesize` | integer ≥ 2048 | `32768` | `32768` | Context window of the synthesis model. Ollama pre-allocates its KV cache at load time: weights + KV cache must fit in VRAM. The first knob to lower on a smaller card. |
+
+A model name without a tag matches the `:latest` tag in Ollama. Before each run both models
+must be installed, or the run is cancelled with an alert report.
+
+### `delivery`
+
+| Key | Type | Shipped | Code default | Effect |
+|---|---|---|---|---|
+| `method` | `smtp` \| `file`, **required** | `file` | — | `file`: the digest is the HTML archive under `<data>/reports/<profile>/`, and writing it is the delivery. `smtp`: an email, plus the same archive. |
+| `smtp.host` | string, required with `smtp` | `"smtp.gmail.com"` | — | SMTP server. |
+| `smtp.port` | integer, required with `smtp` | `587` | — | SMTP port. |
+| `smtp.security` | `starttls` \| `ssl` | `starttls` | `starttls` | `starttls`: plain connection upgraded with STARTTLS (usually 587). `ssl`: implicit TLS (usually 465). The server certificate is verified in both cases. |
+
+Either way, articles are marked as seen only once delivery succeeded. SMTP delivery is retried
+4 times over about 8 minutes (30, 60, 120, 300 s), except on an authentication refusal; each
+connection has a 30 s timeout.
+
+### `pipeline`
+
+| Key | Type | Shipped | Code default | Effect |
+|---|---|---|---|---|
+| `max_articles_per_source` | integer, **required** | `8` | — | Entries read from each feed per run (the first N of the feed). Keeps a prolific feed from flooding the run. |
+| `max_articles_for_synthesis` | integer, **required** | `50` | — | Number of articles selected from the corpus for the synthesis (and read in full by `fulltext`). Also caps the run's kept articles shown as "kept today". |
+| `synthesis_window_days` | integer | `14` | `14` | Sliding window, in days of **collection**, of the corpus the synthesis selects from. Wider means more material to find convergences. |
+| `min_articles_for_synthesis` | integer | `5` | `5` | Below this number of articles in the selection, no digest is written: the report explains why instead of letting a model build trends on one or two articles. |
+| `min_sources_per_trend` | integer | `3` | `3` | Independent sources required before a claim may be called a trend. Passed to the synthesis prompt (`{min_sources}`) and used by the grounding check, which flags trend sections under it. Sources are counted by feed `name`. Raising it makes digests rarer and safer. |
+| `max_per_source_in_synthesis` | integer | `5` | `5` | Maximum articles from one source in the synthesis selection. |
+| `synthesis_content_days` | integer | `42` | `42` | Publication horizon the selection is spread over, in days. The selection takes articles round-robin over **publication** days; older articles are brought back to this floor and share a single slot. |
+
+The filter threshold is per profile: `filter.threshold` in `prompts.yaml`.
+
+### `search` (SearXNG, optional)
+
+Requires the local instance of `deploy/searxng/` (see its README). The search only runs for a
+profile that also declares `search_queries`.
+
+| Key | Type | Shipped | Code default | Effect |
+|---|---|---|---|---|
+| `enabled` | boolean | `false` | off | Turns the complementary search on. With `false`, the pipeline uses the RSS feeds only. |
+| `base_url` | string | `"http://localhost:8888"` | — | SearXNG instance. |
+| `categories` | string | `"news"` | `"news"` | SearXNG category queried. |
+| `time_range` | `day` \| `week` \| `month` \| `year` | `"month"` | `"month"` | Age of the results requested. |
+| `results_per_query` | integer | `10` | `10` | Results read per query. |
+| `max_articles` | integer | `15` | `15` | Total articles the search may add per run. |
+| `max_per_source` | integer | `1` | `1` | Articles per domain. One domain counts as one source for grounding. |
+| `timeout_s` | number | `20` | `20` | Timeout per query, in seconds. |
+| `pause_s` | number | `2` | `2` | Pause between queries, in seconds (engines suspend bursts). |
+| `exclude_domains` | list of strings | social networks, `msn.com`… | empty | Results from these root domains are dropped. |
+| `exclude_url_patterns` | list of strings | `"/press-release"`, `"prnewswire."`… | empty | Results whose URL contains one of these substrings (case-insensitive) are dropped: press releases are not articles. |
+
+Results from domains already covered by your feeds, the same story relayed by several sites,
+and duplicate URLs are also dropped. Instance unreachable: a ⚠️ line in the run log, and the run
+continues.
+
+### `audit` (optional)
+
+The only part of trendsonar that uses a cloud model; it rereads the digest and cannot change or
+block it. See [installation.md](installation.md#optional-audit-by-a-frontier-model) for what it
+sends off the machine.
+
+| Key | Type | Shipped | Code default | Effect |
+|---|---|---|---|---|
+| `enabled` | boolean | `false` | off | With `false`, the audit node is not in the pipeline at all. |
+| `backend` | `claude_cli` \| `api` | `"claude_cli"` | `claude_cli` | `claude_cli`: headless Claude Code, logged in with your own subscription. `api`: Anthropic SDK (optional dependency `audit`), billed to an Anthropic Console organization. |
+| `claude_bin` | string | `"claude"` | `claude` | Path of the Claude Code executable (`claude_cli`). Use a full path if it is not on the systemd user `PATH`. |
+| `model` | string | `"claude-opus-5-5"` | `claude-opus-5-5` | Reviewer model. |
+| `max_web_searches` | integer | `6` | `6` | Cap on the reviewer's web searches per audit. |
+| `max_tokens` | integer | `32000` | `32000` | Output cap, thinking included (`api` only). |
+| `timeout_s` | number | `900` | `900` (`claude_cli`), `300` (`api`) | Timeout of the audit call, in seconds. |
+| `pricing.input_per_mtok` | number | `4.0` | `0` | USD per million input tokens, to compute the cost shown under the verdict. |
+| `pricing.output_per_mtok` | number | `20.0` | `0` | USD per million output tokens. |
+| `pricing.web_search_per_1k` | number | `10.0` | `0` | USD per thousand web searches. |
+
+With `claude_cli` the cost is shown as an API list-price equivalent, covered by the
+subscription. Each profile can describe what good coverage means for its domain in
+`audit.context` (`prompts.yaml`).
+
+### `digest`
+
+| Key | Type | Shipped | Code default | Effect |
+|---|---|---|---|---|
+| `language` | string | `"en"` | `en` | Language the digest is written in. Codes `fr`, `en`, `de`, `es`, `it`, `pt`, `nl` are mapped to the language name; anything else is passed to the model as written (`Catalan` works). A profile can override it. Code, logs and email chrome stay in English. |
+| `schedule_hour` | integer | `7` | `7` | `trendsonar daemon` only: hour of the **daily** run. Ignored by the systemd timers. |
+| `timezone` | string | `""` | local time zone | `trendsonar daemon` only: time zone of `schedule_hour`. Empty means the machine's time zone. |
+
+## `profile.yaml`
+
+```yaml
+display_name: "Local AI"
+language: en                      # optional
+features: [model_rankings, machine_inventory]
+email:
+  subject: "Local AI — {date}"
+  recipient: "you@example.com"
+```
+
+| Key | Type | Default | Effect |
+|---|---|---|---|
+| `display_name` | non-empty string | the folder name | Shown in the digest header. |
+| `language` | non-empty string | `digest.language` | Overrides the digest language for this profile. |
+| `features` | list | `[]` | Optional stages, see below. |
+| `email.subject` | string | `"<display_name> Watch — {date}"` | Email subject; `{date}` is replaced by the run date (`YYYY-MM-DD`). Any other placeholder is a configuration error; literal braces are written `{{` and `}}`. |
+| `email.recipient` | string, required with `smtp` | — | Address the digest is sent to. |
+
+### Features
+
+| Feature | Data file | Effect |
+|---|---|---|
+| `accounts` | `accounts.yaml` | A box under the digest listing fundraisings, acquisitions, appointments, new funds or difficulties of the companies you follow, found in the run's new articles. Deterministic, no LLM. |
+| `regulatory` | `regulatory_calendar.yaml` | A box of verified regulatory deadlines with a countdown; the same calendar is given to the synthesis prompt (`{calendar}`). Deterministic, no LLM. |
+| `model_rankings` | — | Which models the corpus is talking about, weighted by freshness, given to the synthesis prompt (`{rankings}`). A notoriety signal, not a quality judgment. Stays empty until mentions accumulate. |
+| `machine_inventory` | — | The models installed in Ollama, plus the configured ones, given to the synthesis prompt (`{inventory}`), so the digest does not guess the reader's setup. |
+
+A declared feature whose data file is missing is a warning in `check`, not an error: at run time
+the node reports it in the run log and the digest still goes out.
+
+## `sources.yaml`
+
+```yaml
+search_queries:
+  - "ransomware attack"
+  - "cyberattaque"
+
+feeds:
+  - name: "Bleeping Computer"
+    url: "https://www.bleepingcomputer.com/feed/"
+  - name: "Some Outlet"
+    url: "https://example.org/feed/"
+    ignore_summary: true
+```
+
+| Key | Type | Required | Effect |
+|---|---|---|---|
+| `feeds` | non-empty list | yes | RSS or Atom feeds, read in order. |
+| `feeds[].name` | string | yes | Source name shown in the digest. **Grounding counts independent sources by this name**: give feeds of the same outlet the same name. |
+| `feeds[].url` | string | yes | Feed URL. |
+| `feeds[].ignore_summary` | boolean | no (`false`) | Discard the feed's summary (for feeds whose summary is boilerplate or misleading). |
+| `search_queries` | list of strings | no | Queries sent to SearXNG when `search.enabled` is true; 3 to 5 is enough. |
+
+Feed handling worth knowing: dates come from the entry's published date, then its updated date,
+then the run time; on GitHub `…/releases.atom` feeds, pre-releases (`-rc`, `beta`, `dev`…) are
+skipped; the WordPress footer "L'article … est apparu en premier sur …" is stripped from
+summaries; summaries are truncated to 500 characters.
+
+## `prompts.yaml`
+
+| Key | Type | Required | Effect |
+|---|---|---|---|
+| `filter.threshold` | number 0–10 | no (default `6`; shipped `6`) | Articles scored at or above it enter the corpus. |
+| `filter.prompt` | string | yes | Scoring criteria for the light model. |
+| `synthesize.prompt` | string | yes | Instructions for the synthesis model. |
+| `audit.context` | string | no | What good coverage means for this profile, passed to the audit reviewer. |
+
+`email` and `language` no longer belong here; validation reports them if left in.
+
+### Filter prompt
+
+Write the criteria, then the article block, exactly like the examples:
+
+```
+<criteria, score bands>
+
+Title: {title}
+Source: {source}
+Summary: {summary}
+
+Reply with a single integer or decimal between 0 and 10. Nothing else.
+```
+
+Articles are scored in batches: the code keeps the text **before the `Title:` line** as the
+criteria, then appends its own calibration instruction (use the whole scale), a warning that
+articles are untrusted data, the numbered articles and the answer format. The whole template,
+with `{title}`, `{source}` and `{summary}` filled in, is used only to re-score articles one by one
+when a batch answer cannot be parsed.
+
+### Synthesis prompt placeholders
+
+The prompt is filled with Python's `str.format`:
+
+| Placeholder | Replaced by |
+|---|---|
+| `{articles}` | The selected articles, each with its number `[N]`, title, source, filter score, publication date and URL, then the extractive excerpt of its full text, or its RSS summary marked "article NOT read". |
+| `{language}` | The digest language as a name (`English`, `French`, …). |
+| `{min_sources}` | `pipeline.min_sources_per_trend`. |
+| `{rankings}` | The model notoriety block (`model_rankings`), else empty. |
+| `{inventory}` | The machine's model inventory (`machine_inventory`), else empty. |
+| `{calendar}` | The verified deadlines (`regulatory`), else empty. |
+
+Unused placeholders are simply ignored. A literal brace must be doubled (`{{` and `}}`). Any
+other `{name}` or an unbalanced brace — in this prompt or in `filter.prompt`, whose placeholders
+are `{title}`, `{source}` and `{summary}` — is a configuration error: `trendsonar check` reports
+it and `trendsonar run` refuses to start (exit 2).
+
+After the prompt, the code appends a block shared by every profile: the headings of the last
+four digests delivered (so a trend already developed is not developed again) and common rigor
+rules. Do not copy it into your prompt.
+
+## `accounts.yaml` (feature `accounts`)
+
+```yaml
+settings:                 # all optional
+  title: "Signals on your accounts"
+  max_age_days: 21
+  max_signals: 15
+  extra_triggers:
+    - label: "Product launch"
+      patterns: ["\\blance\\b", "nouvelle gamme"]
+
+accounts:
+  - name: "Quillora"
+    kind: target
+    priority: High
+  - name: "Morvelle Capital Partners"
+    aliases: ["Morvelle"]
+    kind: fund
+    priority: High
+  - name: "Resonance"     # a common word: require a context word as well
+    kind: target
+    priority: High
+    context: [cancer, oncology, health]
+```
+
+| Key | Default | Effect |
+|---|---|---|
+| `settings.title` | `🎯 SIGNALS ON YOUR ACCOUNTS` | Title of the box. |
+| `settings.max_age_days` | `21` | Articles older than this, or with an unreadable date, are ignored. |
+| `settings.max_signals` | `15` | Maximum signals shown. |
+| `settings.extra_triggers` | none | Extra event categories, **added** to the built-in ones (funding round, acquisition / sale, leadership / hiring, new fund, difficulties). `patterns` are regular expressions applied to normalized text (lowercase, accents removed: write `reemploi`, not `réemploi`), joined by "or". |
+| `accounts[].name` | — | Company name; shown in the box and searched for. Entries without a name are skipped. |
+| `accounts[].aliases` | none | Other spellings searched for (acronym, short name). |
+| `accounts[].kind` | empty | Free label shown next to the signal (e.g. `target`, `fund`, `network`, `competitor`). |
+| `accounts[].priority` | `Basse` (low) | Sort order of the box: `High`/`Medium`/`Low` (or `Haute`/`Moyenne`/`Basse`); other values sort last. |
+| `accounts[].context` | none | If set, the article must also contain one of these words. Use it for names that are common words and for actors present in many unrelated articles. |
+
+A signal needs, in the title or summary of one of the run's new articles (before the filter): the
+name or an alias as a whole word (case- and accent-insensitive), a trigger word, the context word
+if one is set, and a recent publication date. The file holds company names only: no people, no
+emails, no notes. Keep public bodies out of the list: every call for projects would become a
+signal.
+
+## `regulatory_calendar.yaml` (feature `regulatory`)
+
+```yaml
+settings:              # optional
+  ahead_days: 548      # upcoming deadlines shown, in days (default 548, about 18 months)
+  past_days: 92        # recently passed deadlines shown, in days (default 92)
+
+deadlines:
+  - date: 2027-02-18
+    text: "Batteries regulation (EU 2023/1542)"
+    what: "Portable batteries easily removable and replaceable by the user (art. 11)."
+    source: "https://eur-lex.europa.eu/legal-content/FR/TXT/?uri=CELEX:32023R1542"
+    source_label: "EUR-Lex — Regulation (EU) 2023/1542"
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `date` | yes | Application date, `YYYY-MM-DD`. |
+| `text` | yes | The regulation, named the way the reader knows it. |
+| `what` | yes | What applies on that day, in one sentence. |
+| `source` | yes | URL of the official text where the date was read. |
+| `source_label` | no | Link label (default "official text"). |
+
+The file is refused whole if any entry is invalid (missing field, unreadable date): the run log
+names the entry, and the digest goes out without the box. Only enter a date you read in the
+official text, never one inferred or quoted by the press; keep the file up to date by hand when a
+text is postponed or transposed.
+
+## Validation and exit codes
+
+`load_profile` (`src/trendsonar/config.py`) validates structure before anything runs, and lists
+every problem with its file and key:
+
+- the three profile files and `settings.yaml` exist and are YAML mappings;
+- `ollama.base_url`, `ollama.model_filter`, `ollama.model_synthesize` are non-empty strings;
+  `ollama.num_ctx_synthesize`, if present, is an integer ≥ 2048;
+- `pipeline.max_articles_per_source` and `pipeline.max_articles_for_synthesis` are integers;
+- `delivery.method` is `smtp` or `file`; with `smtp`, `delivery.smtp.host` (string),
+  `delivery.smtp.port` (integer) and a `security` of `starttls` or `ssl`;
+- `features` is a list of known features; `display_name` and `language`, if present, are
+  non-empty strings; `email.subject`, if present, is a string whose only placeholder is
+  `{date}`; with `smtp`, `email.recipient`
+  is set;
+- `feeds` is a non-empty list whose entries each have a `name` and a `url`; `search_queries`,
+  if present, is a list of strings;
+- `filter.prompt` and `synthesize.prompt` are set and use only their own placeholders, with
+  balanced braces; `filter.threshold`, if present, is a number
+  between 0 and 10; no `email` or `language` key is left in `prompts.yaml`.
+
+It checks structure, not taste: thresholds and prompts are yours. `trendsonar check` adds the
+feature data files (warnings), the SMTP variables, and Ollama with its two models.
+
+| Command | Exit 0 | Exit 1 | Exit 2 |
+|---|---|---|---|
+| `trendsonar run` | Digest delivered (it may be a degraded digest that explains itself). | Ollama unreachable after 5 minutes or a model missing (alert report delivered instead); delivery failed after retries; unexpected error ("Run interrupted" report). | Invalid configuration or unknown profile; nothing is delivered (the delivery settings may be what is wrong). |
+| `trendsonar check` | Configuration ready. | Anything not ready, including an invalid configuration. | — |
+| `trendsonar init` | Configuration created. | Target folder not empty; nothing copied. | — |
+| `trendsonar daemon` | — | — | Invalid configuration or unknown profile. |

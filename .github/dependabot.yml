@@ -1,0 +1,21 @@
+# Dependabot — automatic updates of Python dependencies (resolved by uv).
+# Dependabot reads pyproject.toml + uv.lock and opens one PR per available update.
+# The PRs do not merge on their own: checked from a Claude session, then auto-merge
+# (see CLAUDE.md, Git & contribution workflow section).
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "sunday"           # PRs arrive before the first digest of the week (Monday)
+      time: "06:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 5
+    groups:
+      # A single PR for minor and patch updates — avoids 10 PRs a week.
+      # Major updates stay in separate PRs (possible API changes).
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+    commit-message:
+      prefix: "chore(deps)"

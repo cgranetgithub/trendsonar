@@ -1,0 +1,27 @@
+# Minimal SearXNG configuration for trendsonar.
+#
+# SearXNG is a self-hosted metasearch engine: it queries several public engines and aggregates
+# their results, with no API key or subscription. trendsonar uses it to broaden its
+# collection beyond each profile's fixed RSS feeds (see `search:` in your settings.yaml and
+# the complementary search section of CLAUDE.md).
+#
+# We start from SearXNG's default settings and change only what is necessary.
+
+use_default_settings: true
+
+server:
+  # The secret key is NOT in this file, which is versioned: SearXNG reads it from the
+  # SEARXNG_SECRET environment variable, which takes precedence over this value. See
+  # deploy/searxng/README.md to generate it.
+  secret_key: "replaced-by-SEARXNG_SECRET"
+  # The anti-bot limiter protects a public instance. Here the instance listens only on
+  # 127.0.0.1 and has a single client, the pipeline: the limiter would block its bursts of
+  # requests without protecting anything.
+  limiter: false
+  image_proxy: false
+
+search:
+  # The JSON API is disabled by default in SearXNG; trendsonar needs it.
+  formats:
+    - html
+    - json

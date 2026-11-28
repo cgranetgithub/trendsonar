@@ -1,0 +1,60 @@
+# Complementary search queries (SearXNG), read only if `search.enabled`
+# is true in settings.yaml. See src/trendsonar/nodes/search.py.
+#
+# Broad queries that describe a THEME, not an event: the goal is to see whether
+# a topic is covered by media our feeds do not read, not to follow the news.
+# Three to five queries are enough — each additional query risks getting the engines
+# suspended, and the `search.max_articles` cap bounds the contribution anyway.
+search_queries:
+  - "ransomware attack"
+  - "zero-day vulnerability exploited"
+  - "software supply chain attack"
+  - "cyberattaque"
+
+feeds:
+  - name: "Bleeping Computer"
+    url: "https://www.bleepingcomputer.com/feed/"
+
+  - name: "The Hacker News"
+    url: "https://feeds.feedburner.com/TheHackersNews"
+
+  - name: "Krebs on Security"
+    url: "https://krebsonsecurity.com/feed/"
+
+  - name: "SANS ISC"
+    url: "https://isc.sans.edu/rssfeed_full.xml"
+
+  - name: "CERT-FR"
+    url: "https://www.cert.ssi.gouv.fr/feed/"
+
+  - name: "Dark Reading"
+    url: "https://www.darkreading.com/rss.xml"
+
+  - name: "Wired Security"
+    url: "https://www.wired.com/feed/category/security/latest/rss"
+
+  - name: "Schneier on Security"
+    url: "https://www.schneier.com/feed/atom/"
+
+  - name: "PortSwigger Research"
+    # Daily Swig discontinued (unreadable feed): replaced by PortSwigger Research on 07/10/2026
+    url: "https://portswigger.net/research/rss"
+
+  - name: "SecurityWeek"
+    url: "https://feeds.feedburner.com/Securityweek"
+
+  - name: "The Record"
+    url: "https://therecord.media/feed"
+
+  - name: "Ars Technica Security"
+    # URL fixed on 07/10/2026 (feeds.arstechnica.com: 404)
+    url: "https://arstechnica.com/security/feed/"
+
+  - name: "GitHub Security Blog"
+    url: "https://github.blog/category/security/feed/"
+
+  - name: "Snyk Blog"
+    url: "https://snyk.io/blog/feed/"
+
+  - name: "Risky Business"
+    url: "https://risky.biz/feeds/risky-business/"

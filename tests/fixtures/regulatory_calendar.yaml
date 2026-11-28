@@ -1,0 +1,85 @@
+# Test fixture for the regulatory node: a calendar of real deadlines.
+#
+# Every date was read in the official text whose URL is given in `source` (checked on
+# 07/10/2026, consolidated version when one exists). The tests fix TODAY on 2026-10-07:
+# the window then holds upcoming deadlines (PPWR, EUDR, batteries, CSRD) and recent ones.
+#
+# Fields:
+#   date          — application date, YYYY-MM-DD
+#   text          — the text, named the way an executive recognizes it
+#   what          — what applies on that day, in one sentence, with the article
+#   source        — URL of the official text where the date was read
+#   source_label  — link label (optional)
+
+settings:
+  # Display window: 18 months ahead, 3 months back.
+  ahead_days: 548
+  past_days: 92
+
+deadlines:
+  # ── Packaging: Regulation (EU) 2025/40 (PPWR) ───────────────────────────────────
+  - date: 2026-08-12
+    text: "Packaging regulation (PPWR, EU 2025/40)"
+    what: "General application of the regulation (art. 71); ban on food-contact packaging containing PFAS above the thresholds (art. 5, §5)."
+    source: "https://eur-lex.europa.eu/legal-content/FR/TXT/?uri=CELEX:32025R0040"
+    source_label: "EUR-Lex — Regulation (EU) 2025/40"
+
+  - date: 2027-02-12
+    text: "Packaging regulation (PPWR, EU 2025/40)"
+    what: "Takeaway: obligation to accept the customer's own container (art. 32); EPR identification of packaging by QR code or digital marking (art. 12, §9)."
+    source: "https://eur-lex.europa.eu/legal-content/FR/TXT/?uri=CELEX:32025R0040"
+    source_label: "EUR-Lex — Regulation (EU) 2025/40"
+
+  - date: 2028-02-12
+    text: "Packaging regulation (PPWR, EU 2025/40)"
+    what: "Sales packaging: empty space reduced to the necessary minimum (art. 24, §4); certain packaging must be compostable (tea bags, fruit stickers — art. 9); reuse offer in takeaway (art. 33)."
+    source: "https://eur-lex.europa.eu/legal-content/FR/TXT/?uri=CELEX:32025R0040"
+    source_label: "EUR-Lex — Regulation (EU) 2025/40"
+
+  # ── Product eco-design: Regulation (EU) 2024/1781 (ESPR) ────────────────────────
+  - date: 2026-07-19
+    text: "Eco-design regulation (ESPR, EU 2024/1781)"
+    what: "Ban on destroying unsold apparel, clothing accessories and footwear for large companies (art. 25, annex VII; medium-sized companies in 2030); EU digital product passport registry (art. 13)."
+    source: "https://eur-lex.europa.eu/legal-content/FR/TXT/?uri=CELEX:32024R1781"
+    source_label: "EUR-Lex — Regulation (EU) 2024/1781"
+
+  # ── Environmental claims: Directive (EU) 2024/825 (ECGT) ────────────────────────
+  - date: 2026-09-27
+    text: "Empowering consumers for the green transition directive (EU 2024/825)"
+    what: "National transposition rules apply (art. 4): ban on unsubstantiated generic environmental claims, uncertified sustainability labels and neutrality claims based on offsetting."
+    source: "https://eur-lex.europa.eu/legal-content/FR/TXT/?uri=CELEX:32024L0825"
+    source_label: "EUR-Lex — Directive (EU) 2024/825"
+
+  # ── Repair: Directive (EU) 2024/1799 ────────────────────────────────────────────
+  - date: 2026-07-31
+    text: "Right to repair directive (EU 2024/1799)"
+    what: "Transposition deadline (art. 22): manufacturer's obligation to repair products subject to reparability requirements, European repair information form."
+    source: "https://eur-lex.europa.eu/legal-content/FR/TXT/?uri=CELEX:32024L1799"
+    source_label: "EUR-Lex — Directive (EU) 2024/1799"
+
+  # ── Batteries: Regulation (EU) 2023/1542 ────────────────────────────────────────
+  - date: 2027-02-18
+    text: "Batteries regulation (EU 2023/1542)"
+    what: "Portable batteries easily removable and replaceable by the user (art. 11, applicable via art. 96); QR code on all batteries (art. 13, §6); battery passport for industrial batteries > 2 kWh, electric vehicle and LMT batteries (art. 77)."
+    source: "https://eur-lex.europa.eu/legal-content/FR/TXT/?uri=CELEX:32023R1542"
+    source_label: "EUR-Lex — Regulation (EU) 2023/1542"
+
+  # ── Deforestation: Regulation (EU) 2023/1115 as amended (EUDR) ──────────────────
+  - date: 2026-12-30
+    text: "Deforestation regulation (EUDR, EU 2023/1115 as amended)"
+    what: "Due diligence obligations apply (art. 38, §2) to products derived from wood, cattle (leather), rubber, cocoa, coffee, soy and oil palm; separate regime for micro and small enterprises (art. 38, §3)."
+    source: "https://eur-lex.europa.eu/eli/reg/2023/1115"
+    source_label: "EUR-Lex — Regulation (EU) 2023/1115, consolidated version"
+
+  # ── Sustainability reporting: Omnibus Directive (EU) 2026/470 ───────────────────
+  - date: 2027-01-01
+    text: "CSRD after the Omnibus directive (EU 2026/470)"
+    what: "Financial years covered by sustainability reporting refocused on companies with more than 1,000 employees and EUR 450M in turnover; their smaller suppliers are protected from information requests beyond the voluntary standard."
+    source: "https://eur-lex.europa.eu/legal-content/FR/TXT/?uri=CELEX:32026L0470"
+    source_label: "EUR-Lex — Directive (EU) 2026/470"
+
+  - date: 2027-03-19
+    text: "CSRD after the Omnibus directive (EU 2026/470)"
+    what: "Transposition deadline for the new sustainability reporting rules (art. 5) — until then, the French text keeps the old thresholds."
+    source: "https://eur-lex.europa.eu/legal-content/FR/TXT/?uri=CELEX:32026L0470"
+    source_label: "EUR-Lex — Directive (EU) 2026/470"

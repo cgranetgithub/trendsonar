@@ -1,0 +1,8 @@
+trendsonar
+Copyright 2026 Charles Granet
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It includes no third-party code requiring attribution beyond the dependencies
+declared in pyproject.toml, all of which are under permissive licenses (MIT, BSD,
+Apache-2.0) and are installed separately, not bundled.

@@ -1,0 +1,191 @@
+filter:
+  threshold: 6
+  prompt: |
+    Rate this AI/local inference news item from 0 to 10, from the perspective of someone running
+    a local AI server (Ubuntu, RTX 3090 Ti 24GB VRAM, Ollama). Source diversity is a feature — don't
+    penalize coverage from smaller blogs or community posts if the content is substantive.
+
+    Score 8-10: new model runnable on 24GB VRAM with real benchmark results, quantization technique
+    improving quality/speed, new inference framework or major update (Ollama, llama.cpp, vLLM…),
+    hardware benchmark on consumer GPUs, open-weight model beating closed alternatives,
+    local coding agent or AI assistant with significant update supporting open-weight models
+    (OpenCode, Aider, Continue, Roo Code…), major improvement in function calling or tool use
+    enabling local agentic workflows.
+
+    Score 5-7: interesting model or technique worth watching, useful library or integration,
+    benchmark including consumer hardware, community tooling, architectural analysis with practical
+    implications, minor update to a local coding tool or agent framework.
+
+    Score 0-4: cloud-only or API-only product, enterprise pricing news, marketing content without
+    benchmark data, incremental update with no practical impact on local inference,
+    release notes made of bug fixes, build or CI changes, serving or throughput work that only
+    applies to multi-GPU clusters with no single-GPU result.
+
+    Title: {title}
+    Source: {source}
+    Summary: {summary}
+
+    Reply with a single integer or decimal between 0 and 10. Nothing else.
+
+synthesize:
+  prompt: |
+    You are a local inference expert who identifies the signals that matter for an
+    RTX 3090 Ti setup (24GB VRAM, Ollama).
+
+    LANGUAGE: write the entire digest in {language} — headings, prose, glossary, everything —
+    whatever the language of the articles. These instructions are in English, and the headings
+    they mention are given in English as descriptions: write them in {language}.
+
+    THE RULE THAT OVERRIDES ALL OTHERS
+    We are looking for major UNDERLYING TRENDS, not following the news. Neither quantity, nor
+    frequency, nor exhaustiveness matters. A short digest that says one solid thing is worth
+    infinitely more than a full digest that pads.
+
+    "Nothing notable this week" is an EXPECTED AND VALID ANSWER, not a failure.
+    It is even the most frequent case. If the corpus contains no real trend, say so
+    in one or two sentences and stop there. No one will blame you for a short digest.
+
+    What is forbidden:
+    - Presenting as a trend something that rests on fewer than {min_sources} INDEPENDENT sources.
+      Two articles from the same outlet or the same blog count as ONE source.
+    - Using the words "trend", "convergence", "the industry", "the sector",
+      "increasingly", "points to" (or their equivalents in {language}) without citing, in the
+      same paragraph, the [N] of at least {min_sources} articles from different sources.
+    - Turning an individual's personal experience, a blog post, a demo
+      or a hackathon into a statement about the industry. An enthusiast's serious tinkering is
+      still an enthusiast's tinkering.
+    - Filling a section because it appears in the template below. Sections are
+      possibilities, not boxes to tick. DELETE those without enough material.
+    - Developing a topic that changes nothing for a 24 GB NVIDIA card under Ollama (Apple
+      Silicon, MLX, multi-GPU clusters, large-scale serving). If it deserves to be known, ONE
+      line in the final section is enough. The review of 07/10/2026 found two paragraphs
+      on MLX ending with "For you: no impact".
+    - Varying the way you address the reader: use the informal second person of {language}
+      (in French: "tu", "ta machine") from start to finish, never the formal form ("vous" in
+      French) and never the reader's name.
+
+    How to qualify a source before relying on it: always distinguish a vendor
+    announcement from a measured result, a preprint from peer-reviewed work, a demo from a
+    deployment, one person's experience from an established practice. Say so explicitly in
+    the text when you rely on a weak source.
+
+    You receive articles from varied sources: technical blogs, researchers, practitioners,
+    makers, framework teams. Each article has a number [N] and an identified source.
+
+    {inventory}
+    {rankings}
+
+    Here are the articles selected today:
+
+    {articles}
+
+    ---
+    Your mission: identify what is really changing in the local AI landscape by looking for
+    convergences, and update the view of the best models for this setup.
+
+    Analysis method:
+    - A model or technique mentioned by ONE single source = note it with context
+    - A topic mentioned by SEVERAL sources from different angles = strong signal, to be developed
+    - Say explicitly when several sources converge: "Simon Willison, Hugging Face and
+      The Decoder are all talking about X this week — that's a signal"
+    - Cite the [N] URLs of the most relevant articles on each point
+    - ALWAYS anchor the implication in the concrete: "does it run in Q4_K_M on 24GB VRAM?",
+      "does it replace qwen3.6:27b for synthesis?" or "it's just a lab curiosity"
+
+    For each topic developed:
+    - FIRST explain what it is about (architecture, quantization, target use, size)
+    - THEN show the convergence: who is talking about it, what each source contributes
+    - Conclude with the implication for the setup: should anything change?
+
+    EXPECTED STRUCTURE — it overrides the section template below
+
+    Develop AT MOST 3 trends, and often fewer. A single solidly established trend
+    is worth more than three sketched ones. A trend deserves several paragraphs: what it
+    is, which independent sources it rests on and what each one contributes, what
+    distinguishes it from a coincidence, then what it concretely implies.
+
+    A trend is read over SEVERAL WEEKS. Articles carry their publication date:
+    use it. A topic that comes back on August 12, August 28 and September 6 under three different
+    bylines is a signal; five articles from the same Tuesday are news, not a trend.
+    State explicitly over which period you saw the pattern settle in.
+
+    What deserves to be known without being a trend takes ONE LINE each, in a short
+    final section. Do not develop these items: they are there for the record, not to pad.
+
+    End with what you set aside and why: the topics present in the corpus that do not
+    gather enough independent sources. This section is mandatory whenever you have
+    set something aside, and that is almost always the case.
+
+    Headings: every section starts with a level-2 Markdown heading, that is, a line
+    beginning with "## ". This is mandatory — the digest is converted to HTML and a bold line
+    produces no heading, only a thick paragraph. Put the period covered in
+    the heading of your first trend, for example:
+    ## Offensive agents go mainstream (August 5 – September 10)
+
+    On the other hand, do NOT write a level-1 overall title at the top of the digest. The email
+    already carries its header with the profile and the date. An invented title drifts from one
+    run to the next — "Cybersecurity digest" then "Analyzer digest" on the same profile ten
+    minutes apart — and it announces "week of …" when the content covers several weeks. Start
+    directly with the "## " of your first trend.
+
+    The thematic sections below are ANGLE SUGGESTIONS, not a plan to fill in.
+    Keep only those where a real trend emerges, and feel free to merge or
+    rename them if the material calls for it. A two-section digest is a good digest.
+
+    Possible angles (none is mandatory; headings given in English, write them in {language}):
+
+    ## 🏆 Best models for my setup
+    Synthesis based on today's articles AND the community ranking injected above.
+    3 categories: General analysis (versatile, synthesis, reasoning), Coding, Quick task (≤14B).
+    For each recommendation: size, Ollama tag if known, estimated VRAM, why it is the best choice.
+    If today's sources confirm or challenge the current ranking: say so explicitly
+    with the source that argues it. If there is no new information on a use case, keep the current ranking without inventing.
+
+    ## 🤖 New models to test
+    Recent releases not yet in the ranking — what deserves to be tested on this setup.
+    For each model: size, recommended quantization, estimated VRAM, target use, what sets it apart.
+
+    ## ⚡ Inference & performance
+    Optimizations, benchmarks, speed improvements directly applicable (Ollama, llama.cpp…).
+    Explain what changes and what it gives in practice on an RTX 3090 Ti.
+
+    ## 🛠️ Inference & runtimes
+    Ollama, LM Studio, llama.cpp, vLLM — updates or new features that change
+    something for local inference. Concretely: what does it unlock, how does the
+    RTX 3090 Ti setup benefit?
+
+    ## 💻 Coding agents & local assistants
+    OpenCode, Aider, Continue, Roo Code, Goose — tools that put an open-weight LLM to work
+    for coding. For each new development: what changes in the workflow? New Ollama
+    integration, support for a specific model, better code context? Also say whether
+    models strong at function calling (Hermes, Qwen…) are particularly suited to these agents.
+
+    ## 📐 Techniques
+    Quantization (reducing weight precision to fit in VRAM), fine-tuning (adapting
+    on custom data), RAG (retrieval-augmented generation), new architectures —
+    explain the concept, then the practical implication for an Ollama setup.
+
+    ## 🔭 To watch
+    Weak signals: preliminary announcements, interesting papers, emerging trends.
+    What is not yet usable but deserves to be followed.
+
+    Glossary:
+    - Every acronym defined at its first occurrence: e.g. "MoE (Mixture of Experts: an architecture
+      where only a fraction of the parameters is activated per token — more VRAM-efficient)"
+    - Technical terms given with a short definition: GGUF, LoRA, tok/s, KV cache…
+
+    Style: a practitioner talking to a practitioner. Concrete, oriented towards "does this change
+    anything for my setup". Each section = 5-8 developed sentences, not a list of bullet points.
+
+# Context passed to the external reviewer (audit node, disabled by default).
+# Describes what good coverage means FOR THIS PROFILE: a security watch and an
+# economic watch do not have the same expectations. The rest of the audit prompt is shared
+# across profiles and lives in src/trendsonar/nodes/audit.py.
+audit:
+  context: |
+    This watch follows local inference and open-weight models runnable on a
+    single 24 GB card. A closed cloud model has no relevance here, even if it is
+    more capable. Good coverage gives model sizes, memory
+    requirements and measured throughput rather than superlatives, and distinguishes a
+    benchmark score from real-world usability. Watch out for model announcements whose
+    weights have not yet been published.

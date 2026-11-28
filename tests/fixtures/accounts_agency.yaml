@@ -1,0 +1,85 @@
+# Test fixture for the accounts node, agency variant: neutral-tone title and
+# profile-specific triggers added to the common ones (settings.extra_triggers).
+#
+# Every company below is FICTITIOUS. Each entry exists to exercise one matching rule of
+# src/trendsonar/nodes/accounts.py; the comment next to it says which.
+
+settings:
+  # Box title: neutral tone, replaces the informal default.
+  title: "🎯 SIGNALS ON REFERENCE CLIENTS"
+  max_age_days: 21
+  max_signals: 15
+
+  # Triggers specific to an eco-design agency, ADDED to the common triggers.
+  # Patterns applied to the normalized text: lowercase, no accents.
+  # The tests refer to the first three categories by position.
+  extra_triggers:
+    - label: "Product launch"
+      patterns:
+        - '\blance(?:nt)?\s+(?:un|une|sa|son|ses|des|la|le|les)\b'
+        - '\blancement\b'
+        - '\bnouvelle\s+(?:gamme|collection|ligne)\b'
+        - '\bdevoile\b'
+        - '\blaunch(?:es|ed)?\b'
+        - '\bunveils?\b'
+        - '\bnew\s+(?:range|collection|line)\b'
+    - label: "Environmental initiative"
+      patterns:
+        - '\beco-?concep'
+        - '\beco-?design'
+        - '\brecycl'
+        - '\breemploi\b'
+        - '\breutilisable'
+        - '\breparab'
+        - '\bseconde\s+main\b'
+        - '\banalyse\s+de\s+cycle\s+de\s+vie\b'
+        - '\bacv\b'
+        - '\bbilan\s+carbone\b'
+        - '\bempreinte\s+(?:carbone|environnementale)\b'
+        - '\bbiosource'
+        - '\bdecarbon'
+        - '\bcsrd\b'
+    - label: "Control / sanction"
+      patterns:
+        - '\bgreenwashing\b'
+        - '\becoblanchiment\b'
+        - '\bamende\b'
+        - '\bsanctionn'
+        - '\bmise\s+en\s+demeure\b'
+
+accounts:
+  # Group whose brands are aliases: an article on a brand is attached to the group.
+  - name: "Océanide"
+    aliases: ["Brisane", "Galmar"]
+    kind: client
+    priority: High
+  # Short acronym: context required.
+  - name: "KMT"
+    aliases: ["Kerval Motor Technologies"]
+    kind: client
+    priority: High
+    context: [scooter, moto, quad, motoneige, véhicule, Kerval]
+  # Diaeresis: normalization removes it, "Brezal" is found too.
+  - name: "Brëzal"
+    kind: client
+    priority: High
+  # No short alias: "Beltane" alone is a festival.
+  - name: "Beltane Roasters"
+    kind: client
+    priority: High
+  # Means "new house" in Occitan, a common place name: context required.
+  - name: "Ostal Nau"
+    kind: client
+    priority: High
+    context: [entreprise, société, marque, PME, fabricant, industriel]
+  # The hyphen is not treated as a space: both spellings.
+  - name: "Hull-Shield"
+    aliases: ["Hull Shield"]
+    kind: client
+    priority: High
+  - name: "Valdor"
+    kind: client
+    priority: Medium
+  - name: "Pérlane"
+    kind: client
+    priority: Medium
