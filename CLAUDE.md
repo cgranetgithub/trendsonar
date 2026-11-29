@@ -732,6 +732,12 @@ Known risk: the audit adds ~30 KB to the email (77.7 KB in total for general-ai)
 clips messages over ~102 KB, which would hide the bottom of the report and the run log on a
 large profile — watch the size when a profile has many sources.
 
+**Score experiments (since 2026-11-28).** `docs/score-experiments.md` records every attempt to
+raise the audit scores of two measured profiles — one atomic change per iteration, measured by
+a dry-run of both profiles with their audit, kept only if it beats the baseline, and documented
+either way with the scores and a plausible explanation. Read it before changing the brief,
+the synthesis rules or the checks: it says what was already tried and why it failed.
+
 **Following the audits over time.** `uv run trendsonar audit-report` prints, per profile,
 one line per audit (five criteria, overall, cost), the trend of the recent half against the
 earlier half (at least four audits; under one point is "stable"), and with `--details` the
