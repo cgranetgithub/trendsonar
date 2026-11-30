@@ -28,11 +28,12 @@ flowchart TD
     pre -->|"yes"| collect
 
     collect["collect<br/>RSS feeds + optional SearXNG queries"] --> dedup["dedup<br/>already seen + similar titles"]
-    dedup --> filter["filter<br/>LLM score per article (model_filter)"]
+    dedup --> read["read<br/>every new article in full (trafilatura),<br/>cleaned, kept if ≥ min_article_chars"]
+    read --> filter["filter<br/>LLM score on the full text (model_filter)"]
     filter --> regulatory["regulatory<br/>verified deadlines (feature)"]
-    filter -.->|"without the regulatory feature"| fulltext
-    regulatory --> fulltext["fulltext<br/>trafilatura + extractive brief (model_filter)"]
-    fulltext --> synthesize["synthesize<br/>corpus selection + digest (model_synthesize)"]
+    filter -.->|"without the regulatory feature"| brief
+    regulatory --> brief["brief<br/>extractive brief per selected article (model_filter)"]
+    brief --> synthesize["synthesize<br/>corpus selection + digest (model_synthesize)"]
     synthesize --- rankings["rankings extraction, inside synthesize<br/>(model_filter, feature model_rankings)"]
     synthesize --> grounding["grounding<br/>independent sources + figures"]
     grounding --> accounts["accounts<br/>signals on followed companies (feature)"]
@@ -47,8 +48,8 @@ flowchart TD
     classDef det fill:#dbeafe,stroke:#1d4ed8,color:#000
     classDef optional stroke-dasharray: 5 5
     classDef cloud fill:#f3e8ff,stroke:#7e22ce,color:#000
-    class filter,fulltext,synthesize,rankings llm
-    class collect,dedup,regulatory,grounding,accounts,send det
+    class filter,brief,synthesize,rankings llm
+    class collect,dedup,read,regulatory,grounding,accounts,send det
     class audit cloud
     class regulatory,rankings,accounts,audit optional
 ```
@@ -65,17 +66,18 @@ optional stage is absent. `rankings` is not a graph node: it is a second LLM cal
 |---|---|---|---|---|
 | `collect` | `nodes/collect.py`, `nodes/search.py` | no | `sources.yaml` feeds; SearXNG if `search.enabled` and the profile has `search_queries` | `articles_raw` |
 | `dedup` | `nodes/dedup.py` | no | `seen_articles` (unless `--force`) | `articles_raw` without already-seen articles and without titles more similar than `SIMILARITY_THRESHOLD` (0.78) |
-| `filter` | `nodes/filter.py` | `model_filter`, `reasoning=False`, batches of `BATCH_SIZE` | `articles_raw`, the profile's filter prompt and `threshold` | `articles_scored`, `articles_filtered`; inserts the kept articles into `articles_corpus` |
+| `read` | `nodes/fulltext.py` (`make_read_node`) | no | `articles_raw`; every page downloaded (public addresses only), extracted, cleaned (`clean_extracted`) | `articles_read` (text ≥ `pipeline.min_article_chars`, each with `full_text`), `articles_rejected` (`short`, `blocked`, `empty`) |
+| `filter` | `nodes/filter.py` | `model_filter`, `reasoning=False`, `num_ctx` 16,384, batches of `BATCH_SIZE` (5) | `articles_read` (title, source, first 4,000 characters of the text), the profile's filter prompt and `threshold` | `articles_scored`, `articles_filtered`; inserts the kept articles with their `full_text` into `articles_corpus` |
 | `regulatory` | `nodes/regulatory.py` | no | `regulatory_calendar.yaml` | `regulatory_context` (HTML box), `regulatory_prompt` (text for the synthesis prompt) |
-| `fulltext` | `nodes/fulltext.py` | `model_filter`, `reasoning=False` (sentence picking) | the same selection `synthesize` will load (`_load_corpus`) | `full_text`, `brief`, `fetch_status`, `fetched_at` in `articles_corpus` |
+| `brief` | `nodes/fulltext.py` (`make_brief_node`) | `model_filter`, `reasoning=False` (sentence picking) | the same selection `synthesize` will load (`_load_corpus`); before it, the window's rows never read (transition) and the cached texts (cleaned again) | `brief` in `articles_corpus`; for transition rows also `full_text`, `fetch_status`, `fetched_at` |
 | `synthesize` | `nodes/synthesize.py`, `nodes/rankings.py` | `model_synthesize`, thinking on, `num_ctx` = `ollama.num_ctx_synthesize`; plus `model_filter` for the rankings extraction | `articles_corpus` (balanced selection), previous Markdown archives, `regulatory_prompt`, rankings and machine inventory when the features are on | `digest_md`, `digest_html`, `corpus`, `prompt_context`, `synthesis_instructions`, `report_path`; writes the archives |
 | `grounding` | `nodes/grounding.py` | no | `digest_md`, `corpus` (with full texts), `prompt_context` | `grounding`, `figures`, `checks_coverage`; inserts its alert boxes into `digest_html` |
-| `accounts` | `nodes/accounts.py` | no | `accounts.yaml`, `articles_raw` | a signals box inserted into `digest_html` |
+| `accounts` | `nodes/accounts.py` | no | `accounts.yaml`, `articles_raw` (every new article, before the `read` gate) | a signals box inserted into `digest_html` |
 | `audit` | `nodes/audit.py` | cloud frontier model (`audit.model`) | `digest_md`, `corpus`, `synthesis_instructions`, `grounding`, `figures`, `checks_coverage` | `audit`; summary and full report inserted into `digest_html`; a row in `digest_audits` |
-| `send` | `nodes/send.py` | no | `digest_html`, `report_path`, `articles_scored` | the delivery; then rows in `seen_articles` |
+| `send` | `nodes/send.py` | no | `digest_html`, `report_path`, `articles_scored`, `articles_rejected` | the delivery; then rows in `seen_articles` |
 
 The LLM calls are deliberately limited to three places: scoring (`filter`), choosing which
-sentences of an article to keep (`fulltext`, whose output is verified word for word), and
+sentences of an article to keep (`brief`, whose output is verified word for word), and
 writing (`synthesize`, plus the rankings extraction it runs). Every check that judges the
 digest (`grounding`) or that could tempt a model to find what it is looking for (`accounts`,
 `regulatory`) is deterministic.
@@ -90,7 +92,9 @@ with empty values for most fields.
 |---|---|---|---|
 | `profile` | `str` | `main.run` | — (identification) |
 | `run_date` | `str` (YYYY-MM-DD) | `main.run` | `regulatory`, `synthesize`, `audit`, `send` |
-| `articles_raw` | `list[Article]` | `collect`, narrowed by `dedup` | `dedup`, `filter`, `accounts` |
+| `articles_raw` | `list[Article]` | `collect`, narrowed by `dedup` | `dedup`, `read`, `accounts` |
+| `articles_read` | `list[Article]` | `read`: the new articles read in full whose cleaned text reaches `min_article_chars`, each with `full_text` | `filter` (the only list it scores) |
+| `articles_rejected` | `list[Article]` | `read`: final rejections (`short`, `blocked`, `empty`); failed or refused downloads are in no list | `send` (marked seen with `articles_scored`) |
 | `articles_scored` | `list[Article]` | `filter`: every article that received a reliable score, above the threshold or not | `send` (the list it marks as seen) |
 | `articles_filtered` | `list[Article]` | `filter`: above the threshold, sorted, capped | `synthesize` (run statistics only), `main.run` (final log line) |
 | `regulatory_context` | `str` | `regulatory` | `synthesize` (inserts the box) |
@@ -109,8 +113,8 @@ with empty values for most fields.
 | `run_log` | `list[LogEntry]` | every node appends one `LogEntry` (`node`, `icon`, `summary`, `duration_s`) | `synthesize` (rendered under the digest), `main.run` (printed in full) |
 
 An `Article` carries `id` (sha256 prefix of the URL), `title`, `url`, `source`, `published`
-(ISO 8601), `summary`, `score` and, for search results only, `origin` (`"search"`, never
-persisted).
+(ISO 8601), `summary`, `score`, `full_text` once the `read` node has kept it, and, for search
+results only, `origin` (`"search"`, never persisted).
 
 ## Storage
 
@@ -133,8 +137,8 @@ flowchart LR
 
     dedup["dedup"] -->|"reads"| seen
     send["send"] -->|"writes, after delivery"| seen
-    filter["filter"] -->|"inserts kept articles"| corpus
-    fulltext["fulltext"] -->|"reads selection, writes full text + brief"| corpus
+    filter["filter"] -->|"inserts kept articles with their full text"| corpus
+    brief["brief"] -->|"reads selection, writes brief"| corpus
     synthesize["synthesize"] -->|"reads selection"| corpus
     synthesize -->|"reads and writes, feature model_rankings"| rank
     audit["audit"] -->|"writes, reads history"| aud
@@ -148,14 +152,14 @@ flowchart LR
 | Store | Created by | Written by | Read by |
 |---|---|---|---|
 | `seen_articles` | `dedup` (`_init_db`) | `send` (`_mark_seen`), only after a successful delivery and never with `--force` or `--dry-run` | `dedup` (`_filter_seen`) |
-| `articles_corpus` | `filter` (`_init_corpus_db`); the four full-text columns are added by `init_fulltext_columns` | `filter` (`_save_to_corpus`, `INSERT OR IGNORE`); `fulltext` (`full_text`, `brief`, `fetch_status`, `fetched_at`) | `fulltext` and `synthesize`, both through `_load_corpus`, so they see the same selection |
+| `articles_corpus` | `filter` (`_init_corpus_db`); the four full-text columns are added by `init_fulltext_columns` | `filter` (`_save_to_corpus`: `INSERT OR IGNORE` with `full_text` and `fetch_status = 'ok'`); `brief` (`brief`; `full_text`, `fetch_status`, `fetched_at` for the transition rows and the texts cleaned again) | `brief` and `synthesize`, both through `_load_corpus` with the same `min_article_chars`, so they see the same selection — only rows with `fetch_status = 'ok'` and a text of at least that length |
 | `model_rankings` (feature `model_rankings`) | `synthesize` via `init_rankings_db` | `extract_and_save_rankings`, rows marked `provenance = 'corpus'` | `load_rankings_context`, which counts only `corpus` rows, weighted by freshness |
 | `digest_audits` (audit enabled) | `audit` (`init_audit_db`) | `save_audit` | `load_history` (the trend shown under the verdict), `trendsonar audit-report` |
 | `reports/{profile}/{date}.html` | `synthesize` (`_save_report`) | `synthesize`, then `send` rewrites it with the final HTML; with `delivery.method: file` that file is the delivery. `main.send_alert` and `main.send_failure` also archive their emails here | the reader |
 | `reports/{profile}/{date}.md` | `synthesize` (`_save_markdown`) | `synthesize` | `_previous_trends` (digest memory: the `## ` headings of the last 4 digests, excluding `-force-` files and the same day) |
 
-`fetch_status` takes the values `ok`, `empty` and `blocked` (final: never fetched again) or
-`failed` and `refused` (retried on the next run). `--force` and `--dry-run` runs write their
+`fetch_status` takes the values `ok`, `short`, `empty` and `blocked` (final: never fetched
+again) or `failed` and `refused` (retried on the next run). `--force` and `--dry-run` runs write their
 archives as `{date}-force-HHMM.html` / `.md` so they never overwrite or impersonate a digest
 that was actually sent.
 
@@ -165,8 +169,9 @@ An unattended agent must never lose articles silently. The contract:
 
 - **Each node wraps its body in `try/except`.** A failure degrades the run instead of
   killing it: the message goes into `errors` and a ❌ or ⚠️ line into `run_log`. Examples:
-  `dedup` lets articles through unfiltered if the database is unreadable; `fulltext` falls
-  back to RSS summaries; `synthesize` sends a digest that explains why the synthesis was
+  `dedup` lets articles through unfiltered if the database is unreadable; `read` passes no
+  article to the filter and marks none (they come back on the next run); `brief` lets the
+  synthesis use RSS summaries for articles without a brief; `synthesize` sends a digest that explains why the synthesis was
   impossible; `audit` lets the digest through with a warning line.
 - **Only `send` marks articles as seen, and only after a successful delivery.** `dedup`
   never writes. Until the digest has left, the run's articles stay new and come back on the
@@ -216,7 +221,8 @@ src/trendsonar/
     dedup.py       seen_articles lookup, title similarity
     filter.py      batch LLM scoring, articles_corpus persistence
     regulatory.py  verified regulatory deadlines (feature regulatory)
-    fulltext.py    article download (public addresses only), extraction, verified briefs
+    fulltext.py    read node (every new article downloaded — public addresses only —, extracted,
+                   cleaned, length gate) and brief node (verified extractive briefs)
     synthesize.py  balanced corpus selection, prompt assembly, Markdown to HTML, archives
     rankings.py    model mentions extracted from the corpus (feature model_rankings)
     grounding.py   independent sources per trend claim, figures absent from cited articles
@@ -249,8 +255,8 @@ configuration.
 
 | Service | Required | Used by | Notes |
 |---|---|---|---|
-| Ollama (`ollama.base_url`, `localhost:11434` in the examples) | yes | preflight, `filter`, `fulltext`, `synthesize`, `check` | Local. `model_filter` and `model_synthesize` must be installed. With the `machine_inventory` feature, `synthesize` also lists the installed models through the local API. |
-| RSS feeds and article pages | yes | `collect`, `fulltext` | Plain HTTP(S). `fulltext` fetches only public addresses (`check_public_url`, checked on every redirect hop). |
+| Ollama (`ollama.base_url`, `localhost:11434` in the examples) | yes | preflight, `filter`, `brief`, `synthesize`, `check` | Local. `model_filter` and `model_synthesize` must be installed. With the `machine_inventory` feature, `synthesize` also lists the installed models through the local API. |
+| RSS feeds and article pages | yes | `collect`, `read`, `brief` (transition rows only) | Plain HTTP(S). Article pages are fetched only from public addresses (`check_public_url`, checked on every redirect hop). |
 | SearXNG (`search.base_url`) | no (`search.enabled: false` by default) | `collect` via `nodes/search.py` | A local instance, see `deploy/searxng/`. Absent instance: a ⚠️ line, the run continues on RSS alone. |
 | SMTP server | only with `delivery.method: smtp` | `send`, alert emails | Credentials in `EMAIL_SENDER` / `EMAIL_PASSWORD`; the TLS context verifies the server certificate. With `delivery.method: file` (the shipped default) no network delivery happens. |
 | Anthropic (Claude) | no (`audit.enabled: false` by default) | `audit` only | The single cloud exception. Backend `claude_cli` (headless Claude Code with the user's own subscription) or `api` (Anthropic SDK, `ANTHROPIC_API_KEY`). It reviews the digest; it never writes or blocks it. |

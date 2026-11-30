@@ -45,9 +45,10 @@ The reasoning behind each of these, and what was tried before: [docs/design-deci
 flowchart LR
     pre["preflight: Ollama and models"] --> collect["collect: RSS + optional SearXNG"]
     collect --> dedup["dedup"]
-    dedup --> filter["filter: light LLM score"]
-    filter --> fulltext["fulltext: read in full, verified briefs"]
-    fulltext --> synth["synthesize: heavy LLM, 14-day corpus"]
+    dedup --> read["read: every article in full, under 1,500 chars dropped"]
+    read --> filter["filter: light LLM score on the text"]
+    filter --> brief["brief: verified extractive briefs"]
+    brief --> synth["synthesize: heavy LLM, 14-day corpus"]
     synth --> grounding["grounding: sources and figures"]
     grounding --> send["send, then mark articles seen"]
     grounding -.->|"if audit.enabled"| audit["audit (optional)"]
@@ -136,9 +137,10 @@ profile. How to build your own: [docs/writing-a-profile.md](docs/writing-a-profi
   with smaller models, at a cost in digest quality.
 - **The first digests are thin.** The synthesis works on a 14-day corpus, and below 5 articles
   it writes no digest at all; expect a few weekly runs before it has material.
-- **Not every article can be read.** Some sites refuse full-text extraction (paywalls, 402/403);
-  about 70% of articles were extracted in full in a measurement on 125 articles. The others
-  keep their RSS summary, marked as unread.
+- **Not every article can be read, and only articles are kept.** Every new article is read in
+  full before it is scored; a page that cannot be read (paywalls, 402/403) or whose text is
+  under 1,500 characters (news briefs, micro-posts, short release notes) never enters the
+  corpus. In a measurement on 2026-11-30, 72–81% of the articles tried passed.
 - **Search is fragile.** Upstream engines behind SearXNG suspend themselves from time to time;
   when that happens the search brings nothing and the run log says so.
 - **The grounding check is deliberately lenient where in doubt.** It flags, it never censors,

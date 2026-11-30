@@ -33,6 +33,13 @@ pipeline:
   synthesis_window_days: 14      # sliding corpus window (days) — wider = better convergences
   min_articles_for_synthesis: 5  # below this threshold: no digest generated, avoids hallucinating on a single article
 
+  # Minimum length of an article, in characters of cleaned text. Every new article is read
+  # in full BEFORE the filter, which scores the text, not the title and RSS summary. A text
+  # shorter than this is a news brief, a micro-post or a short release note — not an article
+  # of substance — and never enters the corpus. Same threshold for every source.
+  # Measured on 2026-11-30: median article 5,200 characters; 72-81% of articles reach 1,500.
+  min_article_chars: 1500
+
   # Number of INDEPENDENT sources required before a claim may be presented as a
   # trend. Two posts from the same blog count as one source.
   # See the doctrine at the top of CLAUDE.md: we look for underlying trends, not news.

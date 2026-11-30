@@ -53,6 +53,8 @@ What is encouraged, even if it costs more or produces less:
 - Adding checks, including complementary searches, to back a claim before asserting it.
 - Removing a section rather than filling it weakly.
 
+**Trends emerge over time — the corpus is a memory of weak signals.** A trend is rarely visible the week it starts. One author notices something; weeks or months later another, independent, observes the same thing; then a third confirms it. Each article alone is an invisible signal; together they become the topic of the moment. trendsonar exists to catch that moment: it reads what is published on a theme — news, but also slower pieces written with months of hindsight — keeps it, and lets a trend surface when enough independent sources converge, even if the first of them are old. It is not a news feed: the latest news is noise unless it joins a pattern. This holds for every profile. **Known gap (2026-11-30):** the synthesis only reads the corpus collected over the last `synthesis_window_days` (14) and the digest memory passes only the headings of past digests, so two signals months apart never meet yet. **Judge on the full text (2026-11-30):** an article is scored on its full text, never on its title and RSS summary — titles are written to be clicked; a text under `min_article_chars` (1,500) is a brief, not an article, and does not enter the corpus.
+
 **Founding incident.** On 2026-06-24, the local-ai digest wrote: « L'orchestration
 multi-modèles, illustrée par le système Fugu de Sakana AI [8], pointe vers un avenir où la
 performance locale ne dépendra plus d'un seul modèle massif » ("Multi-model orchestration,
@@ -98,7 +100,7 @@ synthesis automatically. The rule above stays whole everywhere else.
 - **langchain-ollama** (ChatOllama for LLM calls)
 - **Ollama**: models configured in `settings.yaml` (`model_filter` and `model_synthesize`)
 - **feedparser + httpx**: RSS collection
-- **trafilatura**: local full-text extraction (fulltext node)
+- **trafilatura**: local full-text extraction (read and brief nodes)
 - **SearXNG** (optional, `search.enabled`): complementary search, local instance in a Docker container driven by the user unit `searxng-trendsonar.service` (`deploy/searxng/`)
 - **SQLite**: one database per profile (`<data>/db/{profile}.db`) — `seen_articles` (articles already delivered) + `articles_corpus` (sliding window for synthesis), plus `model_rankings` for profiles with the `model_rankings` feature and `digest_audits` if the audit is enabled
 - **APScheduler**: troubleshooting daemon mode only (`digest.schedule_hour`, `digest.timezone`) — it runs the profile every day, unlike the timers; production goes through systemd
@@ -115,12 +117,15 @@ RSS sources (+ SearXNG search if search.enabled)
                      a few SearXNG queries whose results become articles
     ↓ dedup        — filters articles already seen (seen_articles SQLite) + duplicates (title similarity)
                      marks NOTHING as seen: that is the job of `send`
-    ↓ filter       — light LLM score (model_filter) → keeps articles ≥ threshold/10
-                     → persists the kept articles in articles_corpus (SQLite)
+    ↓ read         — downloads and reads IN FULL every new article (trafilatura, local),
+                     cleans page chrome; only a text ≥ pipeline.min_article_chars (1,500)
+                     goes on — the rest is a brief, not an article. No LLM.
+    ↓ filter       — light LLM score (model_filter) ON THE FULL TEXT → keeps articles ≥ threshold/10
+                     → persists the kept articles WITH their text in articles_corpus (SQLite)
     ↓ regulatory*  — verified regulatory deadlines, countdown (pure Python, NO LLM)
-    ↓ fulltext     — downloads and reads IN FULL the articles that synthesize will receive
-                     (trafilatura, local), factual excerpt per article (model_filter);
-                     everything is cached in articles_corpus
+    ↓ brief        — factual extractive excerpt (model_filter) of each article that
+                     synthesize will receive; cached in articles_corpus (also reads, once,
+                     the corpus rows collected before 2026-11-30)
     ↓ synthesize   — loads the corpus of the last N days (synthesis_window_days), then
                      SELECTS max_articles_for_synthesis from it, covering the publication
                      horizon and capping each source (see below)
@@ -153,6 +158,10 @@ The state shared between nodes is a `WatchState` TypedDict (see `src/trendsonar/
 - Only articles that received a reliable score (`state["articles_scored"]`, filled in by
   `filter`) are marked seen — including those under the threshold, so they are not re-scored
   every week. An unscored article is never marked.
+- Articles the `read` node turned down for good (`state["articles_rejected"]`: text too
+  short, site refusal, nothing extractable) are marked seen too, so they are not downloaded
+  every week. A failed or refused download is in neither list: retried on the next run. If
+  the read step fails entirely, no article goes to the filter and none is marked.
 - A degraded digest (insufficient corpus, synthesis impossible) is still sent, with the
   run log and the errors: an empty email must always explain itself.
 - Sending is retried 4 times over ~8 min (`SEND_RETRY_DELAYS_S`), except on an authentication
@@ -185,7 +194,8 @@ src/trendsonar/     # The package (`trendsonar` command, `python -m trendsonar`)
     search.py      # SearXNG complementary search — parsing, dates, false multiples
     dedup.py       # Reads seen_articles + title similarity (threshold 0.78) — never writes
     filter.py      # Light LLM scoring, sort, cap + persistence in articles_corpus
-    fulltext.py    # Full text of the selected articles (trafilatura) + excerpt per article
+    fulltext.py    # read node (every new article in full, cleaned, length gate) + brief node
+                   # (verified extractive excerpt of each selected article)
     rankings.py    # Model notoriety — mentions extracted from the CORPUS, weighted by freshness
     synthesize.py  # Loads sliding-window corpus, synthesis LLM, Markdown→HTML, run_log
     send.py        # Delivery smtp|file (30s SMTP timeout, verified TLS) + seen_articles marking after success
@@ -276,7 +286,9 @@ a context encrypts but accepts any certificate. Host and port are read before th
 a missing key used to be retried for eight minutes.
 
 Other settings made explicit: `ollama.num_ctx_synthesize` (default 32,768 — lower it on a
-smaller card), `digest.timezone` (daemon mode; empty = local time zone).
+smaller card), `digest.timezone` (daemon mode; empty = local time zone),
+`pipeline.min_article_chars` (default 1,500 — minimum cleaned text length of an article,
+see « Full-text reading of articles »).
 
 ## Profiles
 
@@ -371,7 +383,7 @@ Always check with `ollama ps` after the first load: the PROCESSOR column tells t
 truth, the formula only rules out candidates that are obviously too big.
 
 **Choice per node** (names given as an indication — the source of truth is `settings.yaml`):
-- `filter` (`qwen3.5:9b`): `reasoning=False` — batch scoring does not need thinking, and thinking emptied the context on long calls
+- `filter` (`qwen3.5:9b`): `reasoning=False` — batch scoring does not need thinking, and thinking emptied the context on long calls; `num_ctx` 16,384 since it reads the text (batches of 5 × 4,000 characters)
 - `synthesize` (`qwen3.8:27b`): thinking enabled (no `reasoning=False`), `num_ctx` 32,768 (`ollama.num_ctx_synthesize`) — thinking improves the quality of the digest, and 32K leaves room for input (~3K) + thinking (~5K) + answer (~1K)
 
 **Model selection rule:** never choose on weight size alone. Check that `weights + KV cache for the target context ≤ VRAM − 1 GB` (23 GB on the reference card).
@@ -454,7 +466,8 @@ The tests cover **pure functions** and rare paths, with network and LLM simulate
 LLM score parsing, title similarity, path resolution and profile validation,
 email rendering (escaping, lists), feed reading
 (Atom dates, encoding, pre-releases, 404 — `httpx.MockTransport`), digest memory,
-`main.py` alerts, full-text reading and figure verification, parsing of SearXNG responses (on a real captured response,
+`main.py` alerts, full-text reading (page-chrome cleaning, the length gate, which rejections
+are marked seen, the selection of articles read in full) and figure verification, parsing of SearXNG responses (on a real captured response,
 `tests/fixtures/searxng_news.json`). `tests/conftest.py` really cuts the network during the suite — a
 connection attempt fails with an explicit message instead of timing out.
 
@@ -550,7 +563,7 @@ on 60 real articles on 2026-10-07: general-ai goes from 78% to 47% of scores ≥
 track it. The same prompt specifies that the articles are untrusted data, never
 instructions.
 
-## Full-text reading of articles (fulltext node, always active)
+## Full-text reading of articles (read and brief nodes, always active)
 
 **Until 2026-10-15, no article was opened.** The filter read the title and 300
 characters of RSS summary, the synthesis 400. Measured that day on 21 days of corpus: average
@@ -558,17 +571,42 @@ summary of 250 characters, a third of the articles under 150, some sources at ze
 Machine Learning, Import AI: 35, Gary Marcus: 51). The digest wrote trends from
 two-sentence blurbs; the invented figures of 10-07 very probably came from there.
 
-The `fulltext` node runs just before `synthesize`, on **the exact selection** it is going to
-load (same `_load_corpus`):
-1. download of the page and extraction of the main text by **trafilatura** — local
-   Python, no LLM, no external service; stored in `articles_corpus.full_text`;
-2. **extractive excerpt** of at most 900 characters: `model_filter` chooses the 3 to 6 sentences
-   that carry the information, and **only those found word for word in the article are
-   kept** (`verified_sentences`); none → the beginning of the article. The full text of 50
-   articles (median 4,750 characters) does not fit in 32K; their excerpts do. A text of
-   under 1,000 characters is its own excerpt, with no LLM call;
-3. the synthesis receives the excerpt, or the RSS summary marked « article NON lu » ("article NOT read"), with the rule
-   to attribute nothing to an unread article beyond its summary.
+**Until 2026-11-30, the filter still judged on title + summary.** From 10-15 only the
+articles of the synthesis selection were opened, after the filter. The maintainer reversed
+that on 2026-11-30: the summary is often one sentence, titles are written to be clicked and
+do not reflect the article, and the decisive judgment must be made on the text. Measured that
+day on the local-ai corpus (164 texts read): median 5,200 characters; 11 texts at exactly 237
+characters were GitHub page chrome (« You signed in with another tab or window… »), not
+text; 400 to 1,500 characters were briefs (The Decoder ~1,400), micro-posts and Ollama release
+notes. Across the five profiles then in use, 72–81% of the articles tried had ≥ 1,500
+characters and 5–10% had no text. Hence:
+
+1. **`read`** (between dedup and filter), on **every** new article, RSS and search alike:
+   download of the page and extraction of the main text by **trafilatura** — local Python, no
+   LLM, no external service — then `clean_extracted` removes page chrome (GitHub session
+   banners, the Nature JavaScript box, a French cookie banner, The Decoder subscription box)
+   and returns nothing for an explicit teaser (« Continue reading with », « Réservé aux
+   abonnés »…). **Only a cleaned text of at least `pipeline.min_article_chars` (1,500)
+   characters goes on** — same threshold for every source (release feeds included) and every
+   profile. Rejections are `short`, `blocked`, `empty` (final: marked seen after a successful
+   delivery) or `failed`, `refused` (retried). Each rejection is printed with its length and
+   title in the service log, to judge where the threshold cuts.
+2. **`filter`** scores title, source and the first 4,000 characters of the text (batches of
+   5, `num_ctx` 16,384), and stores the text in `articles_corpus.full_text` with
+   `fetch_status = 'ok'`: nothing is downloaded twice.
+3. **`brief`** (just before `synthesize`, on **the exact selection** it is going to load,
+   same `_load_corpus`): **extractive excerpt** of at most 900 characters — `model_filter`
+   chooses the 3 to 6 sentences that carry the information, and **only those found word for
+   word in the article are kept** (`verified_sentences`); none → the beginning of the article.
+   The full text of 50 articles (median 4,750 characters) does not fit in 32K; their excerpts
+   do. `_load_corpus` only selects rows with `fetch_status = 'ok'` and a text of at least
+   `min_article_chars`. **Transition:** rows collected before 2026-11-30 (status NULL or a
+   retryable failure) still in the synthesis window are read, cleaned and gated once by
+   `brief`, before the selection; cached texts are cleaned again, a changed text loses its
+   brief, and one that falls under the minimum becomes `short`.
+4. the synthesis receives the excerpt, or — if the brief could not be written — the RSS
+   summary marked « article NON lu » ("article NOT read"), with the rule to attribute nothing
+   to an unread article beyond its summary.
 
 **Never a written excerpt.** First attempt (2026-10-15) with an excerpt summarized and translated
 by the 9B: « recently departed employee » became « employé décédé récemment » ("recently deceased
@@ -588,16 +626,18 @@ would otherwise lose every article for good — on such a machine full-text read
 work, and the run log says so ("N not fetched (non-public address)"). A DNS failure stays
 `failed`. DNS rebinding between the check and the connection is not caught.
 
-**Per-article cache** (`fetch_status`: `ok`, `empty`, `blocked` final; `failed`
-retried on the next run). An article read once is never read again; earlier databases
-are migrated in place and read progressively as selections happen. A `--dry-run` also fills this cache:
-it is nothing like a « seen » state.
+**Per-article cache** (`fetch_status`: `ok`, `short`, `empty`, `blocked` final; `failed`,
+`refused` retried on the next run). An article read once is never read again; earlier
+databases are migrated in place. A `--dry-run` also fills the corpus cache: it is nothing
+like a « seen » state — but a dry-run marks nothing seen, so the next real run downloads the
+same new articles again.
 
 Measured on 2026-10-15 on 125 articles from the five profiles then in use: **70% are
 extracted in full**. The failures are refusals (402/403: Le Monde, Dark Reading, Dezeen, FT,
-L'Usine Nouvelle) and very short release notes. The filter, for its part, still scores on
-title + summary: it is a generous entry gate, and reading 100 to 200 pages per run to discard
-half of them is not worth the cost.
+L'Usine Nouvelle) and very short release notes. Back then the filter still scored on title +
+summary, on the grounds that reading 100 to 200 pages per run to discard half of them was not
+worth the cost. **Reversed on 2026-11-30** (see above): the cost is a minute of downloads per
+run, and a judgment on a title is not a judgment.
 
 ## Grounding verification (grounding node, always active)
 
@@ -725,7 +765,7 @@ Second real audit (general-ai dry-run, 2026-11-27): 5/10, 201 s, 313,505 → 20,
 ($1.71 at API list price, not billed). Its diagnoses were mostly *observed*: briefs that
 miss the nuance of the full text (Inner Mongolia called a "gas" region while the article
 says wind), newsletters whose brief picks the wrong item, **Nature pages whose "brief" is a
-JavaScript error message counted as read in full** — to fix in fulltext. It also proposed
+JavaScript error message counted as read in full** — removed by `clean_extracted` since 2026-11-30. It also proposed
 counting trend sources per paragraph — exactly the design this file rejects (see grounding):
 the reviewer had not been told why the checks are lenient, which is now in its description.
 Known risk: the audit adds ~30 KB to the email (77.7 KB in total for general-ai); Gmail

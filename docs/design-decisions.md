@@ -146,8 +146,8 @@ Measured effect, on an identical corpus:
 
 **Consequences.** `_format_articles` shows the model the publication date, for the same
 reason: the prompt asks over what period a trend is setting in, so the dates must be
-distinguishable. `fulltext` loads the corpus through the same `_load_corpus` as `synthesize`,
-so it reads exactly the articles the synthesis will receive.
+distinguishable. `brief` (formerly `fulltext`) loads the corpus through the same
+`_load_corpus` as `synthesize`, so it briefs exactly the articles the synthesis will receive.
 
 ## 5. Read articles in full; extractive briefs verified word for word
 
@@ -183,10 +183,24 @@ notes. The filter still scores on title and summary: it is a generous entry gate
 reading 100 to 200 pages per run to discard half of them is not worth the cost. Full texts
 also make the figure check (decision 3) possible.
 
+**Reversed on 2026-11-30: read before the filter, judge on the text, keep only articles.**
+The RSS summary is often a single sentence and titles are written to be clicked: the
+decisive judgment must be made on the text. A new `read` node, between `dedup` and
+`filter`, downloads every new article, cleans page chrome (`clean_extracted`) and passes on
+only cleaned texts of at least `pipeline.min_article_chars` (1,500 characters, every source,
+every profile); the filter scores title, source and the first 4,000 characters of the text.
+Measured on the local-ai corpus that day (164 texts): median 5,200 characters; 11 texts of
+exactly 237 characters were GitHub page chrome; 400 to 1,500 characters were briefs,
+micro-posts and release notes; across five profiles 72–81% of the articles tried reach
+1,500 characters. The former `fulltext` node became `brief`: it only writes the briefs, and
+reads once the corpus rows collected before the change. `short` joined the final statuses,
+and final rejections are marked seen after a successful delivery so they are not downloaded
+every week.
+
 ## 6. Fetch public addresses only
 
 **Context.** Article URLs come from feeds and search results, written by third parties. Once
-`fulltext` started downloading them (decision 5), an entry pointing at a loopback or
+the pipeline started downloading them (decision 5), an entry pointing at a loopback or
 internal address would have made the machine query its own network and store the answer in
 the corpus.
 
