@@ -584,13 +584,21 @@ characters and 5–10% had no text. Hence:
 1. **`read`** (between dedup and filter), on **every** new article, RSS and search alike:
    download of the page and extraction of the main text by **trafilatura** — local Python, no
    LLM, no external service — then `clean_extracted` removes page chrome (GitHub session
-   banners, the Nature JavaScript box, a French cookie banner, The Decoder subscription box)
-   and returns nothing for an explicit teaser (« Continue reading with », « Réservé aux
-   abonnés »…). **Only a cleaned text of at least `pipeline.min_article_chars` (1,500)
+   banners, the Nature JavaScript box, a French cookie banner, The Decoder subscription box
+   — the latter only when it starts in the last 800 characters, being a trailing box) and
+   returns nothing for an explicit teaser (« Continue reading with », « Réservé aux
+   abonnés »…). A teaser marker counts only in the last 300 characters of the text, or
+   anywhere in a text shorter than twice the minimum: French outlets badge inline "read also"
+   links « Réservé aux abonnés » inside FREE articles, and matching it anywhere emptied real
+   articles for good. **Only a cleaned text of at least `pipeline.min_article_chars` (1,500)
    characters goes on** — same threshold for every source (release feeds included) and every
-   profile. Rejections are `short`, `blocked`, `empty` (final: marked seen after a successful
-   delivery) or `failed`, `refused` (retried). Each rejection is printed with its length and
-   title in the service log, to judge where the threshold cuts.
+   profile. Before calling a page `short`, it is extracted a second time with trafilatura's
+   `favor_recall` and the longer cleaned text is kept: the precise mode sometimes drops half
+   of an article's paragraphs, and `short` is final. Rejections are `short`, `blocked`,
+   `empty` (final: marked seen after a successful delivery) or `failed`, `refused`
+   (retried). Each rejection is printed with its length and title in the service log, to
+   judge where the threshold cuts. If every download fails or is refused, the `read` line is
+   ❌ and an error is reported: the run then scores nothing.
 2. **`filter`** scores title, source and the first 4,000 characters of the text (batches of
    5, `num_ctx` 16,384), and stores the text in `articles_corpus.full_text` with
    `fetch_status = 'ok'`: nothing is downloaded twice.
@@ -627,7 +635,11 @@ work, and the run log says so ("N not fetched (non-public address)"). A DNS fail
 `failed`. DNS rebinding between the check and the connection is not caught.
 
 **Per-article cache** (`fetch_status`: `ok`, `short`, `empty`, `blocked` final; `failed`,
-`refused` retried on the next run). An article read once is never read again; earlier
+`refused` retried on the next run). **`short` is tied to the threshold in force when it was
+set:** raising `min_article_chars` later demotes the cached texts now under it for good (the
+brief step re-gates the window's `ok` rows on every run), while lowering it does not
+resurrect rows already `short` — their text is not kept, and articles rejected by `read` are
+marked seen. An article read once is never read again; earlier
 databases are migrated in place. A `--dry-run` also fills the corpus cache: it is nothing
 like a « seen » state — but a dry-run marks nothing seen, so the next real run downloads the
 same new articles again.
@@ -861,6 +873,8 @@ uv run trendsonar check                              # validate config, Ollama, 
 uv run trendsonar run --profile security
 uv run trendsonar run --profile local-ai --force    # bypass dedup
 uv run trendsonar run --profile general-ai --dry-run   # whole pipeline, nothing delivered
+# --force and --dry-run skip dedup: `read` downloads every feed entry and the filter scores
+# them all — noticeably heavier than a normal weekly run
 uv run trendsonar --home ~/ts-home run --profile security        # config in ~/ts-home/config
 TRENDSONAR_HOME=~/ts-home uv run trendsonar run --profile security  # same, by variable
 uv run trendsonar audit-report --details             # audit ratings over time

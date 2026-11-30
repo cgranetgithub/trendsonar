@@ -63,6 +63,36 @@ class TestCleanExtracted:
     def test_empty_input(self):
         assert ft.clean_extracted("") == ""
 
+    def test_teaser_marker_inside_a_long_free_article_is_kept(self):
+        """
+        French outlets badge inline "read also" links « Réservé aux abonnés » inside FREE
+        articles: a 6,000-character article must not be emptied for good.
+        """
+        long_body = ("Un paragraphe complet de l'article gratuit, avec du contenu réel. " * 50)
+        text = long_body + "\nLire aussi : un autre sujet — Réservé aux abonnés\n" + long_body
+        assert len(text) > 6000
+        cleaned = ft.clean_extracted(text, 1500)
+        assert "Réservé aux abonnés" in cleaned and len(cleaned) > 6000
+
+    def test_teaser_marker_at_the_end_of_a_long_text_empties_it(self):
+        long_body = "A real paragraph that goes on for a while. " * 120
+        assert ft.clean_extracted(long_body + "\nContinue reading with a subscription", 1500) == ""
+
+    def test_the_decoder_name_mid_article_is_not_cut(self):
+        """The box is trailing: a line starting with its name far from the end stays."""
+        head = "Intro paragraph about a model release. " * 20
+        tail = "Analysis paragraph that follows the quote. " * 40
+        text = f"{head}\nAI News Without the Hype is the outlet's tagline, quoted here.\n{tail}"
+        assert "AI News Without the Hype" in ft.clean_extracted(text, 1500)
+        assert tail.strip()[-40:] in ft.clean_extracted(text, 1500)
+
+    def test_nature_pattern_is_bounded(self):
+        """Two distant phrases must not swallow the article between them."""
+        middle = "Real article text between two unrelated phrases. " * 40
+        text = ("A required part of this site couldn't load. " + middle
+                + "You may also try a different browser.")
+        assert middle.strip()[:60] in ft.clean_extracted(text, 1500)
+
 
 # ── gate ─────────────────────────────────────────────────────────────────────
 
@@ -78,8 +108,18 @@ class TestGate:
         assert status == "short" and len(cleaned) == 1446
 
     def test_teaser_and_nothing_left_are_empty(self):
-        assert ft.gate_text("ok", BODY + " Réservé aux abonnés", 1500) == ("empty", "")
+        # A short text (< 2 × min_chars) carrying a marker anywhere is a teaser
+        assert len(BODY) < 3000
+        assert ft.gate_text("ok", "Réservé aux abonnés\n" + BODY, 1500) == ("empty", "")
+        # A long text with the marker in its last characters is a teaser too
+        long_text = BODY * 3 + " Réservé aux abonnés"
+        assert ft.gate_text("ok", long_text, 1500) == ("empty", "")
         assert ft.gate_text("ok", "", 1500) == ("empty", "")
+
+    def test_marker_in_the_middle_of_a_long_body_is_kept(self):
+        text = BODY * 2 + "\nLire aussi — Réservé aux abonnés\n" + BODY * 2
+        status, cleaned = ft.gate_text("ok", text, 1500)
+        assert status == "ok" and "Réservé aux abonnés" in cleaned
 
     @pytest.mark.parametrize("status", ["blocked", "empty", "failed", "refused"])
     def test_download_status_kept(self, status):
@@ -115,7 +155,7 @@ def _profile(tmp_path, **pipeline) -> dict:
 
 @pytest.fixture
 def fake_fetch(monkeypatch):
-    monkeypatch.setattr(ft, "fetch_article", lambda url, client: PAGES[url])
+    monkeypatch.setattr(ft, "fetch_article", lambda url, client, *_: PAGES[url])
 
 
 def test_read_node_keeps_long_articles_with_their_text(tmp_path, fake_fetch, capsys):
@@ -142,6 +182,46 @@ def test_read_node_threshold_from_settings(tmp_path, fake_fetch):
     node = ft.make_read_node(_profile(tmp_path, min_article_chars=1000))
     out = node({"articles_raw": [_article("short")], "run_log": []})
     assert [a["id"] for a in out["articles_read"]] == ["short"]
+
+
+def test_read_node_all_downloads_failed_is_loud(tmp_path, fake_fetch):
+    """Every article failed or refused: ❌ and an error, not a quiet 📖 line."""
+    out = ft.make_read_node(_profile(tmp_path))(
+        {"articles_raw": [_article("down"), _article("internal")], "run_log": [], "errors": []})
+    assert out["articles_read"] == [] and out["articles_rejected"] == []
+    assert out["run_log"][-1]["icon"] == "❌"
+    assert out["errors"] and "none of the 2 articles could be downloaded" in out["errors"][0]
+
+
+def test_read_node_normal_run_adds_no_error(tmp_path, fake_fetch):
+    out = ft.make_read_node(_profile(tmp_path))(
+        {"articles_raw": [_article("down"), _article("short")], "run_log": [], "errors": []})
+    assert out["run_log"][-1]["icon"] == "📖" and out["errors"] == []
+
+
+def test_second_chance_extraction_before_short(monkeypatch):
+    """Precise extraction too short, recall extraction long: the long text is kept."""
+    import httpx
+    monkeypatch.setattr(ft, "extract_text",
+                        lambda html, recall=False: BODY if recall else "Lead only.")
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, text="<html></html>")))
+    assert ft.fetch_article("https://x/a", client, 1500) == ("ok", BODY)
+    # Without min_chars (or when recall is no better), the precise text is returned
+    assert ft.fetch_article("https://x/a", client) == ("ok", "Lead only.")
+    monkeypatch.setattr(ft, "extract_text", lambda html, recall=False: "Lead only.")
+    assert ft.fetch_article("https://x/a", client, 1500) == ("ok", "Lead only.")
+
+
+def test_second_chance_not_tried_when_precise_text_is_long(monkeypatch):
+    import httpx
+    calls = []
+    monkeypatch.setattr(ft, "extract_text",
+                        lambda html, recall=False: calls.append(recall) or BODY)
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, text="<html></html>")))
+    ft.fetch_article("https://x/a", client, 1500)
+    assert calls == [False]
 
 
 def test_read_node_total_failure_passes_nothing_and_marks_nothing(tmp_path, monkeypatch):
@@ -195,6 +275,7 @@ def test_send_marks_final_rejections_not_failures(tmp_path, fake_fetch):
     sent = make_send_node(profile)(state)
     assert not sent["errors"]
     assert _seen(profile) == {"long", "short", "paywall"}
+    assert "1 scored + 2 rejected marked seen" in sent["run_log"][-1]["summary"]
 
 
 def test_rejections_not_marked_when_delivery_fails(tmp_path, fake_fetch):

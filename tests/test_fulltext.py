@@ -137,7 +137,7 @@ def test_enrich_reads_legacy_rows_once_and_caches(tmp_path, monkeypatch):
              "https://x/b": ("blocked", ""),
              "https://x/c": ("ok", "Correctif du chargement des modèles quantifiés en Q4.")}
     fetched = []
-    monkeypatch.setattr(ft, "fetch_article", lambda url, client: fetched.append(url) or pages[url])
+    monkeypatch.setattr(ft, "fetch_article", lambda url, client, *_: fetched.append(url) or pages[url])
     llm = FakeLLM()
 
     stats = ft._enrich_selection(db, PIPELINE, llm, _load_real)
@@ -164,7 +164,7 @@ def test_enrich_does_not_download_articles_read_before_the_filter(tmp_path, monk
     _save_to_corpus([{"id": "a", "url": "https://x/a", "title": "T", "source": "S",
                       "summary": "s", "published": "2026-11-28", "score": 8.0,
                       "full_text": LONG_TEXT}], db)
-    monkeypatch.setattr(ft, "fetch_article", lambda url, client: pytest.fail("downloaded"))
+    monkeypatch.setattr(ft, "fetch_article", lambda url, client, *_: pytest.fail("downloaded"))
     stats = ft._enrich_selection(db, PIPELINE, FakeLLM(), _load_real)
     assert stats["legacy_fetched"] == 0 and stats["selected"] == 1 and stats["read"] == 1
 
@@ -191,10 +191,16 @@ def test_cached_texts_cleaned_again(tmp_path):
                      (LONG_TEXT.strip(),))
     stats = ft._settle_window(db, PIPELINE, 1500)
     assert stats["recleaned"] == 2 and stats["demoted"] == 1
+
     rows = {r["id"]: r for r in _load(db)}
     assert rows["long"]["full_text"] == LONG_TEXT.strip() and rows["long"]["brief"] is None
     assert rows["chrome"]["fetch_status"] == "empty"
     assert rows["clean"]["brief"] == "old brief"   # untouched
+
+    # min_article_chars raised later: an unchanged text now under it is demoted for good,
+    # and counted as demoted only, not as "cleaned again"
+    stats = ft._settle_window(db, PIPELINE, 5000)
+    assert stats["recleaned"] == 0 and stats["demoted"] == 2
 
 
 def test_load_corpus_selects_only_long_articles_read_in_full(tmp_path):
@@ -215,7 +221,7 @@ def test_load_corpus_selects_only_long_articles_read_in_full(tmp_path):
 def test_enrich_long_text_goes_through_the_model(tmp_path, monkeypatch):
     db = _db(tmp_path, [("a", "https://x/a", "Long", "Src", "x")])
     text = "Phrase longue numéro un qui figure bien dans le texte. " + "Remplissage. " * 200
-    monkeypatch.setattr(ft, "fetch_article", lambda url, client: ("ok", text))
+    monkeypatch.setattr(ft, "fetch_article", lambda url, client, *_: ("ok", text))
     llm = FakeLLM()
     stats = ft._enrich_selection(db, PIPELINE, llm, _load)
     assert llm.calls == 1 and stats["read"] == 1 and stats["sentences_kept"] == 1
@@ -226,7 +232,7 @@ def test_enrich_invented_sentences_fall_back_to_the_start(tmp_path, monkeypatch)
     """The model rephrases everything: the brief becomes the start of the article, never its prose."""
     db = _db(tmp_path, [("a", "https://x/a", "Long", "Src", "x")])
     text = "Le vrai début de l'article. " * 100
-    monkeypatch.setattr(ft, "fetch_article", lambda url, client: ("ok", text))
+    monkeypatch.setattr(ft, "fetch_article", lambda url, client, *_: ("ok", text))
     stats = ft._enrich_selection(db, PIPELINE, FakeLLM("Une phrase inventée de toutes pièces."), _load)
     assert stats["lead_fallback"] == 1
     assert _load(db)[0]["brief"].startswith("Le vrai début de l'article.")
@@ -235,7 +241,7 @@ def test_enrich_invented_sentences_fall_back_to_the_start(tmp_path, monkeypatch)
 def test_enrich_model_says_not_an_article(tmp_path, monkeypatch):
     """Consent page extracted: the model answers NOT_AN_ARTICLE, the article becomes unread again."""
     db = _db(tmp_path, [("a", "https://x/a", "T", "Src", "x")])
-    monkeypatch.setattr(ft, "fetch_article", lambda url, client: ("ok", "Cookies. " * 300))
+    monkeypatch.setattr(ft, "fetch_article", lambda url, client, *_: ("ok", "Cookies. " * 300))
     stats = ft._enrich_selection(db, PIPELINE, FakeLLM("NOT_AN_ARTICLE"), _load)
     row = _load(db)[0]
     assert stats["read"] == 0 and row["fetch_status"] == "empty" and not row["full_text"]
@@ -243,10 +249,10 @@ def test_enrich_model_says_not_an_article(tmp_path, monkeypatch):
 
 def test_enrich_network_failure_retried(tmp_path, monkeypatch):
     db = _db(tmp_path, [("a", "https://x/a", "T", "Src", "x")])
-    monkeypatch.setattr(ft, "fetch_article", lambda url, client: ("failed", ""))
+    monkeypatch.setattr(ft, "fetch_article", lambda url, client, *_: ("failed", ""))
     ft._enrich_selection(db, PIPELINE, FakeLLM(), _load)
     calls = []
-    monkeypatch.setattr(ft, "fetch_article", lambda url, client: calls.append(url) or ("failed", ""))
+    monkeypatch.setattr(ft, "fetch_article", lambda url, client, *_: calls.append(url) or ("failed", ""))
     ft._enrich_selection(db, PIPELINE, FakeLLM(), _load)
     assert calls == ["https://x/a"]
 
@@ -255,7 +261,7 @@ def test_enrich_short_legacy_text_never_selected(tmp_path, monkeypatch):
     """A legacy row whose text is under min_article_chars becomes `short`, final."""
     db = _db(tmp_path, [("a", "https://x/a", "T", "Src", "Le même chapô que la page.")])
     monkeypatch.setattr(ft, "fetch_article",
-                        lambda url, client: ("ok", "Le même chapô que la page. Lire aussi."))
+                        lambda url, client, *_: ("ok", "Le même chapô que la page. Lire aussi."))
     stats = ft._enrich_selection(db, PIPELINE, FakeLLM(), _load_real)
     assert stats["selected"] == 0 and _load(db)[0]["fetch_status"] == "short"
     assert "short" in ft.FINAL_STATUSES

@@ -205,14 +205,15 @@ def make_send_node(profile: dict):
         # Same for the articles the `read` node turned down for good (text too short,
         # site refusal, nothing extractable): downloading them again every week would
         # give the same verdict. Download failures are in neither list: they are retried.
-        to_mark: list[Article] = (list(state.get("articles_scored", []))
-                                  + list(state.get("articles_rejected", [])))
-        n_marked = 0
+        scored: list[Article] = list(state.get("articles_scored", []))
+        rejected: list[Article] = list(state.get("articles_rejected", []))
+        to_mark = scored + rejected
+        marked_note = "0 articles marked seen"
         if to_mark and not force:
             try:
                 _init_db(db_path)
                 _mark_seen(to_mark, db_path)
-                n_marked = len(to_mark)
+                marked_note = f"{len(scored)} scored + {len(rejected)} rejected marked seen"
             except Exception as e:
                 # Rare case: email sent but database not updated. The articles will be
                 # sent again on the next run (duplicates in the digest), which is benign.
@@ -225,7 +226,7 @@ def make_send_node(profile: dict):
         log_entry = {
             "node":       "send",
             "icon":       "📨",
-            "summary":    f"digest {verb} {destination} · {n_marked} articles marked seen{force_note}{retry_note}",
+            "summary":    f"digest {verb} {destination} · {marked_note}{force_note}{retry_note}",
             "duration_s": time.monotonic() - t0,
         }
         return {"errors": errors, "run_log": list(state.get("run_log", [])) + [log_entry]}

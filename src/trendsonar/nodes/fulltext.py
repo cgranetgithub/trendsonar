@@ -262,10 +262,16 @@ def _check_request(request: httpx.Request) -> None:
     check_public_url(str(request.url))
 
 
-def fetch_article(url: str, client: httpx.Client) -> tuple[str, str]:
+def fetch_article(url: str, client: httpx.Client, min_chars: int = 0) -> tuple[str, str]:
     """
     Downloads a page and extracts the main text. Returns (status, text).
     Never raises: an unreadable article must not cost the run.
+
+    Second chance before `short` (when `min_chars` is given): if the precise extraction,
+    once cleaned, is under `min_chars`, the page is extracted again with `favor_recall` and
+    the text whose cleaned form is longer is kept. `short` is final, so a page must not be
+    lost for good because the precise mode dropped half of its paragraphs; the gate is then
+    applied by the caller on the returned text.
     """
     try:
         resp = client.get(url)
@@ -278,18 +284,26 @@ def fetch_article(url: str, client: httpx.Client) -> tuple[str, str]:
     if resp.status_code != 200:
         # 404: the article is gone, final. 5xx and others: transient, we will retry.
         return ("empty" if resp.status_code in (404, 410) else "failed"), ""
-    return "ok", extract_text(resp.text)
+    text = extract_text(resp.text)
+    if min_chars and len(clean_extracted(text, min_chars)) < min_chars:
+        recall = extract_text(resp.text, recall=True)
+        if len(clean_extracted(recall, min_chars)) > len(clean_extracted(text, min_chars)):
+            text = recall
+    return "ok", text
 
 
-def extract_text(html_page: str) -> str:
+def extract_text(html_page: str, recall: bool = False) -> str:
     """
     Main text of an HTML page, without menus, comments or footers.
-    `favor_precision`: better to lose a paragraph than make the model read the "related
-    articles" of the right-hand column, which talk about something else.
+    `favor_precision` by default: better to lose a paragraph than make the model read the
+    "related articles" of the right-hand column, which talk about something else.
+    `recall=True` (`favor_recall`) is the second chance of `fetch_article`, only tried when
+    the precise text is too short to pass the gate.
     """
+    mode = {"favor_recall": True} if recall else {"favor_precision": True}
     try:
         text = trafilatura.extract(html_page, include_comments=False, include_tables=False,
-                                   favor_precision=True) or ""
+                                   **mode) or ""
     except Exception:
         return ""
     return re.sub(r"\n{3,}", "\n\n", text).strip()[:MAX_FULL_TEXT_CHARS]
@@ -309,13 +323,25 @@ BOILERPLATE = [
     re.compile(r"Dismiss alert"),
     # Nature: the JavaScript error box, which the audit of 2026-11-27 found used as a
     # "brief" and counted as read in full.
-    re.compile(r"A required part of this site couldn[’']t load\..*?different browser\.",
+    # The lazy span is bounded: the real box is ~200 characters, and an unbounded one could
+    # swallow a whole article between two unrelated occurrences of the phrases.
+    re.compile(r"A required part of this site couldn[’']t load\..{0,400}?different browser\.",
                re.DOTALL),
     # French cookie banner (data: matched against French pages), up to the end of its line.
     re.compile(r"Afin d[’']améliorer votre expérience sur notre site[^\n]*"),
-    # The Decoder: the subscription box that closes every post, up to the end of the text.
-    re.compile(r"\n(?:THE DECODER\+|AI News Without the Hype).*\Z", re.DOTALL),
 ]
+
+# The Decoder: the subscription box that closes every post. Cut from its first line to the end
+# of the text, but ONLY when that line starts in the last TRAILING_BOX_CHARS characters: it is
+# a trailing box, and an article quoting the outlet's name mid-text must not be cut there.
+DECODER_BOX = re.compile(r"\n(?:THE DECODER\+|AI News Without the Hype)")
+TRAILING_BOX_CHARS = 800
+
+# A teaser marker counts only where a teaser puts it: near the end of the text (the
+# "continue reading" line), or anywhere in a text too short to be a full article. French
+# outlets put a "Réservé aux abonnés" badge on inline "read also" links inside FREE articles:
+# matching it anywhere emptied — for good — real articles of several thousand characters.
+TEASER_TAIL_CHARS = 300
 
 # Markers of an explicit teaser: the page says itself that the article is elsewhere or behind
 # a paywall. What was extracted is then not the article, whatever its length, and the text is
@@ -327,18 +353,35 @@ TEASER_MARKERS = (
 )
 
 
-def clean_extracted(text: str) -> str:
+def is_teaser(text: str, min_chars: int = DEFAULT_MIN_ARTICLE_CHARS) -> bool:
     """
-    Remove page chrome from an extracted text; "" for an explicit teaser.
+    True if the text carries a teaser marker where a teaser puts it: in its last
+    TEASER_TAIL_CHARS characters, or anywhere when the text is short (< 2 × min_chars).
+    Pure function.
+    """
+    short = len(text) < 2 * min_chars
+    tail = text[-TEASER_TAIL_CHARS:]
+    return any(marker in (text if short else tail) for marker in TEASER_MARKERS)
+
+
+def clean_extracted(text: str, min_chars: int = DEFAULT_MIN_ARTICLE_CHARS) -> str:
+    """
+    Remove page chrome from an extracted text; "" for an explicit teaser (see is_teaser —
+    `min_chars` only serves to tell a short teaser from a long article).
     Pure function, applied to every text before it is measured or stored.
     """
     if not text:
         return ""
     # A teaser is not the article: nothing of it is kept (not even to be measured)
-    if any(marker in text for marker in TEASER_MARKERS):
+    if is_teaser(text, min_chars):
         return ""
     for pattern in BOILERPLATE:
         text = pattern.sub("", text)
+    # Trailing subscription box: cut only if it starts near the end
+    for match in DECODER_BOX.finditer(text):
+        if match.start() >= len(text) - TRAILING_BOX_CHARS:
+            text = text[:match.start()]
+            break
     # Removing a banner leaves blank lines and stray spaces at line ends behind it
     text = re.sub(r"[ \t]+\n", "\n", text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
@@ -356,7 +399,7 @@ def gate_text(status: str, text: str, min_chars: int) -> tuple[str, str]:
     """
     if status != "ok":
         return status, ""
-    cleaned = clean_extracted(text)
+    cleaned = clean_extracted(text, min_chars)
     if not cleaned:
         return "empty", ""
     if len(cleaned) < min_chars:
@@ -375,12 +418,15 @@ def _http_client() -> httpx.Client:
                         event_hooks={"request": [_check_request]})
 
 
-def _download_all(urls: list[str]) -> list[tuple[str, str]]:
-    """Downloads and extracts the pages, FETCH_WORKERS at a time. One (status, text) per URL."""
+def _download_all(urls: list[str], min_chars: int = 0) -> list[tuple[str, str]]:
+    """
+    Downloads and extracts the pages, FETCH_WORKERS at a time. One (status, text) per URL.
+    `min_chars` turns on fetch_article's second extraction for texts that would be `short`.
+    """
     if not urls:
         return []
     with _http_client() as client, ThreadPoolExecutor(FETCH_WORKERS) as pool:
-        return list(pool.map(lambda url: fetch_article(url, client), urls))
+        return list(pool.map(lambda url: fetch_article(url, client, min_chars), urls))
 
 
 # Statuses that are a final verdict on an article the read step turns down: the article is
@@ -402,7 +448,7 @@ def read_articles(articles: list, min_chars: int) -> dict:
       counts    {status: number}
     The input articles are not modified: the kept ones are copies carrying `full_text`.
     """
-    results = _download_all([a["url"] for a in articles])
+    results = _download_all([a["url"] for a in articles], min_chars)
     out = {"kept": [], "rejected": [], "retry": [], "details": [], "counts": {}}
     for article, (status, text) in zip(articles, results):
         status, cleaned = gate_text(status, text, min_chars)
@@ -475,10 +521,19 @@ def make_read_node(profile: dict):
             summary += f" · rejected: {', '.join(rejected)}"
         if retry:
             summary += f" · {', '.join(retry)} (retried)"
+        # Every download failed or was refused: no network, a DNS outage, or a proxy/VPN
+        # answering with private addresses. The run then scores nothing, and that must be
+        # loud — same spirit as the filter's "none of the N articles could be scored".
+        icon = "📖"
+        if articles and not result["kept"] and not result["rejected"]:
+            icon = "❌"
+            errors.append(f"read: none of the {len(articles)} articles could be downloaded "
+                          f"(failed or refused) — nothing scored, all retried on the next run")
         return {"articles_read": result["kept"],
                 "articles_rejected": result["rejected"],
+                "errors": errors,
                 "run_log": list(state.get("run_log", [])) + [{
-                    "node": "read", "icon": "📖", "summary": summary,
+                    "node": "read", "icon": icon, "summary": summary,
                     "duration_s": time.monotonic() - t0}]}
 
     return read
@@ -549,9 +604,9 @@ def make_brief_node(profile: dict):
         if stats["legacy_fetched"]:
             parts = ", ".join(f"{n} {s}" for s, n in sorted(stats["legacy_counts"].items()))
             transition += f" · transition: {stats['legacy_fetched']} older rows read ({parts})"
-        if stats["recleaned"]:
-            transition += (f" · {stats['recleaned']} cached texts cleaned again"
-                           f" ({stats['demoted']} now under the minimum)")
+        if stats["recleaned"] or stats["demoted"]:
+            transition += (f" · {stats['recleaned']} texts cleaned again, "
+                           f"{stats['demoted']} now under the minimum")
         summary = (f"{stats['read']}/{stats['selected']} selected articles briefed"
                    f"{unbriefed_note} · {stats['briefed']} briefs this run{verif_note}"
                    f"{transition} · {model_name}")
@@ -591,7 +646,7 @@ def _settle_window(db_path: Path, pipeline: dict, min_chars: int) -> dict:
 
     # 1. Transition: read the rows never read (or whose reading failed in passing)
     to_fetch = [r for r in rows if r["fetch_status"] not in FINAL_STATUSES]
-    results = _download_all([r["url"] for r in to_fetch])
+    results = _download_all([r["url"] for r in to_fetch], min_chars)
     stats["legacy_fetched"] = len(to_fetch)
     for row, (status, text) in zip(to_fetch, results):
         status, cleaned = gate_text(status, text, min_chars)
@@ -605,10 +660,14 @@ def _settle_window(db_path: Path, pipeline: dict, min_chars: int) -> dict:
     for row in rows:
         if row["fetch_status"] != "ok" or not row["full_text"]:
             continue
-        cleaned = clean_extracted(row["full_text"])
-        if cleaned == row["full_text"] and len(cleaned) >= min_chars:
+        cleaned = clean_extracted(row["full_text"], min_chars)
+        changed = cleaned != row["full_text"]
+        if not changed and len(cleaned) >= min_chars:
             continue
-        stats["recleaned"] += 1
+        # Two separate counters: a text whose chrome was removed, and a row now under the
+        # minimum — the latter also covers an unchanged text after min_article_chars was raised
+        if changed:
+            stats["recleaned"] += 1
         if len(cleaned) >= min_chars:
             update = ("ok", cleaned)
         else:

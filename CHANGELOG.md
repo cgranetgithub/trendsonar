@@ -13,8 +13,11 @@ a minor version may change the configuration format; such changes are listed her
 - **`read` node**, between `dedup` and `filter`: every new article (RSS and search) is
   downloaded and its main text extracted and cleaned of page chrome (`clean_extracted`:
   GitHub session banners, the Nature JavaScript box, a French cookie banner, The Decoder
-  subscription box; explicit teasers are dropped). Only a cleaned text of at least
-  `pipeline.min_article_chars` characters goes on to the filter.
+  subscription box when it trails the text; explicit teasers are dropped, a marker counting
+  only near the end of the text or in a short one). A page too short after the precise
+  extraction gets a second, recall-oriented extraction. Only a cleaned text of at least
+  `pipeline.min_article_chars` characters goes on to the filter; if every download fails,
+  the run log line is ❌ and an error is reported.
 - **Setting `pipeline.min_article_chars`** (default and shipped value 1,500): the minimum
   length of an article's text, the same for every source and every profile. Validated as an
   integer ≥ 0.
