@@ -120,18 +120,23 @@ def pipeline_description(settings: dict) -> str:
     pipe = settings.get("pipeline", {}) or {}
     filter_model = ollama.get("model_filter", "the light model")
     writer_model = ollama.get("model_synthesize", "the writing model")
+    min_chars = pipe.get("min_article_chars", 1500)
     return f"""\
 - Collection: a fixed list of RSS feeds per profile, plus a few web search queries (SearXNG).
-- Filter: {filter_model} (local) scores each article 0-10 on title + RSS summary only;
-  articles at or above the threshold enter a {pipe.get("synthesis_window_days", 14)}-day
-  sliding corpus. The filter is deliberately generous: it is an entry gate.
+- Reading: every new article is downloaded and its main text extracted and cleaned of page
+  chrome. A text under {min_chars:,} characters (a news brief, a micro-post, a release note)
+  or an unreadable page (paywall, refusal) is dropped and never enters the corpus.
+- Filter: {filter_model} (local) scores each article 0-10 on its title and the first 4,000
+  characters of its full text; articles at or above the threshold enter a
+  {pipe.get("synthesis_window_days", 14)}-day sliding corpus. The filter is deliberately
+  generous: it is an entry gate.
 - Selection: at most {pipe.get("max_articles_for_synthesis", 50)} articles, spread
   round-robin over publication days (up to {pipe.get("synthesis_content_days", 42)} days
   back), at most {pipe.get("max_per_source_in_synthesis", 5)} articles per source.
-- Reading: each selected article is downloaded and its main text extracted. {filter_model}
-  then picks 3 to 6 sentences, kept only if found verbatim in the article: this BRIEF (at
-  most 900 characters) is all the writing model sees of an article — never the full text.
-  Unreadable articles (paywall, refusal) keep their RSS summary and are marked as not read.
+- Brief: for each selected article, {filter_model} picks 3 to 6 sentences of its full text,
+  kept only if found verbatim in the article: this BRIEF (at most 900 characters) is all the
+  writing model sees of an article — never the full text. An article whose brief could not
+  be written is shown with its RSS summary and marked as not read.
 - Writing: {writer_model} (local, thinking on, 32K context) writes the review from the
   briefs, following the instructions shown below.
 - Checks afterwards (deterministic, no model). They flag, they never edit the review:
@@ -157,7 +162,7 @@ def _format_corpus(corpus: list) -> str:
     filter gave it. This score is passed on deliberately — it lets the judge say whether
     the local filtering ranked badly, not only whether the writing went astray.
 
-    Each article carries its full text (capped at MAX_FULL_TEXT_CHARS) when the fulltext node
+    Each article carries its full text (capped at MAX_FULL_TEXT_CHARS) when the read node
     could read it, otherwise its RSS summary — and the block SAYS which one it is. The
     synthesis was given the same distinction (brief vs "article NOT read"): the judge must
     know that an unread article could only be cited for what its summary says, or it will
@@ -176,7 +181,7 @@ def _format_corpus(corpus: list) -> str:
         if a.get("brief") and full_text:
             cut = full_text[:MAX_FULL_TEXT_CHARS]
             if len(full_text) > MAX_FULL_TEXT_CHARS:
-                # "stored": the fulltext node already caps what it keeps, so this is not
+                # "stored": the read node already caps what it keeps, so this is not
                 # necessarily the article's real length
                 cut += f" […truncated, stored text is {len(full_text):,} characters]"
             # The brief first: it is what the writing model actually saw. A gap between the

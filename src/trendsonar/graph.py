@@ -11,7 +11,7 @@ from trendsonar.nodes.audit import make_audit_node
 from trendsonar.nodes.grounding import make_grounding_node
 from trendsonar.nodes.accounts import make_accounts_node
 from trendsonar.nodes.regulatory import make_regulatory_node
-from trendsonar.nodes.fulltext import make_fulltext_node, make_read_node
+from trendsonar.nodes.fulltext import make_brief_node, make_read_node
 
 
 def build_graph(profile: dict):
@@ -19,10 +19,10 @@ def build_graph(profile: dict):
     Build the LangGraph graph for a given profile.
 
     Standard pipeline:
-        collect → dedup → read → filter → fulltext → synthesize → grounding → send
+        collect → dedup → read → filter → brief → synthesize → grounding → send
 
     Optional stages, switched on by the profile's `features` (profile.yaml) or by settings:
-        … → read → filter → [regulatory] → fulltext → synthesize → grounding → [accounts] → [audit] → send
+        … → read → filter → [regulatory] → brief → synthesize → grounding → [accounts] → [audit] → send
 
     - read: every new article is downloaded and read in full BEFORE the filter, which scores
       it on its text; a text under pipeline.min_article_chars does not go on (2026-11-30);
@@ -61,22 +61,23 @@ def build_graph(profile: dict):
     graph.add_edge("dedup", "read")
     graph.add_edge("read", "filter")
 
-    # The fulltext node reads in full the articles synthesize is going to receive, right
-    # before it: without it, the synthesis only saw 250 characters of RSS summary per
-    # article (measured on 2026-10-15). See src/trendsonar/nodes/fulltext.py.
-    graph.add_node("fulltext", make_fulltext_node(profile))
-    graph.add_edge("fulltext", "synthesize")
+    # The brief node (the `fulltext` node until 2026-11-30, which also downloaded the
+    # selection) writes the extractive brief of each article synthesize is going to receive,
+    # right before it: without briefs, the synthesis only saw 250 characters of RSS summary
+    # per article (measured on 2026-10-15). See make_brief_node in nodes/fulltext.py.
+    graph.add_node("brief", make_brief_node(profile))
+    graph.add_edge("brief", "synthesize")
 
     if has_feature(profile, "regulatory"):
-        # Slot the regulatory calendar in between filter and fulltext.
+        # Slot the regulatory calendar in between filter and brief.
         # Deterministic, no LLM — the dates come from the official texts, see
         # src/trendsonar/nodes/regulatory.py and the profile's regulatory_calendar.yaml.
         graph.add_node("regulatory", make_regulatory_node(profile))
         graph.add_edge("filter", "regulatory")
-        graph.add_edge("regulatory", "fulltext")
+        graph.add_edge("regulatory", "brief")
     else:
-        # For the other profiles: filter → fulltext directly
-        graph.add_edge("filter", "fulltext")
+        # For the other profiles: filter → brief directly
+        graph.add_edge("filter", "brief")
 
     # The grounding node checks that the trend claims are backed by enough INDEPENDENT
     # sources. Always active: deterministic, local, instant, free.

@@ -1,30 +1,37 @@
 """
-Node fulltext — reads the articles in full before the synthesis.
+Full-text reading of articles: the `read` node (before the filter) and the `brief` node
+(before the synthesis).
 
-Why this node exists. Until 2026-10-15, no article was ever opened: the filter read the
+Why this module exists. Until 2026-10-15, no article was ever opened: the filter read the
 title and 300 characters of RSS summary, the synthesis 400. Measured that day on 21 days of
 corpus, the average summary was 250 characters long, a third of the articles under 150, and
 some sources had nothing at all (Nature Machine Learning: 0, Import AI: 35, Gary Marcus:
 51). The digest wrote trends from two-sentence blurbs; the invented figures of 2026-10-07
 very probably came from there — the model filled in what it had not read.
 
-What the node does, for the articles the synthesis will actually receive:
-  1. Downloads the page and extracts the main text with trafilatura — local Python, no
-     LLM, no external service. The text is stored in `articles_corpus.full_text`.
-  2. Builds an EXTRACTIVE BRIEF (`brief`, <= 900 characters): the light model picks the 3
+From 2026-10-15 to 2026-11-30, the articles of the synthesis selection were read just before
+the synthesis — but the filter still judged every article on its title and summary, and
+titles are written to be clicked. Since 2026-11-30 (decision of the maintainer):
+
+  `read` (make_read_node), between dedup and filter: EVERY new article is downloaded, its
+     main text extracted with trafilatura (local Python, no LLM, no external service) and
+     cleaned of page chrome (`clean_extracted`). Only a text of at least
+     `pipeline.min_article_chars` (1,500) characters goes on: below that it is a brief, a
+     micro-post or a release note, not an article of substance. The filter scores the text,
+     and stores it in `articles_corpus.full_text`.
+
+  `brief` (make_brief_node), right before synthesize, on the exact selection it will load:
+     builds an EXTRACTIVE BRIEF (`brief`, <= 900 characters) — the light model picks the 3
      to 6 sentences that carry the information, and only those found WORD FOR WORD in the
      article are kept. The full text of 50 articles (measured median: 4,750 characters)
-     does not fit in the 32K of the synthesis model; their briefs do.
-  3. The full text stays in the database: it is what the grounding node rereads to check
-     that every figure of the digest appears in the cited article.
+     does not fit in the 32K of the synthesis model; their briefs do. It also reads, once,
+     the corpus rows collected before the change (`_settle_window`).
 
-Everything is cached per article. An article read once is never read again: on the next
-run, only the newcomers of the selection are downloaded and summarized.
+The full text stays in the database: it is what the grounding node rereads to check that
+every figure of the digest appears in the cited article.
 
-An unreadable article (paywall, Cloudflare, empty page) keeps its RSS summary, and the
-synthesis is told it was not read. Measured on 2026-10-15 on 125 articles from the five
-profiles: 70% are extracted in full; the failures are mostly 402/403 (Le Monde, Dark
-Reading, Dezeen) and very short release notes, which the extracted text covers anyway.
+Only public addresses are fetched (`check_public_url`, on every redirect hop). Everything
+is cached per article: an article read once is never read again.
 """
 
 import ipaddress
@@ -65,12 +72,10 @@ BRIEF_NUM_CTX = 8_192
 MAX_BRIEF_CHARS = 900
 
 # Below this length, the extracted text IS the brief: a three-line release note does not
-# need to be summarized, and rewriting it would only add a risk.
+# need to be summarized, and rewriting it would only add a risk. Since the 1,500-character
+# minimum (DEFAULT_MIN_ARTICLE_CHARS) such texts no longer reach a selection; the rule only
+# matters on an installation that lowers `pipeline.min_article_chars` under 1,000.
 SHORT_TEXT_CHARS = 1_000
-
-# An extracted text barely longer than the RSS summary brings nothing: it is often a
-# cookie banner or the same teaser. The summary is then kept.
-MIN_GAIN_CHARS = 150
 
 # Minimum length of an article, in characters of cleaned extracted text (setting
 # `pipeline.min_article_chars`). Decided with the maintainer on 2026-11-30, measured on the
@@ -479,13 +484,19 @@ def make_read_node(profile: dict):
     return read
 
 
-def make_fulltext_node(profile: dict):
+def make_brief_node(profile: dict):
     """
-    Creates the full-text reading node. It runs right before synthesize, on the exact
-    selection synthesize will load: same function, same settings, same result.
+    Creates the `brief` node (until 2026-11-30, the `fulltext` node, which also downloaded
+    the selection). It runs right before synthesize, on the exact selection synthesize will
+    load: same function, same settings, same result.
+
+    Since the `read` node, every new article arrives in the corpus already read, cleaned and
+    gated. This node no longer downloads them; what it still downloads is the TRANSITION:
+    rows collected before the change (scored on their summary, never read) that are still in
+    the synthesis window. See `_settle_window`.
     """
-    # Local import: synthesize does not import this module, but keeping the dependency here
-    # avoids any cycle if that ever changes.
+    # Local import: synthesize does not import this module at load time, but keeping the
+    # dependency here avoids any cycle if that ever changes.
     from trendsonar.nodes.synthesize import _load_corpus
 
     settings = profile["settings"]
@@ -503,36 +514,28 @@ def make_fulltext_node(profile: dict):
         num_ctx=BRIEF_NUM_CTX,
     )
 
-    def fulltext(state: dict) -> dict:
+    def brief(state: dict) -> dict:
         t0 = time.monotonic()
         errors = list(state.get("errors", []))
         try:
             stats = _enrich_selection(db_path, pipeline, llm, _load_corpus)
         except Exception as e:
-            # Locked database, trafilatura breaking… The synthesis will run on the RSS
-            # summaries, as before this node: a degradation, not a failure.
-            msg = f"fulltext: full-text reading impossible — {e}"
-            print(f"[fulltext] ⚠️ {msg}")
+            # Locked database, trafilatura breaking… The synthesis still runs: articles
+            # without a brief are shown to it as "NOT read", a degradation, not a failure.
+            msg = f"brief: briefs impossible — {e}"
+            print(f"[brief] ⚠️ {msg}")
             return {"errors": errors + [msg],
                     "run_log": list(state.get("run_log", [])) + [{
-                        "node": "fulltext", "icon": "⚠️",
-                        "summary": f"full-text reading impossible ({e}) · synthesis on RSS summaries",
+                        "node": "brief", "icon": "⚠️",
+                        "summary": (f"briefs impossible ({e}) · articles without a brief go "
+                                    f"to the synthesis on their RSS summary"),
                         "duration_s": time.monotonic() - t0}]}
 
         if stats["brief_errors"]:
-            errors.append(f"fulltext: {stats['brief_errors']} brief(s) not written "
+            errors.append(f"brief: {stats['brief_errors']} brief(s) not written "
                           f"({model_name}) — {stats['last_error']}")
-        unread = stats["selected"] - stats["read"]
-        detail = []
-        if stats["blocked"]:
-            detail.append(f"{stats['blocked']} refused by the site")
-        if stats["refused"]:
-            detail.append(f"{stats['refused']} not fetched (non-public address)")
-        if stats["failed"]:
-            detail.append(f"{stats['failed']} failed (retried on the next run)")
-        if stats["empty"]:
-            detail.append(f"{stats['empty']} without useful text")
-        unread_note = f" · {unread} on RSS summary only ({', '.join(detail)})" if unread else ""
+        unbriefed = stats["selected"] - stats["read"]
+        unbriefed_note = f" · {unbriefed} without a brief (RSS summary only)" if unbriefed else ""
         # Share of the sentences returned by the model and found word for word in the
         # article: if it collapses, the model rephrases instead of copying, and that must show.
         verif_note = ""
@@ -541,33 +544,103 @@ def make_fulltext_node(profile: dict):
                           f"found word for word")
         if stats["lead_fallback"]:
             verif_note += f" · {stats['lead_fallback']} brief(s) = start of the article"
-        summary = (f"{stats['read']}/{stats['selected']} selected articles read in full"
-                   f"{unread_note} · {stats['fetched']} downloaded, "
-                   f"{stats['briefed']} briefs this run{verif_note} · {model_name}")
+        # Transition: legacy corpus rows read once, and cached texts cleaned again
+        transition = ""
+        if stats["legacy_fetched"]:
+            parts = ", ".join(f"{n} {s}" for s, n in sorted(stats["legacy_counts"].items()))
+            transition += f" · transition: {stats['legacy_fetched']} older rows read ({parts})"
+        if stats["recleaned"]:
+            transition += (f" · {stats['recleaned']} cached texts cleaned again"
+                           f" ({stats['demoted']} now under the minimum)")
+        summary = (f"{stats['read']}/{stats['selected']} selected articles briefed"
+                   f"{unbriefed_note} · {stats['briefed']} briefs this run{verif_note}"
+                   f"{transition} · {model_name}")
         return {"errors": errors,
                 "run_log": list(state.get("run_log", [])) + [{
-                    "node": "fulltext", "icon": "📄" if not stats["brief_errors"] else "⚠️",
+                    "node": "brief", "icon": "📄" if not stats["brief_errors"] else "⚠️",
                     "summary": summary, "duration_s": time.monotonic() - t0}]}
 
-    return fulltext
+    return brief
+
+
+def _settle_window(db_path: Path, pipeline: dict, min_chars: int) -> dict:
+    """
+    Brings every corpus row of the synthesis window under the read-before-filter rule, so
+    that only real articles can be selected. Two passes, both idempotent:
+
+    1. TRANSITION — rows collected before 2026-11-30 were scored on their RSS summary and
+       only read if they entered a selection: their `fetch_status` is NULL, or a retryable
+       failure. They are downloaded, cleaned and gated ONCE, here, before the selection is
+       loaded; a row failing the gate gets a final status (short, empty, blocked) and is
+       never selected. A new failure stays retryable, and the row stays out of the selection
+       until it is read.
+    2. CLEANING AGAIN — texts cached before `clean_extracted` existed may still carry page
+       chrome (the Nature JavaScript box was briefed and counted as read, audit of
+       2026-11-27). Each cached text is cleaned; if that changes it, the brief made from it is
+       dropped so it is made again, and a text that falls under the minimum becomes `short`.
+
+    Returns the counters for the log.
+    """
+    window_days = pipeline.get("synthesis_window_days", 14)
+    stats = {"legacy_fetched": 0, "legacy_counts": {}, "recleaned": 0, "demoted": 0}
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = [dict(r) for r in conn.execute(
+            "SELECT id, url, full_text, fetch_status FROM articles_corpus "
+            "WHERE collected_at >= datetime('now', ?)", (f"-{window_days} days",))]
+
+    # 1. Transition: read the rows never read (or whose reading failed in passing)
+    to_fetch = [r for r in rows if r["fetch_status"] not in FINAL_STATUSES]
+    results = _download_all([r["url"] for r in to_fetch])
+    stats["legacy_fetched"] = len(to_fetch)
+    for row, (status, text) in zip(to_fetch, results):
+        status, cleaned = gate_text(status, text, min_chars)
+        stats["legacy_counts"][status] = stats["legacy_counts"].get(status, 0) + 1
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("UPDATE articles_corpus SET fetch_status = ?, full_text = ?, "
+                         "brief = NULL, fetched_at = datetime('now') WHERE id = ?",
+                         (status, cleaned if status == "ok" else None, row["id"]))
+
+    # 2. Clean the cached texts again (rows read before this pass existed)
+    for row in rows:
+        if row["fetch_status"] != "ok" or not row["full_text"]:
+            continue
+        cleaned = clean_extracted(row["full_text"])
+        if cleaned == row["full_text"] and len(cleaned) >= min_chars:
+            continue
+        stats["recleaned"] += 1
+        if len(cleaned) >= min_chars:
+            update = ("ok", cleaned)
+        else:
+            stats["demoted"] += 1
+            update = ("short" if cleaned else "empty", cleaned or None)
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("UPDATE articles_corpus SET fetch_status = ?, full_text = ?, "
+                         "brief = NULL WHERE id = ?", (*update, row["id"]))
+    return stats
 
 
 def _enrich_selection(db_path: Path, pipeline: dict, llm, load_corpus) -> dict:
     """
-    Downloads, extracts and summarizes the articles of the selection that have not been yet.
-    Returns the log counters. Per-article failures are absorbed.
+    Settles the window (transition, cleaning again), loads the selection exactly as
+    synthesize will, and writes the briefs it lacks. Returns the log counters.
+    Per-article failures are absorbed.
     """
-    stats = {"selected": 0, "read": 0, "fetched": 0, "briefed": 0, "blocked": 0, "refused": 0,
-             "failed": 0, "empty": 0, "brief_errors": 0, "last_error": "",
-             "sentences_kept": 0, "sentences_total": 0, "lead_fallback": 0}
+    stats = {"selected": 0, "read": 0, "briefed": 0, "brief_errors": 0, "last_error": "",
+             "sentences_kept": 0, "sentences_total": 0, "lead_fallback": 0,
+             "legacy_fetched": 0, "legacy_counts": {}, "recleaned": 0, "demoted": 0}
     if not db_path.exists():
         return stats
     init_fulltext_columns(db_path)
+    min_chars = min_article_chars(pipeline)
+    stats.update(_settle_window(db_path, pipeline, min_chars))
 
+    # Only rows read in full and long enough can be selected (same call as synthesize)
     corpus = load_corpus(db_path, pipeline.get("synthesis_window_days", 14),
                          pipeline["max_articles_for_synthesis"],
                          pipeline.get("max_per_source_in_synthesis", 5),
-                         pipeline.get("synthesis_content_days", 42))
+                         pipeline.get("synthesis_content_days", 42),
+                         min_chars)
     stats["selected"] = len(corpus)
     if not corpus:
         return stats
@@ -579,32 +652,13 @@ def _enrich_selection(db_path: Path, pipeline: dict, llm, load_corpus) -> dict:
             f"SELECT id, url, title, source, summary, full_text, brief, fetch_status "
             f"FROM articles_corpus WHERE id IN ({marks})", [a["id"] for a in corpus])}
 
-    # 1. Download what was never read, or whose reading failed in passing
-    to_fetch = [r for r in rows.values() if r["fetch_status"] not in FINAL_STATUSES]
-    if to_fetch:
-        headers = dict(FEED_HEADERS)
-        headers["Accept"] = "text/html,application/xhtml+xml,*/*;q=0.8"
-        with httpx.Client(headers=headers, timeout=FETCH_TIMEOUT_S, follow_redirects=True,
-                          event_hooks={"request": [_check_request]}) as client, \
-                ThreadPoolExecutor(FETCH_WORKERS) as pool:
-            results = list(pool.map(lambda r: fetch_article(r["url"], client), to_fetch))
-        stats["fetched"] = len(to_fetch)
-        for row, (status, text) in zip(to_fetch, results):
-            # A text that brings nothing more than the RSS summary is not worth reading
-            if status == "ok" and len(text) < len(row["summary"] or "") + MIN_GAIN_CHARS:
-                status, text = "empty", ""
-            row["fetch_status"], row["full_text"] = status, text
-            with sqlite3.connect(db_path) as conn:
-                conn.execute("UPDATE articles_corpus SET fetch_status = ?, full_text = ?, "
-                             "fetched_at = datetime('now') WHERE id = ?",
-                             (status, text or None, row["id"]))
-
-    # 2. Briefs: for every article read without a brief (including a brief failed last time)
+    # Briefs: for every selected article without one (including a brief failed last time)
     for row in rows.values():
         if row["fetch_status"] != "ok" or row["brief"]:
             continue
         text = row["full_text"] or ""
         if len(text) <= SHORT_TEXT_CHARS:
+            # Only reachable with a min_article_chars lowered under SHORT_TEXT_CHARS
             brief = re.sub(r"\s+", " ", text).strip()
         else:
             try:
@@ -643,9 +697,5 @@ def _enrich_selection(db_path: Path, pipeline: dict, llm, load_corpus) -> dict:
         with sqlite3.connect(db_path) as conn:
             conn.execute("UPDATE articles_corpus SET brief = ? WHERE id = ?", (brief, row["id"]))
 
-    for row in rows.values():
-        if row["fetch_status"] == "ok" and row["brief"]:
-            stats["read"] += 1
-        elif row["fetch_status"] in ("blocked", "refused", "failed", "empty"):
-            stats[row["fetch_status"]] += 1
+    stats["read"] = sum(1 for r in rows.values() if r["fetch_status"] == "ok" and r["brief"])
     return stats

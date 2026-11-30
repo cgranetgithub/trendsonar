@@ -114,6 +114,11 @@ class TestInvalid:
         settings = {**SETTINGS, "ollama": {**SETTINGS["ollama"], "num_ctx_synthesize": 512}}
         assert any("num_ctx_synthesize" in p for p in _problems(_home(tmp_path, settings=settings)))
 
+    @pytest.mark.parametrize("value", ["1500", -1, 1.5, True])
+    def test_bad_min_article_chars(self, tmp_path, value):
+        settings = {**SETTINGS, "pipeline": {**SETTINGS["pipeline"], "min_article_chars": value}}
+        assert any("min_article_chars" in p for p in _problems(_home(tmp_path, settings=settings)))
+
     def test_feed_without_url_and_bad_threshold(self, tmp_path):
         problems = _problems(_home(tmp_path, sources={"feeds": [{"name": "x"}]},
                                    prompts={**PROMPTS, "filter": {"threshold": 12, "prompt": "x"}}))
@@ -153,12 +158,29 @@ class TestFeatures:
         shutil.copy(FIXTURES / "regulatory_calendar.yaml", folder)
         shutil.copy(FIXTURES / "accounts.yaml", folder)
         nodes = set(build_graph(load_profile("mine", paths)).get_graph().nodes)
-        assert {"regulatory", "accounts", "grounding", "fulltext"} <= nodes
+        assert {"regulatory", "accounts", "grounding", "read", "brief"} <= nodes
         assert "audit" not in nodes  # audit follows settings, absent here
 
         plain = _home(tmp_path / "plain", name="local-ai")  # a built-in NAME, no features
         nodes = set(build_graph(load_profile("local-ai", plain)).get_graph().nodes)
         assert not {"regulatory", "accounts"} & nodes
+
+    def test_articles_are_read_before_the_filter(self, tmp_path):
+        """2026-11-30: dedup → read → filter → [regulatory] → brief → synthesize."""
+        from trendsonar.graph import build_graph
+
+        def edges(profile):
+            return {(e.source, e.target) for e in build_graph(profile).get_graph().edges}
+
+        plain = edges(load_profile("p", _home(tmp_path / "plain")))
+        assert {("dedup", "read"), ("read", "filter"), ("filter", "brief"),
+                ("brief", "synthesize")} <= plain
+        assert ("dedup", "filter") not in plain
+
+        paths = _home(tmp_path, profile={"features": ["regulatory"]}, name="reg")
+        shutil.copy(FIXTURES / "regulatory_calendar.yaml", paths.profile_dir("reg"))
+        reg = edges(load_profile("reg", paths))
+        assert {("read", "filter"), ("filter", "regulatory"), ("regulatory", "brief")} <= reg
 
 
 class TestDigestLanguage:

@@ -124,19 +124,29 @@ def _publication_day(article: dict, floor: str = "") -> str:
 
 
 def _load_corpus(db_path: Path, window_days: int, max_articles: int,
-                 max_per_source: int = 5, horizon_days: int = 42) -> list:
+                 max_per_source: int = 5, horizon_days: int = 42,
+                 min_chars: int | None = None) -> list:
     """
     Load the corpus articles of the last window_days days, then select max_articles of
     them, covering the window and capping each source.
 
     Uses collected_at (collection date) and not published (publication date) for the
     sliding window — we want what we discovered recently, not what was written recently.
+
+    Only articles READ IN FULL with a text of at least `min_chars` characters
+    (`pipeline.min_article_chars`, 1,500 by default) can be selected: since 2026-11-30 a
+    text shorter than that is a brief, not an article, and an article never read cannot be
+    judged. Rows collected before that date are read by the brief node's transition pass
+    before this selection is made. Both callers — the brief node and synthesize — pass the
+    same setting, so they compute the same selection.
     """
     if not db_path.exists():
         return []
-    # Full-text columns (fulltext node): also created here, so that a database older than
-    # 2026-10-15 can be read even if the fulltext node has not run yet.
-    from trendsonar.nodes.fulltext import init_fulltext_columns
+    # Full-text columns: also created here, so that a database older than 2026-10-15 can be
+    # read even if the brief node has not run yet.
+    from trendsonar.nodes.fulltext import DEFAULT_MIN_ARTICLE_CHARS, init_fulltext_columns
+    if min_chars is None:
+        min_chars = DEFAULT_MIN_ARTICLE_CHARS
     init_fulltext_columns(db_path)
     with sqlite3.connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
@@ -146,9 +156,10 @@ def _load_corpus(db_path: Path, window_days: int, max_articles: int,
                    brief, full_text, fetch_status
             FROM articles_corpus
             WHERE collected_at >= datetime('now', ?)
+              AND fetch_status = 'ok' AND length(full_text) >= ?
             ORDER BY score DESC, collected_at DESC
             """,
-            (f"-{window_days} days",),
+            (f"-{window_days} days", min_chars),
         ).fetchall()
     return _balanced_selection([dict(r) for r in rows], max_articles,
                                max_per_source, horizon_days)
@@ -171,6 +182,10 @@ def make_synthesize_node(profile: dict):
     min_sources  = settings["pipeline"].get("min_sources_per_trend", 3)
     max_per_source = settings["pipeline"].get("max_per_source_in_synthesis", 5)
     horizon_days   = settings["pipeline"].get("synthesis_content_days", 42)
+    # Minimum text length of a selectable article — same reader as the brief node, so both
+    # compute the same selection (local import: fulltext imports this module lazily too)
+    from trendsonar.nodes.fulltext import min_article_chars
+    min_chars      = min_article_chars(settings["pipeline"])
     force        = profile.get("force", False)  # keeps a test from overwriting the archive
     dry_run      = profile.get("dry_run", False)  # test without email: archive always set apart
     max_articles = settings["pipeline"]["max_articles_for_synthesis"]
@@ -229,7 +244,7 @@ def make_synthesize_node(profile: dict):
 
         # Load the sliding-window corpus from the DB
         corpus = _load_corpus(db_path, window_days, max_articles,
-                              max_per_source, horizon_days)
+                              max_per_source, horizon_days, min_chars)
 
         # Anti-hallucination guard: a single article cannot reveal trends.
         # The LLM must work on convergences, not invent from a lone article.
@@ -571,7 +586,7 @@ def _format_articles(articles: list) -> str:
         # Fall back on collected_at: some RSS feeds do not date their entries
         date_str = _publication_day(a)
         date_note = f" | Published: {date_str}" if date_str else ""
-        # Brief drawn from the full text (fulltext node) when the article could be read;
+        # Brief drawn from the full text (brief node) when the article could be read;
         # otherwise the feed summary, and the model is warned it knows nothing more.
         if a.get("brief"):
             content = f"Brief (article read in full): {a['brief']}"
