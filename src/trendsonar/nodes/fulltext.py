@@ -465,6 +465,20 @@ def read_articles(articles: list, min_chars: int) -> dict:
     return out
 
 
+def _sources_with_nothing_kept(articles: list, kept: list) -> list:
+    """
+    Returns (source, number of articles) for every source that had articles in this run
+    but none kept, most articles first, then by name.
+    """
+    totals: dict = {}
+    for a in articles:
+        source = a.get("source") or "?"
+        totals[source] = totals.get(source, 0) + 1
+    kept_sources = {a.get("source") or "?" for a in kept}
+    barren = [(s, n) for s, n in totals.items() if s not in kept_sources]
+    return sorted(barren, key=lambda sn: (-sn[1], sn[0]))
+
+
 def make_read_node(profile: dict):
     """
     Creates the `read` node: between dedup and filter, it downloads and extracts EVERY new
@@ -521,6 +535,12 @@ def make_read_node(profile: dict):
             summary += f" · rejected: {', '.join(rejected)}"
         if retry:
             summary += f" · {', '.join(retry)} (retried)"
+        # Sources that brought articles this run but none that passed: a source that stays
+        # here run after run (paywall, teasers, briefs) is a candidate for removal from
+        # sources.yaml. The count is the number of its articles turned down.
+        barren = _sources_with_nothing_kept(articles, result["kept"])
+        if barren:
+            summary += " · nothing kept from: " + ", ".join(f"{s} ({n})" for s, n in barren)
         # Every download failed or was refused: no network, a DNS outage, or a proxy/VPN
         # answering with private addresses. The run then scores nothing, and that must be
         # loud — same spirit as the filter's "none of the N articles could be scored".

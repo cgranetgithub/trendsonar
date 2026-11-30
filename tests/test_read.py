@@ -178,6 +178,19 @@ def test_read_node_keeps_long_articles_with_their_text(tmp_path, fake_fetch, cap
     assert "short     1,499 chars · Src · Title short" in capsys.readouterr().out
 
 
+def test_read_node_lists_sources_with_nothing_kept(tmp_path, fake_fetch):
+    """A source whose articles were all turned down is named, with its count."""
+    articles = [_article("long"),
+                {**_article("paywall"), "source": "Paywalled"},
+                {**_article("short"), "source": "Briefs"},
+                {**_article("gone"), "source": "Briefs"},
+                {**_article("down"), "source": "Src"}]
+    out = ft.make_read_node(_profile(tmp_path))({"articles_raw": articles, "run_log": []})
+    summary = out["run_log"][-1]["summary"]
+    # Src had one article kept: not listed. Briefs (2) comes before Paywalled (1).
+    assert summary.endswith(" · nothing kept from: Briefs (2), Paywalled (1)")
+
+
 def test_read_node_threshold_from_settings(tmp_path, fake_fetch):
     node = ft.make_read_node(_profile(tmp_path, min_article_chars=1000))
     out = node({"articles_raw": [_article("short")], "run_log": []})
