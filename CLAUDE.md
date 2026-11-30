@@ -636,8 +636,10 @@ Measured on 2026-10-15 on 125 articles from the five profiles then in use: **70%
 extracted in full**. The failures are refusals (402/403: Le Monde, Dark Reading, Dezeen, FT,
 L'Usine Nouvelle) and very short release notes. Back then the filter still scored on title +
 summary, on the grounds that reading 100 to 200 pages per run to discard half of them was not
-worth the cost. **Reversed on 2026-11-30** (see above): the cost is a minute of downloads per
-run, and a judgment on a title is not a judgment.
+worth the cost. **Reversed on 2026-11-30** (see above): measured that day on local-ai, reading
+127 new articles took 10 s and scoring the 101 kept ones on their text 30 s (21 batches,
+~94K input tokens, `qwen3.5:9b` 100% GPU at `num_ctx` 16,384) — and a judgment on a title is
+not a judgment.
 
 ## Grounding verification (grounding node, always active)
 
