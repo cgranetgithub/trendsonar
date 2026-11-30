@@ -202,13 +202,17 @@ def make_send_node(profile: dict):
         # Delivery succeeded → the scored articles must never come back.
         # We mark ALL those with a reliable score, including those under the threshold:
         # rescoring them every week would cost LLM time for a certain rejection.
-        scored: list[Article] = state.get("articles_scored", [])
+        # Same for the articles the `read` node turned down for good (text too short,
+        # site refusal, nothing extractable): downloading them again every week would
+        # give the same verdict. Download failures are in neither list: they are retried.
+        to_mark: list[Article] = (list(state.get("articles_scored", []))
+                                  + list(state.get("articles_rejected", [])))
         n_marked = 0
-        if scored and not force:
+        if to_mark and not force:
             try:
                 _init_db(db_path)
-                _mark_seen(scored, db_path)
-                n_marked = len(scored)
+                _mark_seen(to_mark, db_path)
+                n_marked = len(to_mark)
             except Exception as e:
                 # Rare case: email sent but database not updated. The articles will be
                 # sent again on the next run (duplicates in the digest), which is benign.

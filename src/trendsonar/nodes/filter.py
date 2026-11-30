@@ -107,7 +107,9 @@ def make_filter_node(profile: dict):
           others are processed normally.
         """
         t0 = time.monotonic()
-        articles: list[Article] = state["articles_raw"]
+        # Only the articles the `read` node read in full and kept: an article whose text
+        # could not be read is never scored on its title and summary instead.
+        articles: list[Article] = state.get("articles_read") or []
         errors = list(state.get("errors", []))
         if not articles:
             log_entry = {

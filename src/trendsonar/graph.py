@@ -11,7 +11,7 @@ from trendsonar.nodes.audit import make_audit_node
 from trendsonar.nodes.grounding import make_grounding_node
 from trendsonar.nodes.accounts import make_accounts_node
 from trendsonar.nodes.regulatory import make_regulatory_node
-from trendsonar.nodes.fulltext import make_fulltext_node
+from trendsonar.nodes.fulltext import make_fulltext_node, make_read_node
 
 
 def build_graph(profile: dict):
@@ -19,10 +19,13 @@ def build_graph(profile: dict):
     Build the LangGraph graph for a given profile.
 
     Standard pipeline:
-        collect → dedup → filter → fulltext → synthesize → grounding → send
+        collect → dedup → read → filter → fulltext → synthesize → grounding → send
 
     Optional stages, switched on by the profile's `features` (profile.yaml) or by settings:
-        … → filter → [regulatory] → fulltext → synthesize → grounding → [accounts] → [audit] → send
+        … → read → filter → [regulatory] → fulltext → synthesize → grounding → [accounts] → [audit] → send
+
+    - read: every new article is downloaded and read in full BEFORE the filter, which scores
+      it on its text; a text under pipeline.min_article_chars does not go on (2026-11-30);
 
     - regulatory (feature): the verified calendar precedes the synthesis, which needs it
       for its prompt;
@@ -50,7 +53,13 @@ def build_graph(profile: dict):
     # material" case itself rather than short-circuiting here.
     graph.set_entry_point("collect")
     graph.add_edge("collect", "dedup")
-    graph.add_edge("dedup", "filter")
+
+    # The read node opens every new article before it is judged: the filter used to score on
+    # the title and 300 characters of RSS summary, and titles are written to be clicked.
+    # Articles too short to be articles stop here. See make_read_node in nodes/fulltext.py.
+    graph.add_node("read", make_read_node(profile))
+    graph.add_edge("dedup", "read")
+    graph.add_edge("read", "filter")
 
     # The fulltext node reads in full the articles synthesize is going to receive, right
     # before it: without it, the synthesis only saw 250 characters of RSS summary per

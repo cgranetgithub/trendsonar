@@ -182,6 +182,8 @@ def run(profile_name: str, force: bool = False, dry_run: bool = False,
     initial: WatchState = {
         "profile": profile_name,
         "articles_raw": [],
+        "articles_read": [],
+        "articles_rejected": [],
         "articles_filtered": [],
         "articles_scored": [],
         "digest_html": "",

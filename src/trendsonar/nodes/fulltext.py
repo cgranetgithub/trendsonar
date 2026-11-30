@@ -72,16 +72,34 @@ SHORT_TEXT_CHARS = 1_000
 # cookie banner or the same teaser. The summary is then kept.
 MIN_GAIN_CHARS = 150
 
+# Minimum length of an article, in characters of cleaned extracted text (setting
+# `pipeline.min_article_chars`). Decided with the maintainer on 2026-11-30, measured on the
+# local-ai corpus (164 texts read): median 5,200 characters; 11 texts at exactly 237
+# characters were GitHub page chrome, not text; 400 to 1,500 characters were briefs (The
+# Decoder ~1,400), micro-posts and Ollama release notes. Across the five profiles then in
+# use, 72-81% of the articles tried reach 1,500 characters. Below that, a text is a news
+# blurb, not an article of substance, and it does not enter the corpus. Same threshold for
+# every source and every profile: release feeds get no exemption.
+DEFAULT_MIN_ARTICLE_CHARS = 1_500
+
+
+def min_article_chars(pipeline: dict) -> int:
+    """The `pipeline.min_article_chars` setting, 1,500 when absent. One reader for all nodes."""
+    return int(pipeline.get("min_article_chars", DEFAULT_MIN_ARTICLE_CHARS))
+
+
 # Possible states of `fetch_status`:
-#   ok       full text extracted (even short, if it exceeds the summary)
-#   empty    page read, but nothing useful extracted — final
+#   ok       full text extracted, cleaned, and at least `min_article_chars` long
+#   short    page read, but its cleaned text is under `min_article_chars`: a brief, not
+#            an article — final, never selected for the synthesis (since 2026-11-30)
+#   empty    page read, but nothing useful extracted (or an explicit teaser) — final
 #   blocked  refusal by the site (401, 402, 403, 451) — final, no point retrying
 #   refused  URL not fetched: not http(s), or its host resolves to a non-public address
 #            (check_public_url). Retried on the next run: the check costs no connection,
 #            and a machine whose DNS returns private "fake" addresses (some VPNs and
 #            transparent proxies) must not lose its articles for good to a setup issue
 #   failed   network failure, timeout, 5xx — retried on the next run
-FINAL_STATUSES = ("ok", "empty", "blocked")
+FINAL_STATUSES = ("ok", "short", "empty", "blocked")
 
 # EXTRACTIVE brief: the model picks sentences, it writes nothing. First real trial
 # (2026-10-15) with a brief written and translated by the 9B: "recently departed employee"
@@ -270,6 +288,195 @@ def extract_text(html_page: str) -> str:
     except Exception:
         return ""
     return re.sub(r"\n{3,}", "\n\n", text).strip()[:MAX_FULL_TEXT_CHARS]
+
+
+# ── Cleaning and gate ────────────────────────────────────────────────────────
+
+# Page chrome that trafilatura keeps as if it were text. Each pattern is removed wherever it
+# appears; what remains is measured against `min_article_chars`. Several of these strings
+# are DATA matched against French pages, not project language: keep them in French.
+BOILERPLATE = [
+    # GitHub session banners: 11 local-ai "articles" of exactly 237 characters were only
+    # these lines (2026-11-30) — release pages whose body trafilatura did not find.
+    re.compile(r"You signed in with another tab or window\. Reload to refresh your session\."),
+    re.compile(r"You signed out in another tab or window\. Reload to refresh your session\."),
+    re.compile(r"You switched accounts on another tab or window\. Reload to refresh your session\."),
+    re.compile(r"Dismiss alert"),
+    # Nature: the JavaScript error box, which the audit of 2026-11-27 found used as a
+    # "brief" and counted as read in full.
+    re.compile(r"A required part of this site couldn[’']t load\..*?different browser\.",
+               re.DOTALL),
+    # French cookie banner (data: matched against French pages), up to the end of its line.
+    re.compile(r"Afin d[’']améliorer votre expérience sur notre site[^\n]*"),
+    # The Decoder: the subscription box that closes every post, up to the end of the text.
+    re.compile(r"\n(?:THE DECODER\+|AI News Without the Hype).*\Z", re.DOTALL),
+]
+
+# Markers of an explicit teaser: the page says itself that the article is elsewhere or behind
+# a paywall. What was extracted is then not the article, whatever its length, and the text is
+# dropped entirely. French entries are data matched against French pages.
+TEASER_MARKERS = (
+    "Continue reading with",
+    "Le contenu de cet article sera bientôt disponible",
+    "Réservé aux abonnés",
+)
+
+
+def clean_extracted(text: str) -> str:
+    """
+    Remove page chrome from an extracted text; "" for an explicit teaser.
+    Pure function, applied to every text before it is measured or stored.
+    """
+    if not text:
+        return ""
+    # A teaser is not the article: nothing of it is kept (not even to be measured)
+    if any(marker in text for marker in TEASER_MARKERS):
+        return ""
+    for pattern in BOILERPLATE:
+        text = pattern.sub("", text)
+    # Removing a banner leaves blank lines and stray spaces at line ends behind it
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def gate_text(status: str, text: str, min_chars: int) -> tuple[str, str]:
+    """
+    Final verdict on a downloaded page: (status, cleaned text).
+
+    - a download that did not succeed keeps its status (blocked, empty, failed, refused);
+    - nothing left after cleaning → `empty`;
+    - a cleaned text under `min_chars` → `short` (the text is returned for the log only);
+    - otherwise `ok`, with the cleaned text: only these articles go on.
+    Pure function.
+    """
+    if status != "ok":
+        return status, ""
+    cleaned = clean_extracted(text)
+    if not cleaned:
+        return "empty", ""
+    if len(cleaned) < min_chars:
+        return "short", cleaned
+    return "ok", cleaned
+
+
+def _http_client() -> httpx.Client:
+    """
+    The client used for every article download: browser-like headers, HTML accepted, the
+    common timeout, redirects followed, and the public-address guard on EVERY hop.
+    """
+    headers = dict(FEED_HEADERS)
+    headers["Accept"] = "text/html,application/xhtml+xml,*/*;q=0.8"
+    return httpx.Client(headers=headers, timeout=FETCH_TIMEOUT_S, follow_redirects=True,
+                        event_hooks={"request": [_check_request]})
+
+
+def _download_all(urls: list[str]) -> list[tuple[str, str]]:
+    """Downloads and extracts the pages, FETCH_WORKERS at a time. One (status, text) per URL."""
+    if not urls:
+        return []
+    with _http_client() as client, ThreadPoolExecutor(FETCH_WORKERS) as pool:
+        return list(pool.map(lambda url: fetch_article(url, client), urls))
+
+
+# Statuses that are a final verdict on an article the read step turns down: the article is
+# marked seen by `send` after a successful delivery, so it is not downloaded every week.
+# `failed` and `refused` are NOT final: the article comes back on the next run.
+REJECTED_FINAL = ("short", "blocked", "empty")
+
+
+def read_articles(articles: list, min_chars: int) -> dict:
+    """
+    Reads every new article in full and keeps only the real ones.
+
+    Returns a dict:
+      kept      articles with `full_text` set (cleaned, >= min_chars), in input order
+      rejected  articles turned down for good (short, blocked, empty) — marked seen after
+                a successful delivery
+      retry     articles whose download failed or was refused — never marked, retried
+      details   one (status, length, title, source) per article not kept, for the log
+      counts    {status: number}
+    The input articles are not modified: the kept ones are copies carrying `full_text`.
+    """
+    results = _download_all([a["url"] for a in articles])
+    out = {"kept": [], "rejected": [], "retry": [], "details": [], "counts": {}}
+    for article, (status, text) in zip(articles, results):
+        status, cleaned = gate_text(status, text, min_chars)
+        out["counts"][status] = out["counts"].get(status, 0) + 1
+        if status == "ok":
+            out["kept"].append({**article, "full_text": cleaned})
+            continue
+        out["details"].append((status, len(cleaned), article.get("title", ""),
+                               article.get("source", "")))
+        if status in REJECTED_FINAL:
+            out["rejected"].append(article)
+        else:
+            out["retry"].append(article)
+    return out
+
+
+def make_read_node(profile: dict):
+    """
+    Creates the `read` node: between dedup and filter, it downloads and extracts EVERY new
+    article, and only those whose cleaned text reaches `pipeline.min_article_chars` go on to
+    the filter, which scores them on that text.
+
+    Why (decision of 2026-11-30): the filter used to score on the title and at most 300
+    characters of RSS summary — often a single sentence — and titles are written to be
+    clicked. The decisive judgment is now made on the full text, and a text too short to be
+    an article does not enter the corpus at all.
+
+    It writes `articles_read` (what the filter scores) and `articles_rejected` (final
+    rejections, marked seen by `send` after a successful delivery). It leaves `articles_raw`
+    untouched: the accounts node examines every new article, a short fundraising notice
+    included, and must not depend on this gate.
+    """
+    min_chars = min_article_chars(profile["settings"]["pipeline"])
+
+    def read(state: dict) -> dict:
+        t0 = time.monotonic()
+        articles = state.get("articles_raw") or []
+        errors = list(state.get("errors", []))
+        try:
+            result = read_articles(articles, min_chars)
+        except Exception as e:
+            # Total failure (thread pool, trafilatura breaking…): no article goes to the
+            # filter and none is marked seen — they all come back on the next run. Scoring
+            # them on their summaries instead would bring back exactly what this node removes.
+            msg = f"read: full-text reading impossible — {e}"
+            print(f"[read] ❌ {msg}")
+            return {"articles_read": [], "articles_rejected": [],
+                    "errors": errors + [msg],
+                    "run_log": list(state.get("run_log", [])) + [{
+                        "node": "read", "icon": "❌",
+                        "summary": (f"reading impossible ({e}) · {len(articles)} articles NOT "
+                                    f"scored, none marked seen, retried on the next run"),
+                        "duration_s": time.monotonic() - t0}]}
+
+        # One line per article turned down, in the service log: it is what lets the
+        # maintainer judge whether the threshold cuts in the right place.
+        for status, length, title, source in result["details"]:
+            print(f"[read] {status:<8} {length:>6,} chars · {source} · {title}")
+
+        counts = result["counts"]
+        rejected = [f"{counts[s]} {s}" for s in REJECTED_FINAL if counts.get(s)]
+        retry = []
+        if counts.get("failed"):
+            retry.append(f"{counts['failed']} failed")
+        if counts.get("refused"):
+            retry.append(f"{counts['refused']} refused (non-public address)")
+        summary = (f"{len(articles)} downloaded · {len(result['kept'])} kept "
+                   f"(≥{min_chars:,} chars)")
+        if rejected:
+            summary += f" · rejected: {', '.join(rejected)}"
+        if retry:
+            summary += f" · {', '.join(retry)} (retried)"
+        return {"articles_read": result["kept"],
+                "articles_rejected": result["rejected"],
+                "run_log": list(state.get("run_log", [])) + [{
+                    "node": "read", "icon": "📖", "summary": summary,
+                    "duration_s": time.monotonic() - t0}]}
+
+    return read
 
 
 def make_fulltext_node(profile: dict):
