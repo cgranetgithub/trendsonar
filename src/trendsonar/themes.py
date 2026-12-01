@@ -5,7 +5,7 @@ Why (decision of 2026-12-01). trendsonar detects underlying trends: a subject th
 independent sources come back to, more and more often, over weeks or months. Asking one LLM
 call to spot trends in 50 article briefs gave digests with no supported trend claim (audits
 4/10 on every profile). The new approach counts instead of guessing: every article kept by
-the filter is tagged with the 1 or 2 THEMES it is about, and a theme's frequency over time is
+the filter is tagged with the THEME it is about (one per article), and a theme's frequency over time is
 a fact computed from dated rows.
 
 Counting only works if the same subject always gets the same theme. Measured on 3 months of

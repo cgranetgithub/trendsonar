@@ -11,7 +11,7 @@ a minor version may change the configuration format; such changes are listed her
 ### Added
 
 - **Theme registry** (`trendsonar/themes.py`, tables `themes` and `article_themes`): the
-  filter tags every kept article with 1 or 2 themes, reusing an existing theme (shortlisted
+  filter tags every kept article with ONE theme, reusing an existing theme (shortlisted
   by the embedding model `ollama.model_embed`, default `bge-m3`) or creating a new one. First
   step of trend detection by counting themes over time. Optional profile settings
   `themes.domain` and `themes.too_broad` in `prompts.yaml`.

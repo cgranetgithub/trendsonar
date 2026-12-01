@@ -121,7 +121,7 @@ RSS sources (+ SearXNG search if search.enabled)
                      cleans page chrome; only a text ≥ pipeline.min_article_chars (1,500)
                      goes on — the rest is a brief, not an article. No LLM.
     ↓ filter       — model_filter assesses each article ALONE on its full text: score,
-                     1-2 THEMES from the profile's theme registry, press-release flag
+                     ONE THEME from the profile's theme registry, press-release flag
                      → keeps articles ≥ threshold/10, persists them WITH their text in
                      articles_corpus and their themes in article_themes (SQLite)
     ↓ regulatory*  — verified regulatory deadlines, countdown (pure Python, NO LLM)
@@ -596,6 +596,15 @@ model the shortlist falls back to the most used themes (warning in the log and i
 - asking the 27B to group 216 themes in one call loops (72K characters of invalid JSON);
   incremental grouping merges nothing (216 → 195). Families will be a list the maintainer
   owns in the profile config, the model only classifies themes into it.
+
+**One theme per article, subject first** (measured 2026-12-01, real filter code on 186
+local-ai articles from an empty registry). The first version of the combined prompt (score
++ themes, up to 2) made 4 catch-all themes for 26 articles: with a near-empty registry the
+model forced every article into the first broad themes. Asking for the article's SUBJECT in
+one sentence before choosing, and saying that a loose fit corrupts the counts as much as a
+duplicate, gave 24 precise themes for 94 kept articles. The second-theme slot was then used
+for a catch-all ("Local inference with llama.cpp" added to fine-tuning and watermarking
+articles): one theme per article since.
 
 **Profile settings** (`prompts.yaml`, optional): `themes.domain` (what the watch is about)
 and `themes.too_broad` (the whole-domain themes the model must not create — without it,

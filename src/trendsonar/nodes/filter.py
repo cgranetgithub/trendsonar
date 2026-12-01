@@ -130,13 +130,16 @@ subject must always get the SAME theme. Right level:
   coding agents", "post-quantum cryptography migration", "AI due diligence in private
   equity deals".
 
-EXISTING THEMES (the closest to this article):
+EXISTING THEMES (the closest to this article — they may all be about other subjects):
 {shortlist}
 
-Give the 1 or 2 themes the article is mainly about (usually 1). Prefer an existing theme
-whenever the article's subject is the one it describes, even if the wording differs: give
-its number. Create a new theme ONLY if none covers the subject, and say in one sentence why
-the closest one does not fit.
+First state the article's main SUBJECT in one sentence. Then give the ONE theme of that
+subject:
+- reuse an existing theme (its number) ONLY if that theme's description is about this same
+  subject, even if worded differently;
+- otherwise create a new theme. Putting an article under a theme about another subject
+  corrupts the counts exactly as much as creating a duplicate: when in doubt between a
+  loose fit and a new theme, create the new theme.
 
 3. PRESS RELEASE: true if the text is a press release or sponsored content.
 
@@ -148,9 +151,10 @@ Text:
 {text}
 
 Answer ONLY with JSON:
-{{"score": 7, "themes": [{{"existing": 12}}, {{"new": {{"label": "3-8 words, English",
-"description": "one general sentence"}}, "why_not_existing": "..."}}],
-"press_release": false}}"""
+{{"subject": "one sentence", "score": 0-10,
+"themes": [{{"existing": <number>}}] or [{{"new": {{"label": "3-8 words, English",
+"description": "one general sentence"}}, "why_not_existing": "one sentence"}}],
+"press_release": true or false}}"""
 
 
 def criteria_of(prompt_template: str) -> str:
@@ -169,7 +173,10 @@ def parse_assessment(content: str, allowed_ids: list[int]) -> dict | None:
 
     Returns {"score": float in [0, 10], "existing": [theme ids], "new": [(label,
     description, why)], "press_release": bool}. A theme number that was not in the
-    shortlist is dropped: the model may only reuse what it was shown. At most 2 themes.
+    shortlist is dropped: the model may only reuse what it was shown. ONE theme per article
+    (2026-12-01): allowed two, the model used the second slot for a catch-all ("Local
+    inference with llama.cpp" added to fine-tuning and watermarking articles), which
+    inflated that theme's counts; the first theme listed is kept.
     """
     content = re.sub(r'<think>.*?</think>', '', content or '', flags=re.DOTALL).strip()
     match = re.search(r'\{.*\}', content, flags=re.DOTALL)
@@ -188,7 +195,7 @@ def parse_assessment(content: str, allowed_ids: list[int]) -> dict | None:
     existing, new = [], []
     themes = data.get("themes")
     for t in (themes if isinstance(themes, list) else []):
-        if len(existing) + len(new) >= 2:
+        if existing or new:
             break
         if not isinstance(t, dict):
             continue
@@ -208,7 +215,7 @@ def parse_assessment(content: str, allowed_ids: list[int]) -> dict | None:
 def make_filter_node(profile: dict):
     """
     Creates the filter node: every article read in full is ASSESSED ALONE by the filter
-    model — one call returns its score, the 1-2 themes it is about, and whether it is a
+    model — one call returns its score, the theme it is about, and whether it is a
     press release.
 
     Why one call per article (2026-12-01): in batches of five, the score of an article

@@ -97,19 +97,22 @@ class TestParseAssessment:
             "themes": [{"existing": 3},
                        {"new": {"label": "Post-quantum migration", "description": "D"},
                         "why_not_existing": "W"}]}), [3, 4])
-        assert v == {"score": 8.5, "existing": [3],
-                     "new": [("Post-quantum migration", "D", "W")], "press_release": True}
+        assert v == {"score": 8.5, "existing": [3], "new": [], "press_release": True}
+        v = flt.parse_assessment(json.dumps({"score": 7, "themes": [
+            {"new": {"label": "Post-quantum migration", "description": "D"},
+             "why_not_existing": "W"}]}), [3])
+        assert v["new"] == [("Post-quantum migration", "D", "W")] and v["existing"] == []
 
     def test_unknown_theme_number_dropped(self):
         """The model may only reuse what it was shown."""
         v = flt.parse_assessment('{"score": 7, "themes": [{"existing": 99}]}', [3])
         assert v["existing"] == [] and v["new"] == []
 
-    def test_at_most_two_themes_and_no_duplicates(self):
+    def test_one_theme_only_first_valid_kept(self):
         v = flt.parse_assessment(json.dumps({"score": 7, "themes": [
-            {"existing": 1}, {"existing": 1}, {"existing": 2},
+            {"existing": 99}, {"existing": 2}, {"existing": 1},
             {"new": {"label": "X", "description": ""}}]}), [1, 2])
-        assert v["existing"] == [1, 2] and v["new"] == []
+        assert v["existing"] == [2] and v["new"] == []
 
     def test_score_clamped_and_think_block_removed(self):
         v = flt.parse_assessment('<think>{"score": 1}</think>\n{"score": 85}', [])
