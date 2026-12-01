@@ -341,9 +341,3 @@ class TestFamilies:
         paths = _home(tmp_path)
         (paths.profile_dir("p") / "families.yaml").write_text("families: [unclosed\n")
         assert load_profile("p", paths)["families"] is None
-
-
-def test_features_ignored_in_trends_mode_are_warned(tmp_path):
-    paths = _home(tmp_path, profile={"features": ["trends", "machine_inventory"]})
-    warnings = feature_warnings(load_profile("p", paths))
-    assert any("`machine_inventory` has no effect with feature `trends`" in w for w in warnings)

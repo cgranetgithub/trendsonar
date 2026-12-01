@@ -588,9 +588,10 @@ articles and to explain what the count found:
    excluded) per theme and family in rolling 7-day windows by publication date, against the
    sources active each week, and flags **spikes** (a week clearly above the subject's own
    past) and **rises** (a growing share of sources over 4 weeks);
-4. with the `trends` feature, the digest has one section per signal, explained by the model
-   from the 4–6 articles behind it read in full; the numbers and the weekly curve are
-   written by Python. No signal: "nothing salient this week".
+4. with the `trends` feature, the profile's own synthesis is built on those signals and on
+   summaries of the articles behind them; the counts are written by Python. (A first
+   version with one generic section per signal, from raw full texts, read worse than the
+   classic digest and was replaced the same day.)
 
 The rules and thresholds are in [architecture.md](architecture.md#trend-counting).
 

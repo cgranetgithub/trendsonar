@@ -1022,7 +1022,7 @@ def test_pipeline_description_in_trends_mode():
     from trendsonar.nodes.audit import pipeline_description
     d = pipeline_description({"ollama": {"model_filter": "f:27b", "model_synthesize": "w:27b"}},
                              trends_mode=True)
-    assert "written by this program, not by" in d and "IN FULL" in d and "f:27b" in d
+    assert "written by this program, not" in d and "SUMMARY" in d and "f:27b" in d
     assert "BRIEF" not in d and "section ON PURPOSE" in d
     classic = pipeline_description({})
     assert "BRIEF" in classic and "assesses each article alone" in classic

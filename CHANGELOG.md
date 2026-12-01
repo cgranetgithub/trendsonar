@@ -26,10 +26,11 @@ a minor version may change the configuration format; such changes are listed her
   independent sources per theme and family in 7-day windows by publication date (press
   releases excluded, active sources as denominator) and detects spikes and rises; logged in
   the run log, passed on in `state["trends"]`. Settings under `trends.*`.
-- **Feature `trends`**: the digest is written by `trend_digest`, one section per signal,
-  from the full texts behind it, with the numbers and weekly curve written by the program;
-  "nothing salient" when there is no signal. The audit judge is told how such a digest is
-  made.
+- **Feature `trends`**: the digest is written by `trend_digest` with the profile's own
+  synthesis prompt, built on the counted signals and on summaries of the articles behind
+  them (cached in `articles_corpus.digest_summary`), fitted to the context; the counts and
+  weekly curves are written by the program in a box above the text. The audit judge is told
+  how such a digest is made and sees each article's summary and full text.
 - **Press-release flag** (`articles_corpus.press_release`), set by the filter.
 - **Documentation**: README "How it works" overview (pipeline diagram with both writing
   modes, data model); `docs/architecture.md` describes themes, families, trend counting and

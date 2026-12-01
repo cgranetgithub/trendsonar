@@ -639,12 +639,19 @@ under 14 days old needs 3 (its expected count is 0 by construction; the age come
 first article, not the theme's creation date — the backfill creates months of themes on one
 day). Rise: share over the last 4 weeks ≥ 1.5× the share before, ≥ 6 sources. A theme
 signal inside a rising family is attached to it. With the profile feature `trends`,
-`trend_digest` replaces brief + synthesize: one section per signal (top 5), 4-6 articles
-read in full (one per outlet first, plus up to 2 older ones; 7,000 characters each, inside
-32K), the numbers and curve written by Python, the 27B explaining with [n] citations;
-no signal → "nothing salient". Same output contract, so grounding, audit and send are
-unchanged. In this mode the profile's synthesis prompt, `model_rankings` and
-`machine_inventory` are not used (yet).
+`trend_digest` replaces brief + synthesize. **First version (lot 4): one section per signal
+from 4-6 raw full texts with a generic prompt — the maintainer found it WORSE than the
+classic digest** (hesitant, article by article, no synthesis): the profile's synthesis
+prompt was bypassed, the prompt asked "who says it", sections were isolated, raw text
+drowned the model, headings were English labels. **Current version (hybrid, same evening,
+after a mock-up he preferred):** ONE call with the profile's own synthesis prompt
+(inventory, rankings, continuity included), the counted signals given first as the trends
+to build on (thesis headings, analysis, may decline "one event, several outlets"), each
+article as a 900-1,200-character summary by the filter model (cached in
+`digest_summary`), the prompt fitted to leave 12K tokens free (the business mock-up
+overflowed 32K and came back empty), the counts in a Python box above the text. Same
+output contract, so grounding, audit and send are unchanged. Do not go back to per-signal
+sections or raw full texts in the writer's prompt.
 
 **Profile settings** (`prompts.yaml`, optional): `themes.domain` (what the watch is about)
 and `themes.too_broad` (the whole-domain themes the model must not create — without it,

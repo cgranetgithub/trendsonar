@@ -178,9 +178,9 @@ prompt affects new articles, not those already in the window.
 
 ## 5. Write the synthesis prompt
 
-`synthesize.prompt` tells the heavy model how to read the selected corpus. It is used in classic
-mode only: with the `trends` feature the digest is written one section per counted signal by a
-prompt shared by every profile, and this prompt is ignored. Start from the copied example and
+`synthesize.prompt` tells the heavy model how to read the selected corpus. It is used in both
+modes: with the `trends` feature it receives, before the articles, the counted signals it must
+build its trends on, and the articles as summaries. Start from the copied example and
 change the angle, not the skeleton. What to keep:
 
 - **The placeholders.** `{articles}` is where the articles go; `{language}` and `{min_sources}`
@@ -225,7 +225,7 @@ means for this domain. It is never seen by the local models.
 | `regulatory` | Your readers depend on regulatory application dates. | `regulatory_calendar.yaml`, each date read in the official text |
 | `model_rankings` | The theme is local models and you want the digest to know which ones the sources discuss. | Put `{rankings}` in the synthesis prompt. |
 | `machine_inventory` | The digest gives advice about the reader's own machine. | Put `{inventory}` in the synthesis prompt. |
-| `trends` | You want the digest to report only what the counts say is rising: one section per spike or rise of a theme or family, explained from the articles behind it, numbers computed by the program, "nothing salient" otherwise. | A tagged history (`trendsonar backfill-themes`, or several weeks of runs); ideally a `families.yaml` (`trendsonar draft-families` proposes one). `model_rankings` and `machine_inventory` have no effect with it yet. |
+| `trends` | You want the digest to report only what the counts say is rising: your synthesis prompt writes about the spikes and rises of themes and families found by the program, from summaries of the articles behind them; the counts are printed by the program. | A tagged history (`trendsonar backfill-themes`, or several weeks of runs); ideally a `families.yaml` (`trendsonar draft-families` proposes one). |
 
 File formats and matching rules: [configuration.md](configuration.md#features). Both `accounts`
 and `regulatory` are deterministic (no LLM) and stay silent when in doubt.

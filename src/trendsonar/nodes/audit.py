@@ -172,11 +172,14 @@ def _trend_steps(filter_model: str, writer_model: str) -> str:
   excluded) per theme and family, per 7-day window by publication date, over up to 12
   weeks. A SPIKE is a subject that gets clearly more sources this week than its past
   predicts; a RISE is a family whose share of active sources grew over the last 4 weeks.
-  The numbers and the weekly curve under each heading are written by this program, not by
-  a model. No signal gives a "nothing salient" review, which is a correct outcome.
-- Writing: for each signal, {writer_model} (local, thinking on, 32K context) reads 4 to 6
-  of the articles behind it IN FULL (7,000 characters each at most: recent ones, one per
-  outlet first, plus up to 2 older ones) and writes one section explaining it.
+  The numbers and weekly curves in the box above the text are written by this program, not
+  by a model. A week without signal is a correct outcome.
+- Writing: ONE call to {writer_model} (local, thinking on, 32K context) with the watch's own
+  synthesis instructions (shown below). It receives the counted signals as the trends to
+  build on (it may decline one that is a single event covered by several outlets), and each
+  article as a SUMMARY of 900-1,200 characters that {filter_model} wrote from the full text.
+  The corpus below shows, per article, that summary and the full text: judge whether a
+  defect comes from the summary or from the writing.
 """
 
 
@@ -202,16 +205,7 @@ def _format_corpus(corpus: list) -> str:
     blocks = []
     for i, a in enumerate(corpus, 1):
         full_text = (a.get("full_text") or "").strip()
-        if a.get("given_chars") and full_text:
-            # Trend digest (feature `trends`): the writer read this article itself, up to
-            # `given_chars` characters — no brief in between (review of 2026-12-01: shown as
-            # "not read", the judge blamed sections for facts that were in the text)
-            cut = full_text[:MAX_FULL_TEXT_CHARS]
-            if len(full_text) > MAX_FULL_TEXT_CHARS:
-                cut += f" […truncated, stored text is {len(full_text):,} characters]"
-            body = (f"    Full text (the writing model read its first {a['given_chars']:,} "
-                    f"characters):\n    {cut}")
-        elif a.get("brief") and full_text:
+        if a.get("brief") and full_text:
             cut = full_text[:MAX_FULL_TEXT_CHARS]
             if len(full_text) > MAX_FULL_TEXT_CHARS:
                 # "stored": the read node already caps what it keeps, so this is not
