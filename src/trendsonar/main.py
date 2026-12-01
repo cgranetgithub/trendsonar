@@ -197,6 +197,7 @@ def run(profile_name: str, force: bool = False, dry_run: bool = False,
         "errors": [],
         "regulatory_context": "",
         "regulatory_prompt": "",
+        "trends": [],
         "run_log": [],
     }
 

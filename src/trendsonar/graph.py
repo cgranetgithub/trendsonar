@@ -12,6 +12,7 @@ from trendsonar.nodes.grounding import make_grounding_node
 from trendsonar.nodes.accounts import make_accounts_node
 from trendsonar.nodes.regulatory import make_regulatory_node
 from trendsonar.nodes.fulltext import make_brief_node, make_read_node
+from trendsonar.nodes.trends import make_trends_node
 
 
 def build_graph(profile: dict):
@@ -19,10 +20,10 @@ def build_graph(profile: dict):
     Build the LangGraph graph for a given profile.
 
     Standard pipeline:
-        collect → dedup → read → filter → brief → synthesize → grounding → send
+        collect → dedup → read → filter → trends → brief → synthesize → grounding → send
 
     Optional stages, switched on by the profile's `features` (profile.yaml) or by settings:
-        … → read → filter → [regulatory] → brief → synthesize → grounding → [accounts] → [audit] → send
+        … → read → filter → trends → [regulatory] → brief → synthesize → grounding → [accounts] → [audit] → send
 
     - read: every new article is downloaded and read in full BEFORE the filter, which scores
       it on its text; a text under pipeline.min_article_chars does not go on (2026-11-30);
@@ -68,16 +69,22 @@ def build_graph(profile: dict):
     graph.add_node("brief", make_brief_node(profile))
     graph.add_edge("brief", "synthesize")
 
+    # The trends node counts independent sources per theme and family, week by week, and
+    # passes the week's signals on (state["trends"]). Pure Python, instant, never fatal.
+    # See trendsonar/trends.py.
+    graph.add_node("trends", make_trends_node(profile))
+    graph.add_edge("filter", "trends")
+
     if has_feature(profile, "regulatory"):
-        # Slot the regulatory calendar in between filter and brief.
+        # Slot the regulatory calendar in between trends and brief.
         # Deterministic, no LLM — the dates come from the official texts, see
         # src/trendsonar/nodes/regulatory.py and the profile's regulatory_calendar.yaml.
         graph.add_node("regulatory", make_regulatory_node(profile))
-        graph.add_edge("filter", "regulatory")
+        graph.add_edge("trends", "regulatory")
         graph.add_edge("regulatory", "brief")
     else:
-        # For the other profiles: filter → brief directly
-        graph.add_edge("filter", "brief")
+        # For the other profiles: trends → brief directly
+        graph.add_edge("trends", "brief")
 
     # The grounding node checks that the trend claims are backed by enough INDEPENDENT
     # sources. Always active: deterministic, local, instant, free.
