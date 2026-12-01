@@ -58,19 +58,41 @@ def test_same_source_counts_once():
 
 def test_slow_rise_of_a_family():
     facts = background()
-    # one source a week on "edge" for 8 weeks, then 3 a week for the last 4
+    # one source a week on "edge" for 8 weeks, then 2 new outlets a week for the last 4
     i = 1000
     for w in range(4, 13):
         i += 1
         facts.append(fact(i, f"E{w}", 7 * w + 2, "edge thing", "Edge"))
     for w in range(0, 4):
-        for k in range(3):
+        for k in range(2):
             i += 1
-            facts.append(fact(i, f"R{k}", 7 * w + 2, f"edge facet {w}", "Edge"))
+            facts.append(fact(i, f"R{w}{k}", 7 * w + 2, f"edge facet {w}", "Edge"))
     signals = tr.detect(facts, TODAY, CFG)
     rise = next(s for s in signals if s["label"] == "Edge")
     assert rise["kind"] == "rise" and rise["share_recent"] > 1.5 * rise["share_before"]
-    assert rise["curve"][-1] == 3 and len(rise["curve"]) == CFG["baseline_weeks"] + 1
+    assert rise["observed"] == 8                      # distinct outlets, not source-weeks
+    assert rise["curve"][-1] == 2 and len(rise["curve"]) == CFG["baseline_weeks"] + 1
+
+
+def test_two_outlets_every_week_are_not_a_rise():
+    """Review of 2026-12-01: 2 outlets in 3 of the last 4 weeks made « 6 sources »."""
+    facts = background()
+    i = 2000
+    for w in range(0, 3):
+        for src in ("A", "B"):
+            i += 1
+            facts.append(fact(i, src, 7 * w + 2, "pet subject", "Pet"))
+    assert not any(s["label"] in ("Pet", "pet subject") for s in tr.detect(facts, TODAY, CFG))
+
+
+def test_family_ranked_by_its_strongest_theme():
+    facts = background()
+    facts += [fact(900, "X1", 60, "hot theme", "Fam H")]
+    facts += [fact(901 + k, f"N{k}", 2, "hot theme", "Fam H") for k in range(6)]
+    signals = tr.detect(facts, TODAY, CFG)
+    family = next(s for s in signals if s["label"] == "Fam H")
+    attached = family.get("themes", [])
+    assert all(t["strength"] <= family["strength"] for t in attached)
 
 
 def test_active_sources_absorb_a_new_feed():
@@ -90,7 +112,8 @@ def test_describe_lines():
     assert tr.describe(spike) == "T (theme, new subject): 3 independent sources this week, 0.4 expected"
     rise = {"kind": "rise", "level": "family", "label": "F", "observed": 9,
             "share_recent": 0.21, "share_before": 0.09}
-    assert tr.describe(rise) == "F (family): 21% of active sources over the last weeks, 9% before (9 sources)"
+    assert tr.describe(rise) == ("F (family): 21% of active sources over the last weeks, "
+                                 "9% before (9 independent sources)")
 
 
 def test_load_facts_excludes_press_releases_and_old_rows(tmp_path):

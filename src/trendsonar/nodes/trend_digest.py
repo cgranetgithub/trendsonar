@@ -62,6 +62,9 @@ TEXT = {
                 "{before:.0%} avant ({observed} sources)",
         "curve": "Sources indépendantes par semaine, de la plus ancienne à cette semaine",
         "failed": "_Section non rédigée : le modèle n'a pas répondu ({error})._",
+        "failed_all": "## ⚠️ Digest non rédigé\n\nUne erreur a empêché l'écriture : `{error}`. "
+                      "Les articles restent en base, ils seront repris au prochain run.",
+        "no_text": "_Aucun article de cette semaine n'a un texte assez long pour être lu._",
     },
     "English": {
         "intro": "{n} signal(s) this week, counted over {facts} tagged articles ({weeks} weeks "
@@ -76,6 +79,9 @@ TEXT = {
                 "before ({observed} sources)",
         "curve": "Independent sources per week, oldest to this week",
         "failed": "_Section not written: the model did not answer ({error})._",
+        "failed_all": "## ⚠️ Digest not written\n\nAn error stopped the writing: `{error}`. "
+                      "The articles stay in the database and come back on the next run.",
+        "no_text": "_None of the articles behind this signal has a text long enough to read._",
     },
 }
 
@@ -176,21 +182,33 @@ def make_trend_digest_node(profile: dict):
     llm = ChatOllama(model=model, base_url=settings["ollama"]["base_url"], temperature=0.3,
                      num_ctx=num_ctx)   # thinking on: it explains, from several texts
 
-    def trend_digest(state: dict) -> dict:
-        t0 = time.monotonic()
-        run_date = state["run_date"]
-        signals = state.get("trends") or []
-        errors = list(state.get("errors", []))
-        info = state.get("trends_info") or {}
-        n_facts, n_weeks = info.get("facts", 0), info.get("weeks", 0)
-
-        corpus, sections, instructions = [], [], []
+    def write_sections(signals: list, calendar: str, errors: list):
+        """One section per signal. Returns (sections, corpus, instructions, written)."""
+        corpus, sections, instructions, written = [], [], [], 0
         for signal in signals:
             rows = _load_articles(db_path, signal["article_ids"])
             recent_days = 7 if signal["kind"] == "spike" else 7 * cfg["rise_weeks"]
             chosen = select_articles(signal, rows, min_chars, recent_days)
             start = len(corpus) + 1
+            for a in chosen:
+                # What the writer was given of it — the audit shows the judge the same text
+                a["given_chars"] = min(len(a["full_text"] or ""), CHARS_PER_ARTICLE)
             corpus.extend(chosen)
+            if signal["kind"] == "spike":
+                numbers = text["spike"].format(observed=signal["observed"],
+                                               expected=signal["expected"],
+                                               new=text["new"] if signal.get("new") else "")
+            else:
+                numbers = text["rise"].format(recent=signal["share_recent"],
+                                              before=signal["share_before"],
+                                              observed=signal["observed"])
+            header = (f"## {signal['label']}\n\n{numbers}  \n"
+                      f"`{_sparkline(signal['curve'])}` _{text['curve']}_\n\n")
+            if not chosen:
+                # Possible if min_article_chars was raised after the backfill: never ask the
+                # model to explain a signal from zero articles
+                sections.append(header + text["no_text"])
+                continue
             block = "\n\n".join(
                 f"[{start + k}] {a['title']}\nSource: {a['source']} | Published: "
                 f"{(a.get('published') or a.get('collected_at') or '')[:10]}\n"
@@ -200,36 +218,62 @@ def make_trend_digest_node(profile: dict):
             prompt = SECTION_PROMPT.format(domain=domain, reader=reader,
                                            signal=describe(signal), themes=themes,
                                            language=language, articles=block)
+            if calendar:
+                # Feature `regulatory`: verified deadlines, so the model guesses no date
+                prompt += f"\n\nVERIFIED REGULATORY CALENDAR (use these dates only):\n{calendar}"
             instructions.append(prompt.replace(block, "[ARTICLES]"))
             try:
                 body = llm.invoke([HumanMessage(content=prompt)]).content.strip()
+                written += 1
             except Exception as e:
                 body = text["failed"].format(error=e)
                 errors.append(f"trend_digest: section '{signal['label']}' not written — {e}")
-            if signal["kind"] == "spike":
-                numbers = text["spike"].format(observed=signal["observed"],
-                                               expected=signal["expected"],
-                                               new=text["new"] if signal.get("new") else "")
-            else:
-                numbers = text["rise"].format(recent=signal["share_recent"],
-                                              before=signal["share_before"],
-                                              observed=signal["observed"])
-            sections.append(f"## {signal['label']}\n\n{numbers}  \n"
-                            f"`{_sparkline(signal['curve'])}` _{text['curve']}_\n\n{body}")
+            sections.append(header + body)
+        return sections, corpus, instructions, written
 
-        if sections:
-            digest_md = (text["intro"].format(n=len(sections), facts=n_facts, weeks=n_weeks)
-                         + "\n\n" + "\n\n".join(sections))
+    def trend_digest(state: dict) -> dict:
+        t0 = time.monotonic()
+        run_date = state["run_date"]
+        signals = state.get("trends") or []
+        errors = list(state.get("errors", []))
+        info = state.get("trends_info") or {}
+        n_facts, n_weeks = info.get("facts", 0), info.get("weeks", 0)
+        try:
+            sections, corpus, instructions, written = write_sections(
+                signals, state.get("regulatory_prompt", ""), errors)
+        except Exception as e:
+            # Database locked, rendering bug…: the email still goes out and says why
+            errors.append(f"trend_digest: digest not written — {e}")
+            sections, corpus, instructions, written = [], [], [], 0
+            signals = []
+            failed_md = text["failed_all"].format(error=e)
         else:
-            digest_md = text["none"].format(facts=n_facts, weeks=n_weeks)
+            failed_md = ""
 
+        if failed_md:
+            shown_md = failed_md
+        elif sections:
+            shown_md = (text["intro"].format(n=len(sections), facts=n_facts, weeks=n_weeks)
+                        + "\n\n" + "\n\n".join(sections))
+        else:
+            shown_md = text["none"].format(facts=n_facts, weeks=n_weeks)
+        # What the checks and the audit review: only text the model actually wrote. A quiet
+        # week ("nothing salient", a correct digest) or a total failure is not audited — the
+        # audit would report "corpus unavailable" as an error every quiet week.
+        digest_md = shown_md if written else ""
+
+        if failed_md or (signals and not written):
+            icon, summary = "❌", f"no section written ({len(signals)} signal(s)) · {model}"
+        elif sections:
+            icon, summary = "✍️", (f"{written}/{len(sections)} section(s) from {len(corpus)} "
+                                  f"articles read in full · {model}")
+        else:
+            icon, summary = "✍️", "nothing salient · no section written"
         run_log = list(state.get("run_log", [])) + [{
-            "node": "trend_digest", "icon": "✍️",
-            "summary": (f"{len(sections)} section(s) from {len(corpus)} articles read in full · "
-                        f"{model}" if sections else "nothing salient · no section written"),
+            "node": "trend_digest", "icon": icon, "summary": summary,
             "duration_s": time.monotonic() - t0}]
 
-        html = _render_html(digest_md, run_date, len(corpus), name, lang_code,
+        html = _render_html(shown_md, run_date, len(corpus), name, lang_code,
                             display_name=display_name)
         regulatory_html = state.get("regulatory_context", "")
         if regulatory_html:
@@ -241,7 +285,7 @@ def make_trend_digest_node(profile: dict):
                             f'\n  <div class="footer">')
         reports_dir = paths.reports(name)
         report_path = _save_report(html, run_date, name, force, dry_run, reports_dir)
-        _save_markdown(digest_md, run_date, name, force, dry_run, reports_dir)
+        _save_markdown(shown_md, run_date, name, force, dry_run, reports_dir)
         return {"digest_html": html, "digest_md": digest_md, "corpus": corpus,
                 "prompt_context": "\n".join(instructions),
                 "synthesis_instructions": "\n\n---\n\n".join(instructions),

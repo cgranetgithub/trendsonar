@@ -35,7 +35,8 @@ def make_trends_node(profile: dict):
         for s in signals:
             print(f"[trends] {s['kind']:<5} {describe(s)}")
         top = signals[:cfg["max_signals"]]
-        weeks = len({(today - f["day"]).days // 7 for f in facts})
+        weeks = len({b for f in facts
+                     if (b := (today - f["day"]).days // 7) <= cfg["baseline_weeks"]})
         summary = (f"{len(facts)} tagged articles over {weeks} weeks · "
                    f"{len(signals)} signal(s)"
                    + (": " + "; ".join(s["label"] for s in top) if top else

@@ -88,15 +88,17 @@ def test_numbers_are_global_across_sections(tmp_path, monkeypatch):
 def test_nothing_salient(tmp_path, monkeypatch):
     _corpus(tmp_path, [])
     out, llm = _run(tmp_path, monkeypatch, [])
-    assert out["digest_md"].startswith("## Rien de saillant cette semaine")
-    assert "120 articles étiquetés sur 13 semaines" in out["digest_md"]
-    assert llm.prompts == [] and out["corpus"] == []
+    # shown in the email, but nothing for the checks and the audit to review
+    assert "Rien de saillant cette semaine" in out["digest_html"]
+    assert "120 articles étiquetés sur 13 semaines" in out["digest_html"]
+    assert out["digest_md"] == "" and llm.prompts == [] and out["corpus"] == []
+    assert out["run_log"][-1]["icon"] == "✍️" and out["errors"] == []
 
 
 def test_english_digest(tmp_path, monkeypatch):
     _corpus(tmp_path, [])
     out, _ = _run(tmp_path, monkeypatch, [], language="en")
-    assert out["digest_md"].startswith("## Nothing salient this week")
+    assert "Nothing salient this week" in out["digest_html"]
 
 
 def test_rise_numbers(tmp_path, monkeypatch):
@@ -152,3 +154,50 @@ def test_graph_uses_trend_digest_with_the_feature(tmp_path):
     assert {("filter", "trends"), ("trends", "trend_digest"),
             ("trend_digest", "grounding")} <= edges
     assert not any("brief" in e or "synthesize" in e for e in edges)
+
+
+def test_every_section_failed_is_not_audited(tmp_path, monkeypatch):
+    _corpus(tmp_path, [("a", "S1", "2026-11-29")])
+    out, _ = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}],
+                  llm=FakeLLM(fail_on="SIGNAL"))
+    assert out["digest_md"] == "" and out["run_log"][-1]["icon"] == "❌"
+    assert "Section non rédigée" in out["digest_html"]
+
+
+def test_database_failure_still_sends_an_explanation(tmp_path, monkeypatch):
+    _corpus(tmp_path, [("a", "S1", "2026-11-29")])
+
+    def locked(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(td, "_load_articles", locked)
+    out, _ = _run(tmp_path, monkeypatch, [SPIKE])
+    assert "Digest non rédigé" in out["digest_html"] and out["digest_md"] == ""
+    assert any("database is locked" in e for e in out["errors"])
+
+
+def test_signal_without_readable_article_is_not_sent_to_the_model(tmp_path, monkeypatch):
+    _corpus(tmp_path, [("a", "S1", "2026-11-29")])
+    out, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["missing"]}])
+    assert llm.prompts == [] and "Aucun article de cette semaine" in out["digest_html"]
+
+
+def test_corpus_carries_what_the_writer_was_given(tmp_path, monkeypatch):
+    """The audit judge must see these articles as read in full (review of 2026-12-01)."""
+    from trendsonar.nodes.audit import _format_corpus
+    _corpus(tmp_path, [("a", "S1", "2026-11-29")])
+    out, _ = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}])
+    assert out["corpus"][0]["given_chars"] == len(BODY)
+    shown = _format_corpus(out["corpus"])
+    assert "the writing model read its first 2,000 characters" in shown
+    assert "NOT read" not in shown
+
+
+def test_regulatory_calendar_reaches_the_writer(tmp_path, monkeypatch):
+    _corpus(tmp_path, [("a", "S1", "2026-11-29")])
+    llm = FakeLLM()
+    monkeypatch.setattr(td, "ChatOllama", lambda **kw: llm)
+    state = {"run_date": "2026-12-01", "trends": [{**SPIKE, "article_ids": ["a"]}],
+             "errors": [], "run_log": [], "trends_info": {},
+             "regulatory_prompt": "AI Act GPAI: 2027-08-02"}
+    td.make_trend_digest_node(_profile(tmp_path))(state)
+    assert "VERIFIED REGULATORY CALENDAR" in llm.prompts[0] and "2027-08-02" in llm.prompts[0]

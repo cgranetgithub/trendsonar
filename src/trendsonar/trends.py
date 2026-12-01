@@ -159,30 +159,39 @@ def detect(facts: list[dict], today: dt.date, cfg: dict) -> list[dict]:
                                 "strength": ratio * math.sqrt(observed)})
                 continue
 
-            # rise: the last rise_weeks vs the weeks before
+            # rise: the last rise_weeks vs the weeks before. The shares compare source-weeks
+            # with source-weeks (same unit on both sides); the threshold and the number shown
+            # are DISTINCT sources over the whole recent window — two outlets writing every
+            # week are two sources, not eight (review of 2026-12-01).
             recent_b = range(0, cfg["rise_weeks"])
             before_b = range(cfg["rise_weeks"], n + 1)
             recent = sum(len(weeks.get(b, ())) for b in recent_b)
             before = sum(len(weeks.get(b, ())) for b in before_b)
+            distinct = len(set().union(*(weeks.get(b, set()) for b in recent_b)))
             share_recent = recent / max(1, total_active(recent_b))
             share_before = before / max(1, total_active(before_b))
-            if (recent >= cfg["rise_min_sources"] and total_active(before_b)
+            needed = max(cfg["rise_min_sources"], cfg["new_min_sources"] if young else 0)
+            if (distinct >= needed and total_active(before_b)
                     and share_recent >= cfg["rise_ratio"] * max(share_before, 1e-9)):
-                signals.append({**base, "kind": "rise", "observed": recent,
+                signals.append({**base, "kind": "rise", "observed": distinct,
                                 "share_recent": round(share_recent, 3),
                                 "share_before": round(share_before, 3),
                                 "strength": (share_recent / max(share_before, 0.01))
-                                * math.sqrt(recent)})
+                                * math.sqrt(distinct)})
 
     # A theme signal inside a family signal is an illustration of it, not a second signal
+    # A family is then ranked by its strongest signal, its themes included: a strong theme
+    # spike must not be cut with a weak family it was attached to (review of 2026-12-01).
     family_signals = {s["label"]: s for s in signals if s["level"] == "family"}
     kept = []
     for s in sorted(signals, key=lambda s: -s["strength"]):
         if s["level"] == "theme" and s["family"] in family_signals:
-            family_signals[s["family"]].setdefault("themes", []).append(s)
+            family = family_signals[s["family"]]
+            family.setdefault("themes", []).append(s)
+            family["strength"] = max(family["strength"], s["strength"])
             continue
         kept.append(s)
-    return kept
+    return sorted(kept, key=lambda s: -s["strength"])
 
 
 def describe(signal: dict) -> str:
@@ -193,4 +202,5 @@ def describe(signal: dict) -> str:
         return (f"{signal['label']} ({what}{new}): {signal['observed']} independent sources "
                 f"this week, {signal['expected']:.1f} expected")
     return (f"{signal['label']} ({what}): {signal['share_recent']:.0%} of active sources over "
-            f"the last weeks, {signal['share_before']:.0%} before ({signal['observed']} sources)")
+            f"the last weeks, {signal['share_before']:.0%} before ({signal['observed']} "
+            f"independent sources)")
