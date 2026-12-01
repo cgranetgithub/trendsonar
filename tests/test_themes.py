@@ -79,3 +79,46 @@ def test_vectors_backfilled_when_embeddings_come_back(tmp_path):
 def test_embed_texts_returns_none_when_ollama_is_down():
     assert th.embed_texts("http://127.0.0.1:9", "bge-m3", ["x"]) is None
     assert th.embed_texts("http://127.0.0.1:9", "bge-m3", []) == []
+
+
+def test_same_label_returns_the_existing_theme(tmp_path):
+    reg = th.ThemeRegistry(tmp_path / "p.db", lambda texts: None)
+    a = reg.create("Post-quantum migration", "d", "x")
+    assert reg.create("  post-QUANTUM migration ", "other", "y") == a
+    assert len(reg) == 1
+
+
+def test_embeddings_not_retried_after_a_failure(tmp_path):
+    calls = []
+
+    def flaky(texts):
+        calls.append(texts)
+        return None
+    reg = th.ThemeRegistry(tmp_path / "p.db", flaky)
+    reg.create("A", "", "x")
+    reg.create("B", "", "y")
+    reg.shortlist("t", "text")
+    assert len(calls) == 1 and reg.embedding_ok is False
+
+
+def test_vectors_of_another_dimension_are_recomputed(tmp_path):
+    db = tmp_path / "p.db"
+    reg = th.ThemeRegistry(db, fake_embed(KEYWORDS))          # 3 dimensions
+    q = reg.create("Post-quantum migration", "quantum crypto", "a1")
+    f = reg.create("European funding", "funding rounds", "a2")
+    with sqlite3.connect(db) as conn:          # both made by an older 2-dim model
+        conn.execute("UPDATE themes SET embedding = ?", (array("f", [1.0, 0.0]).tobytes(),))
+    again = th.ThemeRegistry(db, fake_embed(KEYWORDS))
+    assert len(again.vectors[f]) == 3 and len(again.vectors[q]) == 3
+
+
+def test_theme_without_vector_stays_in_the_shortlist(tmp_path):
+    state = {"up": True}
+
+    def embed(texts):
+        return fake_embed(KEYWORDS)(texts) if state["up"] else None
+    reg = th.ThemeRegistry(tmp_path / "p.db", embed)
+    q = reg.create("Post-quantum migration", "quantum crypto", "a1")
+    reg.vectors.pop(q)                                          # as if its embed had failed
+    reg.create("European funding", "funding rounds", "a2")
+    assert q in reg.shortlist("A funding round", "text", k=2)

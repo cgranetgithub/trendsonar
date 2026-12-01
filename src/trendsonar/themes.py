@@ -117,8 +117,10 @@ class ThemeRegistry:
 
     def __init__(self, db_path: Path, embed):
         self.db_path = db_path
-        self.embed = embed
-        self.embedding_ok = True   # False once an embedding call failed: logged by the node
+        self._embed = embed
+        self.embedding_ok = True   # False once an embedding call failed: logged by the node,
+                                   # and no further call is made during the run (each failed
+                                   # call can wait EMBED_TIMEOUT_S)
         init_theme_tables(db_path)
         with sqlite3.connect(db_path) as conn:
             rows = conn.execute(
@@ -130,7 +132,24 @@ class ThemeRegistry:
         self.descriptions = {r[0]: r[2] for r in rows}
         self.uses = {r[0]: r[4] for r in rows}
         self.vectors = {r[0]: array("f", r[3]) for r in rows if r[3] is not None}
+        # Vectors of another embedding model (`model_embed` changed) have another dimension
+        # and cannot be compared: they are dropped and recomputed. The reference dimension is
+        # that of the model configured now, probed with one tiny call.
+        if self.vectors:
+            probe = self.embed(["dimension probe"])
+            if probe:
+                ref_dim = len(probe[0])
+                self.vectors = {t: v for t, v in self.vectors.items() if len(v) == ref_dim}
         self._backfill_missing_vectors()
+
+    def embed(self, texts: list[str]):
+        """Embeddings, or None — and None for the rest of the run after a first failure."""
+        if not self.embedding_ok:
+            return None
+        vectors = self._embed(texts)
+        if vectors is None:
+            self.embedding_ok = False
+        return vectors
 
     def _backfill_missing_vectors(self):
         """Themes created while the embedding model was down get their vector now."""
@@ -139,7 +158,6 @@ class ThemeRegistry:
             return
         vecs = self.embed([self._theme_text(t) for t in missing])
         if vecs is None:
-            self.embedding_ok = False
             return
         with sqlite3.connect(self.db_path) as conn:
             for t, v in zip(missing, vecs):
@@ -165,8 +183,10 @@ class ThemeRegistry:
             query = self.embed([f"{title}\n{text[:SHORTLIST_TEXT_CHARS]}"])
             if query is not None:
                 ranked = sorted(with_vec, key=lambda t: -_dot(self.vectors[t], query[0]))
-                return ranked[:k]
-            self.embedding_ok = False
+                # A theme without vector (created while embeddings failed) cannot be ranked;
+                # the most recent ones are appended so they are not invisible for the run
+                without = [t for t in reversed(self.ids) if t not in self.vectors][:3]
+                return ranked[:k - len(without)] + without
         by_use = sorted(self.ids, key=lambda t: (-self.uses.get(t, 0), -t))
         return by_use[:k]
 
@@ -175,12 +195,18 @@ class ThemeRegistry:
         return "\n".join(f"{t}. {self.labels[t]} — {self.descriptions[t]}" for t in theme_ids)
 
     def create(self, label: str, description: str, article_id: str, why_new: str = "") -> int:
-        """Adds a theme and returns its id. Its embedding is computed now when possible."""
+        """
+        Adds a theme and returns its id. Its embedding is computed now when possible.
+        A label identical to an existing theme's (case-insensitive) returns that theme: the
+        model sometimes "creates" a theme it was not shown (fallback shortlist, or a theme
+        just outside the 15), and a duplicate would split its counts.
+        """
         label = label.strip()[:120]
         description = description.strip()[:400]
+        for t in self.ids:
+            if self.labels[t].casefold() == label.casefold():
+                return t
         vec = self.embed([f"{label}: {description}"])
-        if vec is None:
-            self.embedding_ok = False
         blob = vec[0].tobytes() if vec is not None and len(vec) else None
         with sqlite3.connect(self.db_path) as conn:
             cur = conn.execute(
@@ -195,8 +221,15 @@ class ThemeRegistry:
             self.vectors[theme_id] = vec[0]
         return theme_id
 
+    def tagged(self, article_id: str) -> bool:
+        """True if the article already has themes: a re-assessment (--force, a send that
+        failed, a run interrupted) must not pile new themes on top of them."""
+        with sqlite3.connect(self.db_path) as conn:
+            return conn.execute("SELECT 1 FROM article_themes WHERE article_id = ? LIMIT 1",
+                                (article_id,)).fetchone() is not None
+
     def assign(self, article_id: str, theme_ids: list[int]):
-        """Links an article to its themes (idempotent: a --force rerun adds nothing)."""
+        """Links an article to its themes (INSERT OR IGNORE: same pair twice adds nothing)."""
         with sqlite3.connect(self.db_path) as conn:
             for t in dict.fromkeys(theme_ids):
                 cur = conn.execute("INSERT OR IGNORE INTO article_themes VALUES (?, ?)",

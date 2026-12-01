@@ -247,3 +247,49 @@ def test_save_to_corpus_fills_a_legacy_row(tmp_path):
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT full_text, fetch_status FROM articles_corpus").fetchone() \
             == ("NOW READ", "ok")
+
+
+# ── review fixes (2026-12-01) ───────────────────────────────────────────────
+
+def test_reassessed_article_keeps_its_first_themes(tmp_path, monkeypatch):
+    """--force, a failed send or an interrupted run assess an article again: no pile-up."""
+    _run(tmp_path, monkeypatch,
+         ScriptedLLM({"score": 8, "themes": [{"new": {"label": "Theme A", "description": "d"}}]}),
+         [_article("a", "t")])
+    out = _run(tmp_path, monkeypatch,
+               ScriptedLLM({"score": 8, "themes": [{"new": {"label": "Theme B",
+                                                            "description": "d"}}]}),
+               [_article("a", "t")])
+    with _db(tmp_path) as conn:
+        assert conn.execute("SELECT * FROM article_themes").fetchall() == [("a", 1)]
+        assert conn.execute("SELECT COUNT(*) FROM themes").fetchone() == (1,)
+    assert "1 already tagged" in out["run_log"][-1]["summary"]
+
+
+def test_database_error_costs_the_themes_not_the_run(tmp_path, monkeypatch):
+    def locked(self, *a, **k):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(flt.ThemeRegistry, "create", locked)
+    out = _run(tmp_path, monkeypatch,
+               ScriptedLLM({"score": 8, "themes": [{"new": {"label": "T", "description": ""}}]}),
+               [_article("a", "t")])
+    assert [a["id"] for a in out["articles_filtered"]] == ["a"]
+    assert any("themes not recorded for 1 article(s)" in e for e in out["errors"])
+    assert "1 kept without theme" in out["run_log"][-1]["summary"]
+
+
+def test_registry_unavailable_scores_nothing(tmp_path, monkeypatch):
+    def broken(*a, **k):
+        raise sqlite3.OperationalError("disk I/O error")
+    monkeypatch.setattr(flt, "ThemeRegistry", broken)
+    out = _run(tmp_path, monkeypatch, ScriptedLLM({"score": 8, "themes": []}),
+               [_article("a", "t")])
+    assert out["articles_scored"] == [] and out["run_log"][-1]["icon"] == "❌"
+    assert "theme registry unavailable" in out["errors"][0]
+
+
+def test_fallback_score_reads_the_json_key():
+    """In JSON mode the first number of the answer is not necessarily the score."""
+    assert _score(ScriptedLLM('{"title": "Qwen 3.5 release", "score": 7}'),
+                  _article("a", "t"), PROMPT) == 7.0
+    assert _score(ScriptedLLM("6"), _article("a", "t"), PROMPT) == 6.0

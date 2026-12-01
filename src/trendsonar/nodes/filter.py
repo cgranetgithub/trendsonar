@@ -237,6 +237,8 @@ def make_filter_node(profile: dict):
                           # tokens per call for a one-line JSON answer
         num_ctx=FILTER_NUM_CTX,
         format="json",    # Ollama constrains the answer to valid JSON
+        num_predict=512,  # the answer is ~50 tokens; caps a runaway generation (the 27B
+                          # looped for 72K characters of JSON on another task, 2026-12-01)
     )
     threshold = filter_cfg.get("threshold", 6)       # minimum score to pass the filter
     prompt_template = filter_cfg["prompt"]            # prompt defined in the profile's prompts.yaml
@@ -337,6 +339,11 @@ def make_filter_node(profile: dict):
                        f"({len(registry)} in the registry)")
         if stats["untagged"]:
             themes_note += f", {stats['untagged']} kept without theme"
+        if stats["already"]:
+            themes_note += f", {stats['already']} already tagged"
+        if stats["db_errors"]:
+            errors.append(f"filter: themes not recorded for {len(stats['db_errors'])} "
+                          f"article(s) — {stats['db_errors'][0]}")
         if not registry.embedding_ok:
             themes_note += f" · ⚠️ embeddings unavailable ({embed_model}), shortlist by usage"
         tok_note = (f" · {stats['tok_in']:,}→{stats['tok_out']:,} tokens"
@@ -373,7 +380,8 @@ def _assess_all(llm, registry: ThemeRegistry, articles: list[Article], prompt_te
     Returns counters for the log. Propagates LLMUnavailableError.
     """
     criteria = criteria_of(prompt_template)
-    stats = {"reused": 0, "untagged": 0, "tok_in": 0, "tok_out": 0}
+    stats = {"reused": 0, "untagged": 0, "already": 0, "tok_in": 0, "tok_out": 0,
+             "db_errors": []}
     for article in sorted(articles, key=lambda a: a.get("published") or ""):
         text = _score_text(article)
         candidates = registry.shortlist(article["title"], text)
@@ -400,14 +408,25 @@ def _assess_all(llm, registry: ThemeRegistry, articles: list[Article], prompt_te
         article["_scored"] = True
         if verdict["score"] < threshold:
             continue
-        theme_ids = list(verdict["existing"])
-        stats["reused"] += len(theme_ids)
-        for label, description, why in verdict["new"]:
-            theme_ids.append(registry.create(label, description, article["id"], why))
-        if theme_ids:
-            registry.assign(article["id"], theme_ids)
-        else:
+        # The registry is permanent history (the trend counts read it retroactively): a
+        # database error must cost this article its themes, not the whole run.
+        try:
+            if registry.tagged(article["id"]):
+                # Assessed before (--force, a send that failed, an interrupted run): its
+                # themes stay as first recorded, nothing is piled on top
+                stats["already"] += 1
+                continue
+            theme_ids = list(verdict["existing"])
+            for label, description, why in verdict["new"]:
+                theme_ids.append(registry.create(label, description, article["id"], why))
+            if theme_ids:
+                registry.assign(article["id"], theme_ids)
+                stats["reused"] += len(verdict["existing"])
+            else:
+                stats["untagged"] += 1
+        except sqlite3.Error as e:
             stats["untagged"] += 1
+            stats["db_errors"].append(str(e))
     return stats
 
 
@@ -442,7 +461,16 @@ def _score(llm: ChatOllama, article: Article, prompt_template: str) -> float | N
     )
     response = _invoke(llm, prompt)
     content = re.sub(r'<think>.*?</think>', '', response.content or '', flags=re.DOTALL).strip()
-    # The node's model answers in JSON mode: accept {"score": 7} as well as a bare number
+    # The node's model answers in JSON mode: read {"score": 7} by its key — the first number
+    # of {"title": "Qwen 3.5…", "score": 7} is 3 — and fall back on a bare number
+    try:
+        data = json.loads(content)
+        if isinstance(data, dict) and "score" in data:
+            return max(0.0, min(10.0, float(data["score"])))
+        if isinstance(data, (int, float)) and not isinstance(data, bool):
+            return max(0.0, min(10.0, float(data)))
+    except (json.JSONDecodeError, TypeError, ValueError):
+        pass
     m = re.search(r'\d+(?:\.\d+)?', content)
     if not m:
         return None
