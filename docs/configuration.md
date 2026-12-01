@@ -34,6 +34,7 @@ Layout:
     profile.yaml                # identity, features, email
     sources.yaml                # feeds and search queries
     prompts.yaml                # filter and synthesis prompts, audit context
+    families.yaml               # optional: the theme families trends are counted in
     accounts.yaml               # only with the `accounts` feature
     regulatory_calendar.yaml    # only with the `regulatory` feature
 <data>/
@@ -282,6 +283,26 @@ it and `trendsonar run` refuses to start (exit 2).
 After the prompt, the code appends a block shared by every profile: the headings of the last
 four digests delivered (so a trend already developed is not developed again) and common rigor
 rules. Do not copy it into your prompt.
+
+## `families.yaml` (optional)
+
+```yaml
+families:
+  - label: "AI Agent Governance & Security"
+    description: "Management, identity, authority and security of autonomous AI agents."
+  - label: "European Tech Funding & Capital"
+    description: "VC, PE and state funding of European deep tech, AI and scaleups."
+```
+
+The filter tags every kept article with one fine-grained theme; subjects fragment across
+several themes. Families are the sections you want trends counted in: every theme is put
+into one family (or outside them all) by the filter model. The list is yours — the model
+only classifies. When the file changes (labels or descriptions), every theme is reclassified
+on the next run, in about half a second per theme; articles are not re-read, and a new
+family gets its history at once. `trendsonar draft-families --profile NAME` writes a first
+draft from the profile's themes to `families.draft.yaml` — review it, then rename it.
+Labels must be unique; `description` says what belongs. An invalid file never cancels a
+run: the families are disabled, `check` and the run log say why.
 
 ## `accounts.yaml` (feature `accounts`)
 

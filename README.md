@@ -129,6 +129,8 @@ profile. How to build your own: [docs/writing-a-profile.md](docs/writing-a-profi
 | `trendsonar check` | Validate configuration, credentials, Ollama and its models; exit 0 means ready | `--profile NAME` (default: all profiles) |
 | `trendsonar init` | Create a configuration folder from the shipped examples; never overwrites a non-empty one | — |
 | `trendsonar daemon` | Troubleshooting fallback: run a profile every day at `digest.schedule_hour` (production uses systemd timers) | `--profile NAME` (required) |
+| `trendsonar backfill-themes` | Tag the last months of a profile's corpus with themes, so trend counts have a history from day one; resumable, ~3 s per article; refuses to start without the embedding model; not while a run of the same profile is in progress | `--profile NAME` (required), `--months N` (default 3), `--limit N` |
+| `trendsonar draft-families` | Draft families from a profile's themes into `families.draft.yaml`, to review and rename `families.yaml` | `--profile NAME` (required) |
 | `trendsonar audit-report` | Audit ratings over time, read-only | `--profile NAME`, `--last N`, `--details`, `--json` |
 
 ## Limits — what it does not do

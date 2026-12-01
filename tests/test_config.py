@@ -301,3 +301,43 @@ class TestThemeSettings:
         prompts = {**PROMPTS, "themes": "local AI"}
         assert any("`themes` must be a mapping" in p
                    for p in _problems(_home(tmp_path, prompts=prompts)))
+
+
+class TestFamilies:
+    """families.yaml is optional; when present it must be a usable list (2026-12-01)."""
+
+    def test_absent_is_none(self, tmp_path):
+        assert load_profile("p", _home(tmp_path))["families"] is None
+
+    def test_loaded_and_trimmed(self, tmp_path):
+        paths = _home(tmp_path)
+        (paths.profile_dir("p") / "families.yaml").write_text(yaml.safe_dump(
+            {"families": [{"label": " Agent governance ", "description": "d"},
+                          {"label": "EU funding"}]}))
+        assert load_profile("p", paths)["families"] == [
+            {"label": "Agent governance", "description": "d"},
+            {"label": "EU funding", "description": ""}]
+
+    def test_invalid_file_disables_families_without_failing(self, tmp_path):
+        """An optional file must never cancel a digest: warning, families off."""
+        paths = _home(tmp_path)
+        (paths.profile_dir("p") / "families.yaml").write_text(yaml.safe_dump(
+            {"families": [{"label": "A"}, {"label": "a"}, {"description": "no label"},
+                          {"label": "B", "description": 3}]}))
+        profile = load_profile("p", paths)
+        assert profile["families"] is None
+        warnings = " ".join(feature_warnings(profile))
+        assert "listed twice" in warnings and "family #3 needs" in warnings
+        assert "`description` must be a string" in warnings and "families disabled" in warnings
+
+    def test_empty_list_disabled(self, tmp_path):
+        paths = _home(tmp_path)
+        (paths.profile_dir("p") / "families.yaml").write_text("families: []\n")
+        profile = load_profile("p", paths)
+        assert profile["families"] is None
+        assert any("non-empty list" in w for w in feature_warnings(profile))
+
+    def test_broken_yaml_disabled(self, tmp_path):
+        paths = _home(tmp_path)
+        (paths.profile_dir("p") / "families.yaml").write_text("families: [unclosed\n")
+        assert load_profile("p", paths)["families"] is None
