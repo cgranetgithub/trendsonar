@@ -1,6 +1,10 @@
 ollama:
   base_url: "http://localhost:11434"
-  model_filter: "qwen3.5:9b"       # fast article scoring (filter node)
+  model_filter: "qwen3.8:27b"      # assesses each article alone: score + themes (filter node).
+                                   # The 9B (qwen3.5:9b) is 2x faster but its scores were
+                                   # unstable and lenient (measured 2026-12-01)
+  model_embed: "bge-m3"            # shortlists the existing themes shown to the filter
+                                   # (optional: without it, shortlist by usage)
   model_synthesize: "qwen3.8:27b"  # writing the final digest (synthesize node)
                                    # Chosen on 06/09/2026: Artificial Analysis
                                    # intelligence index 41.4 versus 29.0

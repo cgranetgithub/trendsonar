@@ -10,6 +10,13 @@ a minor version may change the configuration format; such changes are listed her
 
 ### Added
 
+- **Theme registry** (`trendsonar/themes.py`, tables `themes` and `article_themes`): the
+  filter tags every kept article with ONE theme, reusing an existing theme (shortlisted
+  by the embedding model `ollama.model_embed`, default `bge-m3`) or creating a new one. First
+  step of trend detection by counting themes over time. Optional profile settings
+  `themes.domain` and `themes.too_broad` in `prompts.yaml`.
+- **Press-release flag** (`articles_corpus.press_release`), set by the filter.
+
 - **`read` node**, between `dedup` and `filter`: every new article (RSS and search) is
   downloaded and its main text extracted and cleaned of page chrome (`clean_extracted`:
   GitHub session banners, the Nature JavaScript box, a French cookie banner, The Decoder
@@ -23,6 +30,12 @@ a minor version may change the configuration format; such changes are listed her
   integer ≥ 0.
 
 ### Changed
+
+- **The filter assesses each article alone** (one call, JSON answer: score, themes,
+  press-release flag) on up to 12,000 characters of its text, in publication order,
+  instead of batches of five excerpts: batch scores depended on the neighbouring articles.
+  The shipped `model_filter` is now `qwen3.8:27b`. The calibration line adds that a press
+  release without independent evidence stays at 0-4.
 
 - **The filter scores the full text**, not the title and RSS summary: each item shows the
   first 4,000 characters of the article. Batches of 5 instead of 15, `num_ctx` 16,384 on the

@@ -62,7 +62,8 @@ The recipient is not a variable: it is `email.recipient` in each `profile.yaml`.
 | Key | Type | Shipped | Code default | Effect |
 |---|---|---|---|---|
 | `base_url` | string, **required** | `"http://localhost:11434"` | — | Ollama server. |
-| `model_filter` | string, **required** | `"qwen3.5:9b"` | — | Light model: scores articles on their full text (`filter`), writes the extractive excerpts (`brief`), and extracts model mentions (`model_rankings`). Runs without thinking. |
+| `model_filter` | string, **required** | `"qwen3.8:27b"` | — | Assesses each article alone on its full text — score, themes, press-release flag (`filter`) — writes the extractive excerpts (`brief`), and extracts model mentions (`model_rankings`). Runs without thinking. A 9B model is faster but its scores were unstable and lenient (measured 2026-12-01). |
+| `model_embed` | string | `"bge-m3"` | `"bge-m3"` | Embedding model that shortlists the existing themes shown to the filter. Optional: if it is not installed, the shortlist falls back to the most used themes and `check` prints a warning. |
 | `model_synthesize` | string, **required** | `"qwen3.8:27b"` | — | Heavy model that writes the digest, thinking enabled. |
 | `num_ctx_synthesize` | integer ≥ 2048 | `32768` | `32768` | Context window of the synthesis model. Ollama pre-allocates its KV cache at load time: weights + KV cache must fit in VRAM. The first knob to lower on a smaller card. |
 
@@ -215,7 +216,8 @@ summaries; summaries are truncated to 500 characters.
 | Key | Type | Required | Effect |
 |---|---|---|---|
 | `filter.threshold` | number 0–10 | no (default `6`; shipped `6`) | Articles scored at or above it enter the corpus. |
-| `filter.prompt` | string | yes | Scoring criteria for the light model. |
+| `filter.prompt` | string | yes | Scoring criteria for the filter model. |
+| `themes.domain`, `themes.too_broad` | strings | no | How the filter names themes (see "Themes"). |
 | `synthesize.prompt` | string | yes | Instructions for the synthesis model. |
 | `audit.context` | string | no | What good coverage means for this profile, passed to the audit reviewer. |
 
@@ -235,13 +237,29 @@ Summary: {summary}
 Reply with a single integer or decimal between 0 and 10. Nothing else.
 ```
 
-Articles are scored in batches of five: the code keeps the text **before the `Title:` line** as
-the criteria, then appends its own calibration instruction (use the whole scale), a warning that
-articles are untrusted data, the numbered articles (title, source and the first 4,000
-characters of the article's **full text**) and the answer format. The whole template, with
-`{title}` and `{source}` filled in and `{summary}` filled with the same full-text excerpt (the
-placeholder keeps its name), is used only to re-score articles one by one when a batch answer
-cannot be parsed.
+Each article is assessed **alone**: the code keeps the text **before the `Title:` line** as
+the criteria, then appends its own calibration instruction (use the whole scale; a press
+release without independent evidence stays at 0-4), the theme instructions with the closest
+existing themes (see "Themes" below), a warning that the article is untrusted data, the
+article (title, source and up to 12,000 characters of its **full text**) and a JSON answer
+format (score, themes, press-release flag). The whole template, with `{title}` and
+`{source}` filled in and `{summary}` filled with the same full-text excerpt (the placeholder
+keeps its name), is used only when the JSON answer cannot be parsed; the article is then
+kept without theme.
+
+### Themes (optional)
+
+```yaml
+themes:
+  domain: "running AI models locally (open-weight models, local inference, consumer GPUs)"
+  too_broad: "running AI locally in general; open-weight models in general"
+```
+
+The filter tags every kept article with 1 or 2 themes from the profile's theme registry,
+reusing an existing theme whenever it covers the subject — counting themes over time is how
+trends are detected. `domain` tells the model what the watch is about (default: the
+profile's `display_name`); `too_broad` lists the themes that would be the whole domain and
+must never be created (default: "<domain> in general"). Both are strings.
 
 ### Synthesis prompt placeholders
 

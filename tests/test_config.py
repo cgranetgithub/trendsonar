@@ -280,3 +280,24 @@ class TestTemplatesRunTimeFailures:
         problems = _problems(_home(tmp_path, profile={"email": {"subject": "Weekly {profile} — {date}"}}))
         assert any("email.subject" in p and "{profile}" in p for p in problems)
         load_profile("p", _home(tmp_path / "ok", profile={"email": {"subject": "Digest — {date}"}}))
+
+
+class TestThemeSettings:
+    """`themes` in prompts.yaml and `ollama.model_embed` are optional, but typed (2026-12-01)."""
+
+    def test_valid_themes_section_and_embed_model(self, tmp_path):
+        settings = {**SETTINGS, "ollama": {**SETTINGS["ollama"], "model_embed": "bge-m3"}}
+        prompts = {**PROMPTS, "themes": {"domain": "local AI", "too_broad": "local AI in general"}}
+        profile = load_profile("p", _home(tmp_path, settings=settings, prompts=prompts))
+        assert profile["prompts"]["themes"]["domain"] == "local AI"
+
+    def test_bad_values_named(self, tmp_path):
+        settings = {**SETTINGS, "ollama": {**SETTINGS["ollama"], "model_embed": ""}}
+        prompts = {**PROMPTS, "themes": {"domain": 3}}
+        problems = " ".join(_problems(_home(tmp_path, settings=settings, prompts=prompts)))
+        assert "ollama.model_embed" in problems and "themes.domain" in problems
+
+    def test_themes_must_be_a_mapping(self, tmp_path):
+        prompts = {**PROMPTS, "themes": "local AI"}
+        assert any("`themes` must be a mapping" in p
+                   for p in _problems(_home(tmp_path, prompts=prompts)))

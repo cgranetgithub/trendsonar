@@ -20,6 +20,12 @@ filter:
 
     Reply with a single integer or decimal between 0 and 10. Nothing else.
 
+themes:
+  # What the watch is about, and the themes that would be the whole domain (never created).
+  # See docs/configuration.md, "Themes".
+  domain: "artificial intelligence: research, industry, policy and society"
+  too_broad: "artificial intelligence in general; AI models in general; the AI industry in general"
+
 synthesize:
   prompt: |
     You are an analyst who must identify emerging trends in a corpus of diverse articles.

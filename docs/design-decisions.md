@@ -188,7 +188,9 @@ The RSS summary is often a single sentence and titles are written to be clicked:
 decisive judgment must be made on the text. A new `read` node, between `dedup` and
 `filter`, downloads every new article, cleans page chrome (`clean_extracted`) and passes on
 only cleaned texts of at least `pipeline.min_article_chars` (1,500 characters, every source,
-every profile); the filter scores title, source and the first 4,000 characters of the text.
+every profile); the filter scores title, source and the start of the text (4,000 characters
+in batches until 2026-12-01; since then each article alone, up to 12,000 characters, with
+its themes — see CLAUDE.md, "Theme registry").
 Measured on the local-ai corpus that day (164 texts): median 5,200 characters; 11 texts of
 exactly 237 characters were GitHub page chrome; 400 to 1,500 characters were briefs,
 micro-posts and release notes; across five profiles 72–81% of the articles tried reach
