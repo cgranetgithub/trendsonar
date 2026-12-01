@@ -576,7 +576,7 @@ instructions.
 **Why.** The doctrine: a trend is a subject that several independent sources come back to,
 more and more often, over weeks or months. One synthesis call asked to "find the trends" in
 50 briefs produced digests with zero supported trend claim (audits 4/10 on local-ai,
-general-ai and dune, 2026-11-30/12-01). The new direction (maintainer, 2026-12-01): tag
+general-ai and the private business profile, 2026-11-30/12-01). The new direction (maintainer, 2026-12-01): tag
 every kept article with its themes, COUNT them week after week, and write about the themes
 whose share of independent sources rises. This section covers lot 1, the tagging; counting,
 families and per-theme synthesis come in the next lots (see the PR descriptions).
@@ -589,7 +589,7 @@ theme keeps its founding definition — no drift. Articles are assessed in publi
 Only articles at or above the threshold create or receive themes. Without the embedding
 model the shortlist falls back to the most used themes (warning in the log and in `check`).
 
-**Measured before building it** (lot 0 prototype, 3 months of local-ai and dune, full texts
+**Measured before building it** (lot 0 prototype, 3 months of local-ai and a private business profile, full texts
 ≥ 1,500 characters only):
 - free labels + embedding clustering: 213 themes for 345 articles at cosine 0.82 (182 used
   once); at 0.75, catch-alls of 105 mentions — bge-m3 groups by wording ("AI agents in X"),
@@ -597,7 +597,7 @@ model the shortlist falls back to the most used themes (warning in the log and i
 - the LLM-owned registry: 52 themes for 186 local-ai articles (14 used 3+ times, 144 reuses
   for 52 creations); a week-by-week replay flags credible rising subjects ("RL training for
   agentic coding models" 4 sources vs 0.7 expected, week of 2026-11-23) and stays silent the
-  other weeks. On the broader dune profile it fragments more (216 themes for 446 articles):
+  other weeks. On the broader business profile it fragments more (216 themes for 446 articles):
   that is what the families of the next lot are for.
 - asking the 27B to group 216 themes in one call loops (72K characters of invalid JSON);
   incremental grouping merges nothing (216 → 195). Families will be a list the maintainer
