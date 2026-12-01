@@ -1015,3 +1015,14 @@ def test_synthesis_instructions_replace_the_articles():
     out = _synthesis_instructions("RULES\nARTICLES-BLOCK\nMORE RULES", "ARTICLES-BLOCK")
     assert out == "RULES\n[THE SELECTED ARTICLES WERE HERE — see the corpus]\nMORE RULES"
     assert _synthesis_instructions("RULES", "") == "RULES"
+
+
+def test_pipeline_description_in_trends_mode():
+    """The judge must know that counting decided the signals and Python wrote the numbers."""
+    from trendsonar.nodes.audit import pipeline_description
+    d = pipeline_description({"ollama": {"model_filter": "f:27b", "model_synthesize": "w:27b"}},
+                             trends_mode=True)
+    assert "written by this program, not by" in d and "IN FULL" in d and "f:27b" in d
+    assert "BRIEF" not in d and "section ON PURPOSE" in d
+    classic = pipeline_description({})
+    assert "BRIEF" in classic and "assesses each article alone" in classic

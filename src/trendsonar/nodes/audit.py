@@ -104,7 +104,7 @@ Use web search to check what the sector actually talked about over the period, a
 what the review missed. It is the only way to judge whether the corpus is representative."""
 
 
-def pipeline_description(settings: dict) -> str:
+def pipeline_description(settings: dict, trends_mode: bool = False) -> str:
     """
     How a digest is made, for the reviewer's diagnosis. Built from settings.yaml, the source
     of truth, so that a model change or a new cap is described as it is — an "observed"
@@ -126,20 +126,7 @@ def pipeline_description(settings: dict) -> str:
 - Reading: every new article is downloaded and its main text extracted and cleaned of page
   chrome. A text under {min_chars:,} characters (a news brief, a micro-post, a release note)
   or an unreadable page (paywall, refusal) is dropped and never enters the corpus.
-- Filter: {filter_model} (local) scores each article 0-10 on its title and the first 4,000
-  characters of its full text; articles at or above the threshold enter a
-  {pipe.get("synthesis_window_days", 14)}-day sliding corpus. The filter is deliberately
-  generous: it is an entry gate.
-- Selection: at most {pipe.get("max_articles_for_synthesis", 50)} articles, spread
-  round-robin over publication days (up to {pipe.get("synthesis_content_days", 42)} days
-  back), at most {pipe.get("max_per_source_in_synthesis", 5)} articles per source.
-- Brief: for each selected article, {filter_model} picks 3 to 6 sentences of its full text,
-  kept only if found verbatim in the article: this BRIEF (at most 900 characters) is all the
-  writing model sees of an article — never the full text. An article whose brief could not
-  be written is shown with its RSS summary and marked as not read.
-- Writing: {writer_model} (local, thinking on, 32K context) writes the review from the
-  briefs, following the instructions shown below.
-- Checks afterwards (deterministic, no model). They flag, they never edit the review:
+{_trend_steps(filter_model, writer_model) if trends_mode else _classic_steps(filter_model, writer_model, pipe)}- Checks afterwards (deterministic, no model). They flag, they never edit the review:
   - trend claims: for each SECTION (heading to heading) using trend vocabulary, count the
     distinct sources cited; flag it under {pipe.get("min_sources_per_trend", 3)}. Counted per
     section ON PURPOSE: digests state a thesis at the top of a section and cite in the detail
@@ -153,6 +140,43 @@ def pipeline_description(settings: dict) -> str:
     accepted — both on purpose: when in doubt, the check stays silent.
   Their results are shown below. When you propose changing a check, respect these choices
   or say explicitly why the trade-off should change.
+"""
+
+
+def _classic_steps(filter_model: str, writer_model: str, pipe: dict) -> str:
+    """The brief + synthesize pipeline (profiles without the `trends` feature)."""
+    return f"""\
+- Filter: {filter_model} (local) assesses each article alone, 0-10, on up to 12,000
+  characters of its full text, and tags its theme; articles at or above the threshold enter a
+  {pipe.get("synthesis_window_days", 14)}-day sliding corpus. The filter is deliberately
+  generous: it is an entry gate.
+- Selection: at most {pipe.get("max_articles_for_synthesis", 50)} articles, spread
+  round-robin over publication days (up to {pipe.get("synthesis_content_days", 42)} days
+  back), at most {pipe.get("max_per_source_in_synthesis", 5)} articles per source.
+- Brief: for each selected article, {filter_model} picks 3 to 6 sentences of its full text,
+  kept only if found verbatim in the article: this BRIEF (at most 900 characters) is all the
+  writing model sees of an article — never the full text. An article whose brief could not
+  be written is shown with its RSS summary and marked as not read.
+- Writing: {writer_model} (local, thinking on, 32K context) writes the review from the
+  briefs, following the instructions shown below.
+"""
+
+
+def _trend_steps(filter_model: str, writer_model: str) -> str:
+    """The `trends` feature: counting decides what a trend is, the model explains it."""
+    return f"""\
+- Filter: {filter_model} (local) assesses each article alone, 0-10, on up to 12,000
+  characters of its full text; it tags it with ONE theme from the watch's theme registry
+  and flags press releases. Themes belong to families listed by the maintainer.
+- Counting (Python, no model): independent sources (distinct outlets, press releases
+  excluded) per theme and family, per 7-day window by publication date, over up to 12
+  weeks. A SPIKE is a subject that gets clearly more sources this week than its past
+  predicts; a RISE is a family whose share of active sources grew over the last 4 weeks.
+  The numbers and the weekly curve under each heading are written by this program, not by
+  a model. No signal gives a "nothing salient" review, which is a correct outcome.
+- Writing: for each signal, {writer_model} (local, thinking on, 32K context) reads 4 to 6
+  of the articles behind it IN FULL (7,000 characters each at most: recent ones, one per
+  outlet first, plus up to 2 older ones) and writes one section explaining it.
 """
 
 
@@ -251,7 +275,8 @@ def _format_checks(grounding: list | None, figures: list | None,
 def _build_audit_prompt(digest_md: str, corpus: list, context: str = "",
                         language: str = "", instructions: str = "",
                         grounding: list | None = None, figures: list | None = None,
-                        settings: dict | None = None, coverage: dict | None = None) -> str:
+                        settings: dict | None = None, coverage: dict | None = None,
+                        trends_mode: bool = False) -> str:
     """
     Assembles the message submitted to the judge. Pure function: no network call, no state.
 
@@ -286,7 +311,7 @@ def _build_audit_prompt(digest_md: str, corpus: list, context: str = "",
 {context_block}
 ## How this review was produced
 
-{pipeline_description(settings or {})}{instructions_block}
+{pipeline_description(settings or {}, trends_mode)}{instructions_block}
 ## Results of the deterministic checks on this review
 
 {_format_checks(grounding, figures, coverage)}
@@ -924,7 +949,8 @@ def make_audit_node(profile: dict, run_audit=None):
             digest_md, corpus, context, digest_language(profile),
             instructions=state.get("synthesis_instructions", ""),
             grounding=state.get("grounding"), figures=state.get("figures"),
-            settings=settings, coverage=state.get("checks_coverage"))
+            settings=settings, coverage=state.get("checks_coverage"),
+            trends_mode="trends" in (profile.get("features") or []))
 
         try:
             # 4 values (API) or 5 (claude_cli: + non-blocking notes such as login expiry)
