@@ -115,37 +115,113 @@ def _load(db_path, *a):
 PIPELINE = {"max_articles_for_synthesis": 50}
 
 
-def test_enrich_reads_summarizes_and_caches(tmp_path, monkeypatch):
+LONG_TEXT = ("Phrase longue numéro un qui figure bien dans le texte. "
+             + "Le reste de l'article développe le sujet sur plusieurs paragraphes. " * 30)
+
+
+def _load_real(db_path, *args):
+    """The real selection, as synthesize computes it (gate on status and length included)."""
+    from trendsonar.nodes.synthesize import _load_corpus
+    return _load_corpus(db_path, *args)
+
+
+def test_enrich_reads_legacy_rows_once_and_caches(tmp_path, monkeypatch):
+    """
+    Rows collected before 2026-11-30 (never read) are read once by the transition pass;
+    those failing the gate get a final status and are never selected.
+    """
     db = _db(tmp_path, [("a", "https://x/a", "Mistral", "Le Monde", "court"),
                         ("b", "https://x/b", "Paywall", "FT", "résumé FT"),
                         ("c", "https://x/c", "Note", "GitHub", "v1")])
-    pages = {"https://x/a": ("ok", ft.extract_text(ARTICLE_HTML)),
+    pages = {"https://x/a": ("ok", LONG_TEXT),
              "https://x/b": ("blocked", ""),
-             "https://x/c": ("ok", "Correctif du chargement des modèles quantifiés en Q4. "
-                                   "Le serveur refuse désormais un contexte supérieur à la "
-                                   "mémoire disponible au lieu de déborder en RAM sans prévenir.")}
+             "https://x/c": ("ok", "Correctif du chargement des modèles quantifiés en Q4.")}
     fetched = []
-    monkeypatch.setattr(ft, "fetch_article", lambda url, client: fetched.append(url) or pages[url])
+    monkeypatch.setattr(ft, "fetch_article", lambda url, client, *_: fetched.append(url) or pages[url])
     llm = FakeLLM()
 
-    stats = ft._enrich_selection(db, PIPELINE, llm, _load)
-    assert stats["selected"] == 3 and stats["read"] == 2 and stats["blocked"] == 1
-    # The short text becomes its own brief, without an LLM call; the long one goes through
-    # the model (the extracted article is under SHORT_TEXT_CHARS here: no call)
+    stats = ft._enrich_selection(db, PIPELINE, llm, _load_real)
+    assert stats["legacy_fetched"] == 3
+    assert stats["legacy_counts"] == {"ok": 1, "blocked": 1, "short": 1}
+    assert stats["selected"] == 1 and stats["read"] == 1 and llm.calls == 1
     rows = {r["id"]: r for r in _load(db)}
-    assert rows["c"]["brief"].startswith("Correctif")
-    assert rows["a"]["full_text"] and rows["b"]["fetch_status"] == "blocked"
+    assert rows["a"]["brief"] == "Phrase longue numéro un qui figure bien dans le texte."
+    assert rows["b"]["fetch_status"] == "blocked" and rows["c"]["fetch_status"] == "short"
+    assert rows["c"]["full_text"] is None
 
-    # Second run: everything is cached, nothing is downloaded or summarized again
+    # Second run: everything is settled, nothing is downloaded or summarized again
     fetched.clear()
-    stats = ft._enrich_selection(db, PIPELINE, llm, _load)
-    assert fetched == [] and stats["briefed"] == 0 and stats["read"] == 2
+    stats = ft._enrich_selection(db, PIPELINE, llm, _load_real)
+    assert fetched == [] and stats["briefed"] == 0 and stats["read"] == 1
+    assert stats["legacy_fetched"] == 0
+
+
+def test_enrich_does_not_download_articles_read_before_the_filter(tmp_path, monkeypatch):
+    """A row stored by the filter with its text (status ok) is never fetched again."""
+    from trendsonar.nodes.filter import _save_to_corpus
+    db = tmp_path / "p.db"
+    _init_corpus_db(db)
+    _save_to_corpus([{"id": "a", "url": "https://x/a", "title": "T", "source": "S",
+                      "summary": "s", "published": "2026-11-28", "score": 8.0,
+                      "full_text": LONG_TEXT}], db)
+    monkeypatch.setattr(ft, "fetch_article", lambda url, client, *_: pytest.fail("downloaded"))
+    stats = ft._enrich_selection(db, PIPELINE, FakeLLM(), _load_real)
+    assert stats["legacy_fetched"] == 0 and stats["selected"] == 1 and stats["read"] == 1
+
+
+def test_cached_texts_cleaned_again(tmp_path):
+    """
+    Texts cached before clean_extracted: chrome removed and the brief dropped so it is made
+    again; a text that falls under the minimum becomes `short` and leaves the selection.
+    """
+    nature_box = ("A required part of this site couldn’t load. This may be due to a browser "
+                  "extension, network issues, or browser settings. Please check your "
+                  "connection, disable any ad blockers, or try using a different browser.")
+    db = _db(tmp_path, [("long", "https://x/l", "T", "S", "s"),
+                        ("chrome", "https://x/c", "T", "S", "s"),
+                        ("clean", "https://x/k", "T", "S", "s")])
+    with sqlite3.connect(db) as conn:
+        ft.init_fulltext_columns(db)
+        conn.execute("UPDATE articles_corpus SET fetch_status = 'ok', brief = 'old brief'")
+        conn.execute("UPDATE articles_corpus SET full_text = ? WHERE id = 'long'",
+                     (nature_box + "\n\n" + LONG_TEXT,))
+        conn.execute("UPDATE articles_corpus SET full_text = ? WHERE id = 'chrome'",
+                     (nature_box,))
+        conn.execute("UPDATE articles_corpus SET full_text = ? WHERE id = 'clean'",
+                     (LONG_TEXT.strip(),))
+    stats = ft._settle_window(db, PIPELINE, 1500)
+    assert stats["recleaned"] == 2 and stats["demoted"] == 1
+
+    rows = {r["id"]: r for r in _load(db)}
+    assert rows["long"]["full_text"] == LONG_TEXT.strip() and rows["long"]["brief"] is None
+    assert rows["chrome"]["fetch_status"] == "empty"
+    assert rows["clean"]["brief"] == "old brief"   # untouched
+
+    # min_article_chars raised later: an unchanged text now under it is demoted for good,
+    # and counted as demoted only, not as "cleaned again"
+    stats = ft._settle_window(db, PIPELINE, 5000)
+    assert stats["recleaned"] == 0 and stats["demoted"] == 2
+
+
+def test_load_corpus_selects_only_long_articles_read_in_full(tmp_path):
+    db = _db(tmp_path, [(i, f"https://x/{i}", "T", f"S{i}", "s")
+                        for i in ("ok", "edge", "under", "short", "never", "failed")])
+    ft.init_fulltext_columns(db)
+    with sqlite3.connect(db) as conn:
+        for i, status, text in [("ok", "ok", "x" * 3000), ("edge", "ok", "x" * 1500),
+                                ("under", "ok", "x" * 1499), ("short", "short", "x" * 800),
+                                ("never", None, None), ("failed", "failed", None)]:
+            conn.execute("UPDATE articles_corpus SET fetch_status = ?, full_text = ? "
+                         "WHERE id = ?", (status, text, i))
+    assert {a["id"] for a in _load_real(db, 14, 50, 5, 42, 1500)} == {"ok", "edge"}
+    assert {a["id"] for a in _load_real(db, 14, 50, 5, 42)} == {"ok", "edge"}  # default 1,500
+    assert {a["id"] for a in _load_real(db, 14, 50, 5, 42, 1000)} == {"ok", "edge", "under"}
 
 
 def test_enrich_long_text_goes_through_the_model(tmp_path, monkeypatch):
     db = _db(tmp_path, [("a", "https://x/a", "Long", "Src", "x")])
     text = "Phrase longue numéro un qui figure bien dans le texte. " + "Remplissage. " * 200
-    monkeypatch.setattr(ft, "fetch_article", lambda url, client: ("ok", text))
+    monkeypatch.setattr(ft, "fetch_article", lambda url, client, *_: ("ok", text))
     llm = FakeLLM()
     stats = ft._enrich_selection(db, PIPELINE, llm, _load)
     assert llm.calls == 1 and stats["read"] == 1 and stats["sentences_kept"] == 1
@@ -156,7 +232,7 @@ def test_enrich_invented_sentences_fall_back_to_the_start(tmp_path, monkeypatch)
     """The model rephrases everything: the brief becomes the start of the article, never its prose."""
     db = _db(tmp_path, [("a", "https://x/a", "Long", "Src", "x")])
     text = "Le vrai début de l'article. " * 100
-    monkeypatch.setattr(ft, "fetch_article", lambda url, client: ("ok", text))
+    monkeypatch.setattr(ft, "fetch_article", lambda url, client, *_: ("ok", text))
     stats = ft._enrich_selection(db, PIPELINE, FakeLLM("Une phrase inventée de toutes pièces."), _load)
     assert stats["lead_fallback"] == 1
     assert _load(db)[0]["brief"].startswith("Le vrai début de l'article.")
@@ -165,7 +241,7 @@ def test_enrich_invented_sentences_fall_back_to_the_start(tmp_path, monkeypatch)
 def test_enrich_model_says_not_an_article(tmp_path, monkeypatch):
     """Consent page extracted: the model answers NOT_AN_ARTICLE, the article becomes unread again."""
     db = _db(tmp_path, [("a", "https://x/a", "T", "Src", "x")])
-    monkeypatch.setattr(ft, "fetch_article", lambda url, client: ("ok", "Cookies. " * 300))
+    monkeypatch.setattr(ft, "fetch_article", lambda url, client, *_: ("ok", "Cookies. " * 300))
     stats = ft._enrich_selection(db, PIPELINE, FakeLLM("NOT_AN_ARTICLE"), _load)
     row = _load(db)[0]
     assert stats["read"] == 0 and row["fetch_status"] == "empty" and not row["full_text"]
@@ -173,21 +249,22 @@ def test_enrich_model_says_not_an_article(tmp_path, monkeypatch):
 
 def test_enrich_network_failure_retried(tmp_path, monkeypatch):
     db = _db(tmp_path, [("a", "https://x/a", "T", "Src", "x")])
-    monkeypatch.setattr(ft, "fetch_article", lambda url, client: ("failed", ""))
+    monkeypatch.setattr(ft, "fetch_article", lambda url, client, *_: ("failed", ""))
     ft._enrich_selection(db, PIPELINE, FakeLLM(), _load)
     calls = []
-    monkeypatch.setattr(ft, "fetch_article", lambda url, client: calls.append(url) or ("failed", ""))
+    monkeypatch.setattr(ft, "fetch_article", lambda url, client, *_: calls.append(url) or ("failed", ""))
     ft._enrich_selection(db, PIPELINE, FakeLLM(), _load)
     assert calls == ["https://x/a"]
 
 
-def test_enrich_text_without_gain_ignored(tmp_path, monkeypatch):
-    """An extracted text barely longer than the RSS summary does not count as read."""
+def test_enrich_short_legacy_text_never_selected(tmp_path, monkeypatch):
+    """A legacy row whose text is under min_article_chars becomes `short`, final."""
     db = _db(tmp_path, [("a", "https://x/a", "T", "Src", "Le même chapô que la page.")])
     monkeypatch.setattr(ft, "fetch_article",
-                        lambda url, client: ("ok", "Le même chapô que la page. Lire aussi."))
-    stats = ft._enrich_selection(db, PIPELINE, FakeLLM(), _load)
-    assert stats["read"] == 0 and _load(db)[0]["fetch_status"] == "empty"
+                        lambda url, client, *_: ("ok", "Le même chapô que la page. Lire aussi."))
+    stats = ft._enrich_selection(db, PIPELINE, FakeLLM(), _load_real)
+    assert stats["selected"] == 0 and _load(db)[0]["fetch_status"] == "short"
+    assert "short" in ft.FINAL_STATUSES
 
 
 def test_migration_existing_database(tmp_path):
@@ -358,8 +435,9 @@ class TestPublicUrlCheck:
 
     def test_production_client_carries_the_guard(self, tmp_path, monkeypatch):
         """
-        Through _enrich_selection, with the client it builds itself: an internal URL in the
-        corpus is never requested, ends `refused`, and is retried on the next run.
+        Through _enrich_selection (transition pass), with the client it builds itself: an
+        internal URL in the corpus is never requested, ends `refused`, and is retried on
+        the next run.
         """
         db = _db(tmp_path, [("i", "http://127.0.0.1:11434/api/tags", "T", "Src", "x"),
                             ("p", "https://news.example/a", "T", "Src", "x")])
@@ -375,6 +453,6 @@ class TestPublicUrlCheck:
                             lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
         stats = ft._enrich_selection(db, PIPELINE, FakeLLM(), _load)
         rows = {r["id"]: r for r in _load(db)}
-        assert rows["i"]["fetch_status"] == "refused" and stats["refused"] == 1
+        assert rows["i"]["fetch_status"] == "refused" and stats["legacy_counts"]["refused"] == 1
         assert requested == ["https://news.example/a"]
         assert "refused" not in ft.FINAL_STATUSES

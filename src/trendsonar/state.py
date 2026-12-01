@@ -11,6 +11,9 @@ class Article(TypedDict):
     score: float     # LLM score 0-10
     origin: NotRequired[str]  # "search" for a SearXNG result, absent for an RSS feed —
                               # only used by the execution log, never persisted
+    full_text: NotRequired[str]  # cleaned main text of the page, set by the `read` node for
+                                 # the articles it keeps (>= pipeline.min_article_chars);
+                                 # the filter scores on it and stores it in the corpus
 
 
 class LogEntry(TypedDict):
@@ -22,7 +25,15 @@ class LogEntry(TypedDict):
 
 class WatchState(TypedDict):
     profile: str
-    articles_raw: list[Article]       # after collect + dedup
+    articles_raw: list[Article]       # after collect + dedup — every new article of the run
+                                      # (the accounts node reads this list, not the gated one)
+    articles_read: list[Article]      # after `read`: the new articles read in full whose text
+                                      # reaches min_article_chars, each carrying `full_text` —
+                                      # the only list the filter scores
+    articles_rejected: list[Article]  # turned down for good by `read` (short, blocked, empty):
+                                      # `send` marks them seen after a successful delivery so
+                                      # they are not downloaded every week. Download failures
+                                      # are in neither list: they come back on the next run
     articles_filtered: list[Article]  # after LLM scoring, above the threshold and capped
     articles_scored: list[Article]    # all those that received a reliable score (kept or not) —
                                       # this is the list `send` marks as "seen" after a successful send

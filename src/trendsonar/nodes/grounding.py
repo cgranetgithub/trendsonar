@@ -162,7 +162,7 @@ def check_grounding(digest_md: str, corpus: list, min_sources: int) -> list[dict
 #
 # The rule has been in the prompt since 2026-10-07 (local-ai had written "decision models
 # de 1 à 7 B" for an article announcing 27B and 9B). A prompt rule does not verify itself;
-# since the fulltext node keeps the full text, it can be counted.
+# since the read node keeps the full text, it can be counted.
 #
 # Principle: for each digest line that cites articles, every written number must be found
 # in the text of at least one of the cited articles. Deliberate asymmetry: on the digest

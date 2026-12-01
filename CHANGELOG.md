@@ -6,6 +6,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0.0,
 a minor version may change the configuration format; such changes are listed here.
 
+## [Unreleased]
+
+### Added
+
+- **`read` node**, between `dedup` and `filter`: every new article (RSS and search) is
+  downloaded and its main text extracted and cleaned of page chrome (`clean_extracted`:
+  GitHub session banners, the Nature JavaScript box, a French cookie banner, The Decoder
+  subscription box when it trails the text; explicit teasers are dropped, a marker counting
+  only near the end of the text or in a short one). A page too short after the precise
+  extraction gets a second, recall-oriented extraction. Only a cleaned text of at least
+  `pipeline.min_article_chars` characters goes on to the filter; if every download fails,
+  the run log line is ❌ and an error is reported.
+- **Setting `pipeline.min_article_chars`** (default and shipped value 1,500): the minimum
+  length of an article's text, the same for every source and every profile. Validated as an
+  integer ≥ 0.
+
+### Changed
+
+- **The filter scores the full text**, not the title and RSS summary: each item shows the
+  first 4,000 characters of the article. Batches of 5 instead of 15, `num_ctx` 16,384 on the
+  filter model. Profile prompts keep their `{summary}` placeholder, which the individual
+  fallback now fills with the same text excerpt — no configuration change needed.
+- **`fulltext` is renamed `brief`** in the graph and the run log. It no longer downloads new
+  articles (the filter stores their text in the corpus); it only writes the extractive
+  briefs, and on the first runs reads once the corpus rows collected before this change.
+- **Only articles read in full can be selected** for the synthesis: `fetch_status = 'ok'`
+  and a text of at least `min_article_chars`. `short` is a new final `fetch_status`.
+- **Final rejections are marked seen**: articles turned down by `read` as `short`, `blocked`
+  or `empty` are marked seen after a successful delivery, so they are not downloaded every
+  week; failed or refused downloads are retried on the next run.
+
 ## [0.1.0] - Unreleased
 
 First public release.

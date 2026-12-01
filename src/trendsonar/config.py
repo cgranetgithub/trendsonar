@@ -104,6 +104,13 @@ def validate_settings(settings: dict, where: Path) -> list[str]:
                         f"got {num_ctx!r}")
     for key in ("pipeline.max_articles_per_source", "pipeline.max_articles_for_synthesis"):
         _require(settings, key, int, where, problems)
+    # Optional (1,500 when absent): the minimum length of an article's text, see the `read`
+    # node. A string or a negative number would silently let everything through or nothing.
+    min_chars = _get(settings, "pipeline.min_article_chars")
+    if min_chars is not None and (not isinstance(min_chars, int) or isinstance(min_chars, bool)
+                                  or min_chars < 0):
+        problems.append(f"{where}: `pipeline.min_article_chars` must be an integer ≥ 0, "
+                        f"got {min_chars!r}")
 
     method = _get(settings, "delivery.method")
     if method not in DELIVERY_METHODS:

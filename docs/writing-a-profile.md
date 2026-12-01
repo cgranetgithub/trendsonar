@@ -101,7 +101,7 @@ Things to know about how feeds are read:
 | Behaviour | Consequence for you |
 |---|---|
 | Only the first `pipeline.max_articles_per_source` entries (8 shipped) of each feed are read per run. | A feed that publishes dozens of posts between two weekly runs is only partly read. Prefer a topical sub-feed of a high-volume outlet. |
-| The filter scores on title and summary. | A feed with empty or two-line summaries gets worse scores. |
+| Every new article is downloaded and read in full; a cleaned text under `pipeline.min_article_chars` (1,500 characters) is dropped, and the filter scores the text, not the summary. | A feed of news briefs, micro-posts or short release notes brings almost nothing; a site that refuses downloads (paywall, 403) brings nothing at all. Check the `read` line of the run log. |
 | `ignore_summary: true` discards a feed's summary. | Use it when the summary is boilerplate or misleading (for instance the same old text repeated under every post), so it is never cited as content. |
 | On GitHub `…/releases.atom` feeds, pre-releases are skipped. | Release feeds can be used for projects you track. |
 
@@ -251,7 +251,8 @@ results are visible in the digest as boxes). One line per stage:
 | `collect` | `N/M sources parsed`; `failed:` and `no entries:` name the feeds to fix. With search on, a second line says what SearXNG brought and what it rejected. |
 | `dedup` | Articles already seen or duplicated by title. |
 | `filter` | `N scored · K kept (threshold ≥6/10)` and `N% scored ≥ 8`. Almost everything kept: the prompt is too broad. Almost nothing: too narrow, or the feeds are off-topic. |
-| `fulltext` | How many selected articles were read in full, and why the others were not (refused by the site, not fetched, failed and retried). Unread articles reach the synthesis as summaries only. |
+| `read` | `N downloaded · K kept (≥1,500 chars) · rejected: … short, … blocked, … empty · … failed (retried)`. Only kept articles are scored. Many `short` on one feed: it publishes briefs, not articles. The terminal and journal list every rejected article with its length and title. |
+| `brief` | How many selected articles got their extractive brief, and on the first runs after an upgrade, the older corpus rows read once (transition). |
 | `synthesize` | Corpus size and the window, or `insufficient corpus` with the numbers. |
 | `grounding` | Trend claims counted and those under the source threshold (terminal and journal only — see below). In the digest, a red box right under the text points to the sections concerned; an orange box lists figures not found in the cited article. |
 

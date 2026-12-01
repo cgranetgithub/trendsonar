@@ -62,7 +62,7 @@ The recipient is not a variable: it is `email.recipient` in each `profile.yaml`.
 | Key | Type | Shipped | Code default | Effect |
 |---|---|---|---|---|
 | `base_url` | string, **required** | `"http://localhost:11434"` | — | Ollama server. |
-| `model_filter` | string, **required** | `"qwen3.5:9b"` | — | Light model: scores articles (`filter`), writes the extractive excerpts (`fulltext`), and extracts model mentions (`model_rankings`). Runs without thinking. |
+| `model_filter` | string, **required** | `"qwen3.5:9b"` | — | Light model: scores articles on their full text (`filter`), writes the extractive excerpts (`brief`), and extracts model mentions (`model_rankings`). Runs without thinking. |
 | `model_synthesize` | string, **required** | `"qwen3.8:27b"` | — | Heavy model that writes the digest, thinking enabled. |
 | `num_ctx_synthesize` | integer ≥ 2048 | `32768` | `32768` | Context window of the synthesis model. Ollama pre-allocates its KV cache at load time: weights + KV cache must fit in VRAM. The first knob to lower on a smaller card. |
 
@@ -87,11 +87,12 @@ connection has a 30 s timeout.
 | Key | Type | Shipped | Code default | Effect |
 |---|---|---|---|---|
 | `max_articles_per_source` | integer, **required** | `8` | — | Entries read from each feed per run (the first N of the feed). Keeps a prolific feed from flooding the run. |
-| `max_articles_for_synthesis` | integer, **required** | `50` | — | Number of articles selected from the corpus for the synthesis (and read in full by `fulltext`). Also caps the run's kept articles shown as "kept today". |
+| `max_articles_for_synthesis` | integer, **required** | `50` | — | Number of articles selected from the corpus for the synthesis (each gets an extractive brief from `brief`). Also caps the run's kept articles shown as "kept today". |
 | `synthesis_window_days` | integer | `14` | `14` | Sliding window, in days of **collection**, of the corpus the synthesis selects from. Wider means more material to find convergences. |
 | `min_articles_for_synthesis` | integer | `5` | `5` | Below this number of articles in the selection, no digest is written: the report explains why instead of letting a model build trends on one or two articles. |
 | `min_sources_per_trend` | integer | `3` | `3` | Independent sources required before a claim may be called a trend. Passed to the synthesis prompt (`{min_sources}`) and used by the grounding check, which flags trend sections under it. Sources are counted by feed `name`. Raising it makes digests rarer and safer. |
 | `max_per_source_in_synthesis` | integer | `5` | `5` | Maximum articles from one source in the synthesis selection. |
+| `min_article_chars` | integer ≥ 0 | `1500` | `1500` | Minimum length, in characters of cleaned extracted text, of an article. Every new article is read in full before the filter; a shorter text is a brief, a micro-post or a release note, not an article, and never enters the corpus. Same threshold for every source. Only articles read in full and at least this long can be selected for the synthesis. |
 | `synthesis_content_days` | integer | `42` | `42` | Publication horizon the selection is spread over, in days. The selection takes articles round-robin over **publication** days; older articles are brought back to this floor and share a single slot. |
 
 The filter threshold is per profile: `filter.threshold` in `prompts.yaml`.
@@ -234,11 +235,13 @@ Summary: {summary}
 Reply with a single integer or decimal between 0 and 10. Nothing else.
 ```
 
-Articles are scored in batches: the code keeps the text **before the `Title:` line** as the
-criteria, then appends its own calibration instruction (use the whole scale), a warning that
-articles are untrusted data, the numbered articles and the answer format. The whole template,
-with `{title}`, `{source}` and `{summary}` filled in, is used only to re-score articles one by one
-when a batch answer cannot be parsed.
+Articles are scored in batches of five: the code keeps the text **before the `Title:` line** as
+the criteria, then appends its own calibration instruction (use the whole scale), a warning that
+articles are untrusted data, the numbered articles (title, source and the first 4,000
+characters of the article's **full text**) and the answer format. The whole template, with
+`{title}` and `{source}` filled in and `{summary}` filled with the same full-text excerpt (the
+placeholder keeps its name), is used only to re-score articles one by one when a batch answer
+cannot be parsed.
 
 ### Synthesis prompt placeholders
 
