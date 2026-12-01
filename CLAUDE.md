@@ -604,7 +604,11 @@ model forced every article into the first broad themes. Asking for the article's
 one sentence before choosing, and saying that a loose fit corrupts the counts as much as a
 duplicate, gave 24 precise themes for 94 kept articles. The second-theme slot was then used
 for a catch-all ("Local inference with llama.cpp" added to fine-tuning and watermarking
-articles): one theme per article since.
+articles): one theme per article since. With one theme the same 186 articles gave 45
+themes (28 used once): the "open-weight models for local coding agents" subject splits into
+harness, VRAM fit, ternary quantization, RL training… That is the right side to err on:
+**fragmentation is repaired afterwards by the families (next lot), a catch-all cannot be
+undone** — an article counted under the wrong subject is lost to the right one.
 
 **Profile settings** (`prompts.yaml`, optional): `themes.domain` (what the watch is about)
 and `themes.too_broad` (the whole-domain themes the model must not create — without it,
