@@ -61,4 +61,5 @@ class WatchState(TypedDict):
                                       # prompt so that the model guesses no date
     trends: list                      # the week's signals from the `trends` node (trends.py):
                                       # spikes and rises of themes and families, strongest first
+    trends_info: dict                 # what they were counted on: {"facts", "weeks"}
     run_log: list[LogEntry]           # execution log — each node appends its stats to it

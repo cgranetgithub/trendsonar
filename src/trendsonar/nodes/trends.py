@@ -40,7 +40,8 @@ def make_trends_node(profile: dict):
                    f"{len(signals)} signal(s)"
                    + (": " + "; ".join(s["label"] for s in top) if top else
                       " · nothing salient this week"))
-        return {"trends": top, "errors": errors,
+        return {"trends": top, "trends_info": {"facts": len(facts), "weeks": weeks},
+                "errors": errors,
                 "run_log": list(state.get("run_log", [])) + [{
                     "node": "trends", "icon": "📈", "summary": summary,
                     "duration_s": time.monotonic() - t0}]}

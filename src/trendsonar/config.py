@@ -27,6 +27,8 @@ FEATURES: dict[str, str | None] = {
     "regulatory": "regulatory_calendar.yaml",    # verified deadlines, countdown
     "model_rankings": None,                      # model notoriety block (local models)
     "machine_inventory": None,                   # installed Ollama models in the prompt
+    "trends": None,                              # digest = one section per counted signal
+                                                 # (trend_digest), instead of brief + synthesize
 }
 
 PROFILE_FILES = ("profile.yaml", "sources.yaml", "prompts.yaml")

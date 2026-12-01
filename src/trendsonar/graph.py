@@ -13,6 +13,7 @@ from trendsonar.nodes.accounts import make_accounts_node
 from trendsonar.nodes.regulatory import make_regulatory_node
 from trendsonar.nodes.fulltext import make_brief_node, make_read_node
 from trendsonar.nodes.trends import make_trends_node
+from trendsonar.nodes.trend_digest import make_trend_digest_node
 
 
 def build_graph(profile: dict):
@@ -46,7 +47,14 @@ def build_graph(profile: dict):
     graph.add_node("collect", make_collect_node(profile))
     graph.add_node("dedup", make_dedup_node(profile))
     graph.add_node("filter", make_filter_node(profile))
-    graph.add_node("synthesize", make_synthesize_node(profile))
+    # Feature `trends` (2026-12-01): the digest is written one section per signal counted
+    # by the trends node, from the full texts behind it (trend_digest), instead of the
+    # brief + synthesize pair over a 50-article selection. Same output contract.
+    writer = "trend_digest" if has_feature(profile, "trends") else "synthesize"
+    if writer == "trend_digest":
+        graph.add_node("trend_digest", make_trend_digest_node(profile))
+    else:
+        graph.add_node("synthesize", make_synthesize_node(profile))
     graph.add_node("send", make_send_node(profile))
 
     # Pipeline: always up to synthesize, even with few articles today.
@@ -66,8 +74,10 @@ def build_graph(profile: dict):
     # selection) writes the extractive brief of each article synthesize is going to receive,
     # right before it: without briefs, the synthesis only saw 250 characters of RSS summary
     # per article (measured on 2026-10-15). See make_brief_node in nodes/fulltext.py.
-    graph.add_node("brief", make_brief_node(profile))
-    graph.add_edge("brief", "synthesize")
+    if writer == "synthesize":
+        graph.add_node("brief", make_brief_node(profile))
+        graph.add_edge("brief", "synthesize")
+    after_trends = "brief" if writer == "synthesize" else "trend_digest"
 
     # The trends node counts independent sources per theme and family, week by week, and
     # passes the week's signals on (state["trends"]). Pure Python, instant, never fatal.
@@ -81,16 +91,16 @@ def build_graph(profile: dict):
         # src/trendsonar/nodes/regulatory.py and the profile's regulatory_calendar.yaml.
         graph.add_node("regulatory", make_regulatory_node(profile))
         graph.add_edge("trends", "regulatory")
-        graph.add_edge("regulatory", "brief")
+        graph.add_edge("regulatory", after_trends)
     else:
-        # For the other profiles: trends → brief directly
-        graph.add_edge("trends", "brief")
+        # For the other profiles: trends → brief (or trend_digest) directly
+        graph.add_edge("trends", after_trends)
 
     # The grounding node checks that the trend claims are backed by enough INDEPENDENT
     # sources. Always active: deterministic, local, instant, free.
     # It is the safety net of the doctrine "underlying trends, not news tracking".
     graph.add_node("grounding", make_grounding_node(profile))
-    graph.add_edge("synthesize", "grounding")
+    graph.add_edge(writer, "grounding")
     last = "grounding"  # last node before [audit] → send
 
     # The accounts node (feature `accounts`) matches the new articles against the accounts
