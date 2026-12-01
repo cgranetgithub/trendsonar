@@ -29,7 +29,7 @@ flowchart TD
 
     collect["collect<br/>RSS feeds + optional SearXNG queries"] --> dedup["dedup<br/>already seen + similar titles"]
     dedup --> read["read<br/>every new article in full (trafilatura),<br/>cleaned, kept if ≥ min_article_chars"]
-    read --> filter["filter<br/>LLM score on the full text (model_filter)"]
+    read --> filter["filter<br/>per-article score + themes on the full text (model_filter)"]
     filter --> regulatory["regulatory<br/>verified deadlines (feature)"]
     filter -.->|"without the regulatory feature"| brief
     regulatory --> brief["brief<br/>extractive brief per selected article (model_filter)"]
@@ -67,7 +67,7 @@ optional stage is absent. `rankings` is not a graph node: it is a second LLM cal
 | `collect` | `nodes/collect.py`, `nodes/search.py` | no | `sources.yaml` feeds; SearXNG if `search.enabled` and the profile has `search_queries` | `articles_raw` |
 | `dedup` | `nodes/dedup.py` | no | `seen_articles` (unless `--force`) | `articles_raw` without already-seen articles and without titles more similar than `SIMILARITY_THRESHOLD` (0.78) |
 | `read` | `nodes/fulltext.py` (`make_read_node`) | no | `articles_raw`; every page downloaded (public addresses only), extracted, cleaned (`clean_extracted`) | `articles_read` (text ≥ `pipeline.min_article_chars`, each with `full_text`), `articles_rejected` (`short`, `blocked`, `empty`) |
-| `filter` | `nodes/filter.py` | `model_filter`, `reasoning=False`, `num_ctx` 16,384, batches of `BATCH_SIZE` (5) | `articles_read` (title, source, first 4,000 characters of the text), the profile's filter prompt and `threshold` | `articles_scored`, `articles_filtered`; inserts the kept articles with their `full_text` into `articles_corpus` |
+| `filter` | `nodes/filter.py`, `themes.py` | `model_filter`, `reasoning=False`, JSON mode, `num_ctx` 16,384, one call per article in publication order; `model_embed` (bge-m3) for the theme shortlist | `articles_read` (title, source, up to 12,000 characters of the text), the profile's filter criteria, `threshold` and `themes` settings, the theme registry | `articles_scored`, `articles_filtered`; inserts the kept articles with their `full_text` and `press_release` into `articles_corpus`, their themes into `themes` / `article_themes` |
 | `regulatory` | `nodes/regulatory.py` | no | `regulatory_calendar.yaml` | `regulatory_context` (HTML box), `regulatory_prompt` (text for the synthesis prompt) |
 | `brief` | `nodes/fulltext.py` (`make_brief_node`) | `model_filter`, `reasoning=False` (sentence picking) | the same selection `synthesize` will load (`_load_corpus`); before it, the window's rows never read (transition) and the cached texts (cleaned again) | `brief` in `articles_corpus`; for transition rows also `full_text`, `fetch_status`, `fetched_at` |
 | `synthesize` | `nodes/synthesize.py`, `nodes/rankings.py` | `model_synthesize`, thinking on, `num_ctx` = `ollama.num_ctx_synthesize`; plus `model_filter` for the rankings extraction | `articles_corpus` (balanced selection), previous Markdown archives, `regulatory_prompt`, rankings and machine inventory when the features are on | `digest_md`, `digest_html`, `corpus`, `prompt_context`, `synthesis_instructions`, `report_path`; writes the archives |

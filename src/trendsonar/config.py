@@ -97,6 +97,11 @@ def validate_settings(settings: dict, where: Path) -> list[str]:
     problems: list[str] = []
     for key in ("ollama.base_url", "ollama.model_filter", "ollama.model_synthesize"):
         _require(settings, key, str, where, problems)
+    # Optional (bge-m3 when absent): the embedding model that shortlists the existing themes
+    # shown to the filter (trendsonar/themes.py)
+    embed = _get(settings, "ollama.model_embed")
+    if embed is not None and (not isinstance(embed, str) or not embed.strip()):
+        problems.append(f"{where}: `ollama.model_embed` must be a non-empty string, got {embed!r}")
     num_ctx = _get(settings, "ollama.num_ctx_synthesize")
     if num_ctx is not None and (not isinstance(num_ctx, int) or isinstance(num_ctx, bool)
                                 or num_ctx < 2048):
@@ -174,6 +179,18 @@ def validate_profile_files(profile_yaml: dict, sources: dict, prompts: dict,
                         f"got {threshold!r}")
     for key, allowed in PROMPT_PLACEHOLDERS.items():
         problems += _placeholder_problems(_get(prompts, key), key, allowed, pr_yaml)
+    # Optional `themes` section: how the filter names themes (trendsonar/themes.py)
+    themes = prompts.get("themes")
+    if themes is not None:
+        if not isinstance(themes, dict):
+            problems.append(f"{pr_yaml}: `themes` must be a mapping with `domain` and "
+                            f"`too_broad`")
+        else:
+            for key in ("domain", "too_broad"):
+                value = themes.get(key)
+                if value is not None and (not isinstance(value, str) or not value.strip()):
+                    problems.append(f"{pr_yaml}: `themes.{key}` must be a non-empty string, "
+                                    f"got {value!r}")
     for legacy in ("email", "language"):
         if legacy in prompts:
             problems.append(f"{pr_yaml}: `{legacy}` now lives in profile.yaml")

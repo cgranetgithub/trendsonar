@@ -295,6 +295,12 @@ def check(profile_names: list[str], paths: Paths) -> int:
             if name not in installed and f"{name}:latest" not in installed:
                 failed = True
                 print(f"❌ ollama: {key} `{name}` is not installed (ollama pull {name})")
+        # The embedding model is a warning, not a failure: without it the filter still
+        # tags themes, with a shortlist by usage instead of by similarity (themes.py)
+        embed = ollama.get("model_embed", "bge-m3")
+        if embed not in installed and f"{embed}:latest" not in installed:
+            print(f"⚠️ ollama: model_embed `{embed}` is not installed (ollama pull {embed}) — "
+                  f"themes will be shortlisted by usage, not by similarity")
     except Exception as e:
         failed = True
         print(f"❌ ollama: unreachable at {ollama['base_url']} — {e}")

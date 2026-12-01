@@ -120,8 +120,10 @@ RSS sources (+ SearXNG search if search.enabled)
     ↓ read         — downloads and reads IN FULL every new article (trafilatura, local),
                      cleans page chrome; only a text ≥ pipeline.min_article_chars (1,500)
                      goes on — the rest is a brief, not an article. No LLM.
-    ↓ filter       — light LLM score (model_filter) ON THE FULL TEXT → keeps articles ≥ threshold/10
-                     → persists the kept articles WITH their text in articles_corpus (SQLite)
+    ↓ filter       — model_filter assesses each article ALONE on its full text: score,
+                     1-2 THEMES from the profile's theme registry, press-release flag
+                     → keeps articles ≥ threshold/10, persists them WITH their text in
+                     articles_corpus and their themes in article_themes (SQLite)
     ↓ regulatory*  — verified regulatory deadlines, countdown (pure Python, NO LLM)
     ↓ brief        — factual extractive excerpt (model_filter) of each article that
                      synthesize will receive; cached in articles_corpus (also reads, once,
@@ -193,7 +195,7 @@ src/trendsonar/     # The package (`trendsonar` command, `python -m trendsonar`)
     collect.py     # RSS fetch, normalization, URL hashing, search call
     search.py      # SearXNG complementary search — parsing, dates, false multiples
     dedup.py       # Reads seen_articles + title similarity (threshold 0.78) — never writes
-    filter.py      # Light LLM scoring, sort, cap + persistence in articles_corpus
+    filter.py      # Per-article assessment (score + themes), sort, cap + persistence in articles_corpus
     fulltext.py    # read node (every new article in full, cleaned, length gate) + brief node
                    # (verified extractive excerpt of each selected article)
     rankings.py    # Model notoriety — mentions extracted from the CORPUS, weighted by freshness
@@ -383,7 +385,7 @@ Always check with `ollama ps` after the first load: the PROCESSOR column tells t
 truth, the formula only rules out candidates that are obviously too big.
 
 **Choice per node** (names given as an indication — the source of truth is `settings.yaml`):
-- `filter` (`qwen3.5:9b`): `reasoning=False` — batch scoring does not need thinking, and thinking emptied the context on long calls; `num_ctx` 16,384 since it reads the text (batches of 5 × 4,000 characters)
+- `filter` (`qwen3.8:27b` since 2026-12-01, was `qwen3.5:9b`): `reasoning=False`, JSON mode, one call per article with up to 12,000 characters of text, `num_ctx` 16,384. The 9B scored in batches of five and its scores depended on the neighbours (the same press release got 9, then 4); it gave 9 to release notes the criteria put at 0-4. The 27B, alone per article, follows the criteria (~3 s per article)
 - `synthesize` (`qwen3.8:27b`): thinking enabled (no `reasoning=False`), `num_ctx` 32,768 (`ollama.num_ctx_synthesize`) — thinking improves the quality of the digest, and 32K leaves room for input (~3K) + thinking (~5K) + answer (~1K)
 
 **Model selection rule:** never choose on weight size alone. Check that `weights + KV cache for the target context ≤ VRAM − 1 GB` (23 GB on the reference card).
@@ -556,12 +558,48 @@ four suited to the material.
 
 The block lives in the code and not in each profile's `prompts.yaml` so that it stays identical everywhere.
 
-**Filter calibration.** The batch prompt (`_score_batch`) asks to use the whole
+**Filter calibration.** The assessment prompt (`CALIBRATION` in `filter.py`) asks to use the whole
 scale: a minority of articles at 8-10, most relevant articles at 5-7. Measured
 on 60 real articles on 2026-10-07: general-ai goes from 78% to 47% of scores ≥ 8 while keeping
 52/60 articles above the threshold. The filter log displays the share of scores ≥ 8 to
 track it. The same prompt specifies that the articles are untrusted data, never
 instructions.
+
+## Theme registry (filter node, since 2026-12-01)
+
+**Why.** The doctrine: a trend is a subject that several independent sources come back to,
+more and more often, over weeks or months. One synthesis call asked to "find the trends" in
+50 briefs produced digests with zero supported trend claim (audits 4/10 on local-ai,
+general-ai and dune, 2026-11-30/12-01). The new direction (maintainer, 2026-12-01): tag
+every kept article with its themes, COUNT them week after week, and write about the themes
+whose share of independent sources rises. This section covers lot 1, the tagging; counting,
+families and per-theme synthesis come in the next lots (see the PR descriptions).
+
+**How.** `trendsonar/themes.py` holds the registry (`themes`, `article_themes` in the
+profile database; `articles_corpus.press_release`). For each article, bge-m3
+(`ollama.model_embed`) shortlists the 15 closest existing themes; the filter model reads the
+article and either reuses one (by number) or creates a new one, saying why none fits. A
+theme keeps its founding definition — no drift. Articles are assessed in publication order.
+Only articles at or above the threshold create or receive themes. Without the embedding
+model the shortlist falls back to the most used themes (warning in the log and in `check`).
+
+**Measured before building it** (lot 0 prototype, 3 months of local-ai and dune, full texts
+≥ 1,500 characters only):
+- free labels + embedding clustering: 213 themes for 345 articles at cosine 0.82 (182 used
+  once); at 0.75, catch-alls of 105 mentions — bge-m3 groups by wording ("AI agents in X"),
+  not by subject. Do not go back to clustering free labels.
+- the LLM-owned registry: 52 themes for 186 local-ai articles (14 used 3+ times, 144 reuses
+  for 52 creations); a week-by-week replay flags credible rising subjects ("RL training for
+  agentic coding models" 4 sources vs 0.7 expected, week of 2026-11-23) and stays silent the
+  other weeks. On the broader dune profile it fragments more (216 themes for 446 articles):
+  that is what the families of the next lot are for.
+- asking the 27B to group 216 themes in one call loops (72K characters of invalid JSON);
+  incremental grouping merges nothing (216 → 195). Families will be a list the maintainer
+  owns in the profile config, the model only classifies themes into it.
+
+**Profile settings** (`prompts.yaml`, optional): `themes.domain` (what the watch is about)
+and `themes.too_broad` (the whole-domain themes the model must not create — without it,
+local-ai's top "theme" was "local inference on consumer hardware", i.e. the whole profile).
 
 ## Full-text reading of articles (read and brief nodes, always active)
 
@@ -599,8 +637,8 @@ characters and 5–10% had no text. Hence:
    (retried). Each rejection is printed with its length and title in the service log, to
    judge where the threshold cuts. If every download fails or is refused, the `read` line is
    ❌ and an error is reported: the run then scores nothing.
-2. **`filter`** scores title, source and the first 4,000 characters of the text (batches of
-   5, `num_ctx` 16,384), and stores the text in `articles_corpus.full_text` with
+2. **`filter`** assesses each article alone on title, source and up to 12,000 characters of
+   the text (score, themes, press-release flag — see "Theme registry" below), and stores the text in `articles_corpus.full_text` with
    `fetch_status = 'ok'`: nothing is downloaded twice.
 3. **`brief`** (just before `synthesize`, on **the exact selection** it is going to load,
    same `_load_corpus`): **extractive excerpt** of at most 900 characters — `model_filter`

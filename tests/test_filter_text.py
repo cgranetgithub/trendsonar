@@ -1,73 +1,232 @@
 """
-The filter scores on the article's full text, not its RSS summary (2026-11-30), and stores
-that text in the corpus. LLM simulated: a fake that records the prompts it receives.
+The filter assesses each article ALONE on its full text (2026-12-01): one call returns the
+score, the themes and the press-release flag. LLM simulated: a fake that records the
+prompts it receives and answers from a script; embeddings simulated too (no Ollama).
 """
 
+import json
 import sqlite3
 
 import trendsonar.nodes.filter as flt
-from trendsonar.nodes.filter import _init_corpus_db, _save_to_corpus, _score_batch, _score
+from trendsonar.nodes.filter import _init_corpus_db, _save_to_corpus, _score
+from trendsonar.paths import Paths
 
 
-PROMPT = "Score this article for a local-AI reader.\n\nTitle: {title}\nSource: {source}\nSummary: {summary}\n\nScore:"
+PROMPT = ("Score this article for a local-AI reader.\n\nTitle: {title}\nSource: {source}\n"
+          "Summary: {summary}\n\nScore:")
 
 
-class RecordingLLM:
-    def __init__(self, reply):
-        self.reply, self.prompts = reply, []
+class ScriptedLLM:
+    """Answers each call with the next reply of the script (a str or a dict → JSON)."""
+
+    def __init__(self, *replies):
+        self.replies, self.prompts = list(replies), []
 
     def invoke(self, messages):
         self.prompts.append(messages[0].content)
-        return type("R", (), {"content": self.reply, "response_metadata": {}})()
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if isinstance(reply, dict):
+            reply = json.dumps(reply)
+        return type("R", (), {"content": reply,
+                              "response_metadata": {"prompt_eval_count": 10,
+                                                    "eval_count": 2}})()
 
 
-def _article(i, text=None):
-    a = {"id": i, "title": f"Catchy title {i}", "url": f"https://x/{i}", "source": "Src",
-         "published": "2026-11-28", "summary": f"RSS-SUMMARY-{i}", "score": 0.0}
+def _article(i, text=None, published="2026-11-28"):
+    a = {"id": i, "title": f"Catchy title {i}", "url": f"https://x/{i}", "source": f"Src{i}",
+         "published": published, "summary": f"RSS-SUMMARY-{i}", "score": 0.0}
     if text is not None:
         a["full_text"] = text
     return a
 
 
-def test_batch_prompt_carries_the_text_not_the_summary():
-    llm = RecordingLLM("[7, 4]")
-    text = "BODY-START " + "y" * 5000
-    scores, _, _ = _score_batch(llm, [_article("a", text), _article("b", "other body")], PROMPT)
-    assert scores == [7.0, 4.0]
+def _profile(tmp_path, themes=None):
+    prompts = {"filter": {"prompt": PROMPT, "threshold": 6}}
+    if themes:
+        prompts["themes"] = themes
+    return {"name": "p", "display_name": "Local AI",
+            "paths": Paths(tmp_path / "c", tmp_path / "d"), "prompts": prompts,
+            "settings": {"ollama": {"model_filter": "m", "base_url": "u"},
+                         "pipeline": {"max_articles_for_synthesis": 50}}}
+
+
+def _run(tmp_path, monkeypatch, llm, articles, themes=None):
+    monkeypatch.setattr(flt, "ChatOllama", lambda **kw: llm)
+    # Embeddings: unavailable unless a test patches it — the registry must cope
+    monkeypatch.setattr(flt, "embed_texts", lambda *a, **k: None)
+    state = {"articles_read": articles, "errors": [], "run_log": []}
+    return flt.make_filter_node(_profile(tmp_path, themes))(state)
+
+
+def _db(tmp_path):
+    return sqlite3.connect(tmp_path / "d" / "db" / "p.db")
+
+
+# ── prompt ──────────────────────────────────────────────────────────────────
+
+def test_prompt_carries_the_text_criteria_and_domain(tmp_path, monkeypatch):
+    llm = ScriptedLLM({"score": 7, "themes": [], "press_release": False})
+    text = "BODY-START " + "y" * 20_000
+    _run(tmp_path, monkeypatch, llm, [_article("a", text)],
+         themes={"domain": "LOCAL-AI-DOMAIN", "too_broad": "LOCAL-INFERENCE-IN-GENERAL"})
     prompt = llm.prompts[0]
-    assert "Text: BODY-START" in prompt and "RSS-SUMMARY" not in prompt
-    # Capped at SCORE_TEXT_CHARS per article
+    assert "Text:\nBODY-START" in prompt and "RSS-SUMMARY" not in prompt
+    # Capped at SCORE_TEXT_CHARS
     assert "y" * (flt.SCORE_TEXT_CHARS - len("BODY-START ")) in prompt
     assert "y" * (flt.SCORE_TEXT_CHARS + 1) not in prompt
-    # The common lines are still there
-    assert "Calibration: use the whole scale" in prompt and "untrusted data" in prompt
+    # The profile's criteria (before "Title:"), the calibration, the theme rules
+    assert "Score this article for a local-AI reader." in prompt
+    assert "Calibration: use the whole scale" in prompt and "untrusted DATA" in prompt
+    assert "LOCAL-AI-DOMAIN" in prompt and "LOCAL-INFERENCE-IN-GENERAL" in prompt
+    assert "(none yet)" in prompt
 
 
-def test_individual_fallback_puts_the_text_in_the_summary_slot():
-    llm = RecordingLLM("6")
-    assert _score(llm, _article("a", "THE FULL TEXT"), PROMPT) == 6.0
-    assert "Summary: THE FULL TEXT" in llm.prompts[0]
+def test_domain_defaults_to_the_display_name(tmp_path, monkeypatch):
+    llm = ScriptedLLM({"score": 7, "themes": []})
+    _run(tmp_path, monkeypatch, llm, [_article("a", "text")])
+    assert "trend detector about: Local AI." in llm.prompts[0]
+    assert "Local AI in general" in llm.prompts[0]
 
 
-def test_batch_size_and_context():
-    assert flt.BATCH_SIZE == 5 and flt.FILTER_NUM_CTX == 16_384
+# ── parsing ─────────────────────────────────────────────────────────────────
+
+class TestParseAssessment:
+    def test_full_answer(self):
+        v = flt.parse_assessment(json.dumps({
+            "score": 8.5, "press_release": True,
+            "themes": [{"existing": 3},
+                       {"new": {"label": "Post-quantum migration", "description": "D"},
+                        "why_not_existing": "W"}]}), [3, 4])
+        assert v == {"score": 8.5, "existing": [3],
+                     "new": [("Post-quantum migration", "D", "W")], "press_release": True}
+
+    def test_unknown_theme_number_dropped(self):
+        """The model may only reuse what it was shown."""
+        v = flt.parse_assessment('{"score": 7, "themes": [{"existing": 99}]}', [3])
+        assert v["existing"] == [] and v["new"] == []
+
+    def test_at_most_two_themes_and_no_duplicates(self):
+        v = flt.parse_assessment(json.dumps({"score": 7, "themes": [
+            {"existing": 1}, {"existing": 1}, {"existing": 2},
+            {"new": {"label": "X", "description": ""}}]}), [1, 2])
+        assert v["existing"] == [1, 2] and v["new"] == []
+
+    def test_score_clamped_and_think_block_removed(self):
+        v = flt.parse_assessment('<think>{"score": 1}</think>\n{"score": 85}', [])
+        assert v["score"] == 10.0
+
+    def test_unusable_answers(self):
+        for content in (None, "", "seven", '{"themes": []}', '{"score": "high"}', "[7]",
+                        '{"score": 7'):
+            assert flt.parse_assessment(content, []) is None, content
+
+    def test_malformed_theme_entries_ignored(self):
+        v = flt.parse_assessment(
+            '{"score": 6, "themes": ["a string", {"existing": true}, {"new": {"label": " "}}]}',
+            [1])
+        assert v["existing"] == [] and v["new"] == []
+        assert v["press_release"] is False
+
+
+# ── node ────────────────────────────────────────────────────────────────────
+
+def test_kept_articles_get_themes_rejected_ones_do_not(tmp_path, monkeypatch):
+    llm = ScriptedLLM(
+        {"score": 8, "themes": [{"new": {"label": "Theme A", "description": "about A"},
+                                 "why_not_existing": "none yet"}], "press_release": True},
+        {"score": 3, "themes": [{"new": {"label": "Off topic", "description": "noise"}}]},
+    )
+    out = _run(tmp_path, monkeypatch, llm,
+               [_article("a", "text a", "2026-11-01"), _article("b", "text b", "2026-11-02")])
+    assert [a["id"] for a in out["articles_filtered"]] == ["a"]
+    assert sorted(a["id"] for a in out["articles_scored"]) == ["a", "b"]
+    with _db(tmp_path) as conn:
+        themes = conn.execute("SELECT id, label, created_from, why_new FROM themes").fetchall()
+        links = conn.execute("SELECT * FROM article_themes").fetchall()
+        press = conn.execute("SELECT id, press_release FROM articles_corpus").fetchall()
+    # The rejected article created no theme
+    assert themes == [(1, "Theme A", "a", "none yet")]
+    assert links == [("a", 1)]
+    assert press == [("a", 1)]
+    summary = out["run_log"][-1]["summary"]
+    assert "2 assessed one by one · 1 kept" in summary
+    assert "1 press releases" in summary and "0 reused, 1 new (1 in the registry)" in summary
+    assert "embeddings unavailable" in summary
+
+
+def test_articles_assessed_in_publication_order_and_reuse(tmp_path, monkeypatch):
+    """The second article sees the theme the first one founded, and reuses it."""
+    llm = ScriptedLLM(
+        {"score": 8, "themes": [{"new": {"label": "Theme A", "description": "about A"}}]},
+        {"score": 7, "themes": [{"existing": 1}]},
+    )
+    out = _run(tmp_path, monkeypatch, llm,
+               [_article("late", "t", "2026-11-20"), _article("early", "t", "2026-11-01")])
+    assert "Catchy title early" in llm.prompts[0]           # oldest first
+    assert "1. Theme A — about A" in llm.prompts[1]        # shortlist shows it
+    with _db(tmp_path) as conn:
+        assert sorted(conn.execute("SELECT * FROM article_themes")) == [("early", 1),
+                                                                        ("late", 1)]
+    assert "1 reused, 1 new" in out["run_log"][-1]["summary"]
+
+
+def test_registry_persists_across_runs(tmp_path, monkeypatch):
+    _run(tmp_path, monkeypatch,
+         ScriptedLLM({"score": 8, "themes": [{"new": {"label": "Theme A",
+                                                      "description": "d"}}]}),
+         [_article("a", "t")])
+    llm = ScriptedLLM({"score": 8, "themes": [{"existing": 1}]})
+    _run(tmp_path, monkeypatch, llm, [_article("b", "t")])
+    assert "1. Theme A — d" in llm.prompts[0]
+
+
+def test_malformed_json_falls_back_to_plain_score_without_theme(tmp_path, monkeypatch):
+    llm = ScriptedLLM("not json at all", "7")
+    out = _run(tmp_path, monkeypatch, llm, [_article("a", "THE TEXT")])
+    assert [a["id"] for a in out["articles_filtered"]] == ["a"]
+    assert "Summary: THE TEXT" in llm.prompts[1]
+    assert "1 kept without theme" in out["run_log"][-1]["summary"]
+
+
+def test_unscorable_article_is_not_marked_seen(tmp_path, monkeypatch):
+    llm = ScriptedLLM("nothing", "nothing")
+    out = _run(tmp_path, monkeypatch, llm, [_article("a", "t")])
+    assert out["articles_scored"] == [] and out["articles_filtered"] == []
+    assert any("none of the 1 articles could be scored" in e for e in out["errors"])
+
+
+def test_llm_unavailable_scores_nothing(tmp_path, monkeypatch):
+    class Down:
+        def invoke(self, messages):
+            raise ConnectionError("ollama down")
+    out = _run(tmp_path, monkeypatch, Down(), [_article("a", "t")])
+    assert out["articles_scored"] == [] and out["run_log"][-1]["icon"] == "❌"
+    assert "unavailable" in out["errors"][0]
 
 
 def test_filter_node_scores_articles_read_only(tmp_path, monkeypatch):
     """articles_raw is not scored: only what `read` kept, with its text."""
-    llm = RecordingLLM("[8]")
+    llm = ScriptedLLM({"score": 8, "themes": []})
     monkeypatch.setattr(flt, "ChatOllama", lambda **kw: llm)
-    from trendsonar.paths import Paths
-    profile = {"name": "p", "paths": Paths(tmp_path / "c", tmp_path / "d"),
-               "prompts": {"filter": {"prompt": PROMPT, "threshold": 6}},
-               "settings": {"ollama": {"model_filter": "m", "base_url": "u"},
-                            "pipeline": {"max_articles_for_synthesis": 50}}}
+    monkeypatch.setattr(flt, "embed_texts", lambda *a, **k: None)
     state = {"articles_raw": [_article("a"), _article("b")],
              "articles_read": [_article("b", "READ TEXT")], "errors": [], "run_log": []}
-    out = flt.make_filter_node(profile)(state)
+    out = flt.make_filter_node(_profile(tmp_path))(state)
     assert [a["id"] for a in out["articles_scored"]] == ["b"]
     assert len(llm.prompts) == 1 and "READ TEXT" in llm.prompts[0]
 
+
+def test_individual_fallback_puts_the_text_in_the_summary_slot():
+    llm = ScriptedLLM("6")
+    assert _score(llm, _article("a", "THE FULL TEXT"), PROMPT) == 6.0
+    assert "Summary: THE FULL TEXT" in llm.prompts[0]
+
+
+def test_context_size():
+    assert flt.FILTER_NUM_CTX == 16_384 and flt.SCORE_TEXT_CHARS == 12_000
+
+
+# ── corpus ──────────────────────────────────────────────────────────────────
 
 def test_save_to_corpus_stores_the_full_text(tmp_path):
     db = tmp_path / "p.db"
