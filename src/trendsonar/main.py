@@ -383,8 +383,8 @@ def themes_command(args, paths: Paths) -> int:
         if args.months < 1:
             print("❌ --months must be at least 1")
             return 1
-        backfill_themes(profile, months=args.months, limit=args.limit)
-        return 0
+        result = backfill_themes(profile, months=args.months, limit=args.limit)
+        return 1 if result.get("aborted") else 0
     return 0 if draft_families(profile) else 1
 
 

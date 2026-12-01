@@ -619,7 +619,12 @@ the fine themes; `themes.sync_families` classifies each theme into it with the f
 (`registry_meta`) changes — articles are never re-read for that. `trendsonar
 backfill-themes` tags the last 3 months with the filter's own code so counts have a
 baseline from the first run: only articles read in full (texts missing are read now), each
-re-scored on the current filter scale, idempotent. Measured: the 27B cannot invent families
+re-scored on the current filter scale and persisted article by article (an interrupted
+backfill resumes where it stopped; `themes_assessed_at` marks rows seen, even under the
+threshold). It refuses to start without the embedding model: a history tagged with the
+usage fallback fragments and is never redone. An invalid `families.yaml` disables the
+families with a warning — an optional file must never cancel a digest (review, 2026-12-01).
+`draft-families` writes `families.draft.yaml` only, never the live list. Measured: the 27B cannot invent families
 (see above), it classifies into a fixed list reliably; `draft-families` only proposes names.
 
 **Profile settings** (`prompts.yaml`, optional): `themes.domain` (what the watch is about)

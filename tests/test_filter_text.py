@@ -296,3 +296,29 @@ def test_fallback_score_reads_the_json_key():
     assert _score(ScriptedLLM('{"title": "Qwen 3.5 release", "score": 7}'),
                   _article("a", "t"), PROMPT) == 7.0
     assert _score(ScriptedLLM("6"), _article("a", "t"), PROMPT) == 6.0
+
+
+def test_new_themes_classified_into_families(tmp_path, monkeypatch):
+    llm = ScriptedLLM({"score": 8, "themes": [{"new": {"label": "T", "description": "d"}}]},
+                      {"family": 1})
+    monkeypatch.setattr(flt, "ChatOllama", lambda **kw: llm)
+    monkeypatch.setattr(flt, "embed_texts", lambda *a, **k: None)
+    profile = {**_profile(tmp_path), "families": [{"label": "Fam", "description": ""}]}
+    out = flt.make_filter_node(profile)({"articles_read": [_article("a", "t")],
+                                         "errors": [], "run_log": []})
+    assert "families: 1 classified, 0 outside (list changed: all reclassified)" \
+        in out["run_log"][-1]["summary"]
+
+
+def test_family_sync_failure_is_reported_not_fatal(tmp_path, monkeypatch):
+    llm = ScriptedLLM({"score": 8, "themes": [{"new": {"label": "T", "description": "d"}}]})
+    monkeypatch.setattr(flt, "ChatOllama", lambda **kw: llm)
+    monkeypatch.setattr(flt, "embed_texts", lambda *a, **k: None)
+    monkeypatch.setattr(flt, "sync_families", lambda *a: 1 / 0)
+    profile = {**_profile(tmp_path), "families": [{"label": "Fam", "description": ""}],
+               "families_problems": ["families.yaml: bad"]}
+    out = flt.make_filter_node(profile)({"articles_read": [_article("a", "t")],
+                                         "errors": [], "run_log": []})
+    assert [a["id"] for a in out["articles_filtered"]] == ["a"]
+    assert any("families not synced" in e for e in out["errors"])
+    assert any("families.yaml ignored — families.yaml: bad" in e for e in out["errors"])

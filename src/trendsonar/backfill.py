@@ -18,10 +18,14 @@ Commands that prepare a profile's theme history (lot 2 of trend detection, 2026-
     (local-ai: 186 articles in 13 min; dune: 446 in 33 min).
 
 `trendsonar draft-families --profile P`
-    Writes a draft families.yaml from the profile's themes, for the maintainer to edit. The
-    model only proposes names: grouping is then done by classifying every theme into the
-    edited list (themes.sync_families). Written to families.draft.yaml if families.yaml
-    already exists — never overwrites the maintainer's list.
+    Writes families.draft.yaml from the profile's themes, for the maintainer to review and
+    rename families.yaml. The model only proposes names: grouping is then done by
+    classifying every theme into the edited list (themes.sync_families). Never written
+    live: the list is the maintainer's, and an unreviewed draft must not become it.
+
+Do not run backfill-themes while a timer run of the same profile is in progress: each
+process holds its own copy of the registry, and themes created by one are invisible to the
+other (near-duplicates). The daily runs are at 07:00.
 """
 
 import json
@@ -34,8 +38,9 @@ from langchain_core.messages import HumanMessage
 from langchain_ollama import ChatOllama
 
 from trendsonar.nodes import filter as flt
-from trendsonar.nodes.fulltext import (_download_all, gate_text, init_fulltext_columns,
-                                       min_article_chars)
+from trendsonar.config import validate_families
+from trendsonar.nodes.fulltext import (REJECTED_FINAL, _download_all, gate_text,
+                                       init_fulltext_columns, min_article_chars)
 from trendsonar.paths import profile_paths
 from trendsonar.themes import sync_families
 
@@ -49,6 +54,7 @@ def _rows_to_tag(db_path: Path, months: int) -> list[dict]:
                       fetch_status
                FROM articles_corpus
                WHERE COALESCE(NULLIF(published, ''), collected_at) >= date('now', ?)
+                 AND themes_assessed_at IS NULL
                  AND id NOT IN (SELECT article_id FROM article_themes)
                ORDER BY COALESCE(NULLIF(published, ''), collected_at)""",
             (f"-{months} months",))]
@@ -60,8 +66,10 @@ def _read_missing(db_path: Path, rows: list[dict], min_chars: int) -> int:
     Returns the number of rows that gained a text. `failed` and `refused` are not recorded:
     they stay retryable, like in the `read` node.
     """
+    # `short`, `blocked` and `empty` are final verdicts of the read step: not downloaded again
     missing = [r for r in rows
-               if not (r["fetch_status"] == "ok" and len(r["full_text"] or "") >= min_chars)]
+               if r["fetch_status"] not in REJECTED_FINAL
+               and not (r["fetch_status"] == "ok" and len(r["full_text"] or "") >= min_chars)]
     if not missing:
         return 0
     gained = 0
@@ -90,6 +98,14 @@ def backfill_themes(profile: dict, months: int = 3, limit: int | None = None,
     threshold = profile["prompts"]["filter"].get("threshold", 6)
     registry = flt.open_registry(profile, db_path)
     init_fulltext_columns(db_path)
+    # Without embeddings the shortlist falls back to "most used themes": reuse gets poor and
+    # subjects fragment. In the daily run that costs one week; here it would shape months of
+    # history that a rerun skips (tagged rows are never redone). So: refuse.
+    if registry.embed(["probe"]) is None:
+        model = settings["ollama"].get("model_embed", "bge-m3")
+        log(f"[{profile['name']}] ❌ embedding model `{model}` unavailable (ollama pull {model}) "
+            f"— backfill not started: a history tagged without it cannot be redone")
+        return {"aborted": True}
 
     rows = _rows_to_tag(db_path, months)[:limit]
     log(f"[{profile['name']}] {len(rows)} corpus articles of the last {months} months "
@@ -112,16 +128,24 @@ def backfill_themes(profile: dict, months: int = 3, limit: int | None = None,
             log(f"[{profile['name']}] {done}/{total} assessed · {len(registry)} themes · "
                 f"{rate:.1f} s/article · ~{rate * (total - done) / 60:.0f} min left")
 
+    def persist(article):
+        """Score, press-release flag and 'assessed' mark, at once: an interrupted backfill
+        (Ctrl-C, Ollama restart) leaves no article tagged on the old score scale."""
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("UPDATE articles_corpus SET score = ?, "
+                         "themes_assessed_at = datetime('now') WHERE id = ?",
+                         (article["score"], article["id"]))
+            if "press_release" in article:   # the plain-score fallback does not judge it
+                conn.execute("UPDATE articles_corpus SET press_release = ? WHERE id = ?",
+                             (int(bool(article["press_release"])), article["id"]))
+
     domain, too_broad = flt.theme_scope(profile)
     llm = flt.make_filter_llm(settings)
     stats = flt._assess_all(llm, registry, articles, profile["prompts"]["filter"]["prompt"],
-                            threshold, domain, too_broad, progress=progress)
+                            threshold, domain, too_broad, progress=progress,
+                            on_scored=persist)
 
     scored = [a for a in articles if a.get("_scored")]
-    with sqlite3.connect(db_path) as conn:
-        conn.executemany(
-            "UPDATE articles_corpus SET score = ?, press_release = ? WHERE id = ?",
-            [(a["score"], int(bool(a.get("press_release"))), a["id"]) for a in scored])
     kept = sum(1 for a in scored if a["score"] >= threshold)
 
     families = profile.get("families")
@@ -135,6 +159,14 @@ def backfill_themes(profile: dict, months: int = 3, limit: int | None = None,
         f"{kept} at or above {threshold} tagged · {len(registry)} themes"
         + (f" · families: {fam['classified']} classified, {fam['outside']} outside, "
            f"{fam['failed']} failed" if fam else " · no families.yaml"))
+    if not registry.embedding_ok:
+        log(f"[{profile['name']}] ⚠️ embeddings failed during the run: the shortlist fell back "
+            f"to usage for part of the history")
+    if stats["db_errors"]:
+        log(f"[{profile['name']}] ⚠️ themes not recorded for {len(stats['db_errors'])} "
+            f"article(s) — {stats['db_errors'][0]}")
+    summary["embedding_ok"] = registry.embedding_ok
+    summary["db_errors"] = len(stats["db_errors"])
     for a in articles:
         a.pop("_scored", None)
     return summary
@@ -179,13 +211,20 @@ def draft_families(profile: dict, log=print) -> Path | None:
     listing = "\n".join(f"- {label} ({n})" for label, n in rows)
     answer = llm.invoke([HumanMessage(content=DRAFT_PROMPT.format(domain=domain,
                                                                   themes=listing))])
-    families = json.loads(answer.content)["families"]
     folder = profile_paths(profile).profile_dir(profile["name"])
-    out = folder / ("families.draft.yaml" if (folder / "families.yaml").exists()
-                    else "families.yaml")
+    out = folder / "families.draft.yaml"
+    try:
+        families = json.loads(answer.content)["families"]
+    except (json.JSONDecodeError, KeyError, TypeError) as e:
+        log(f"[{profile['name']}] ❌ unusable draft from the model ({e}): nothing written")
+        return None
+    problems = validate_families(families, out)
+    if problems:
+        log(f"[{profile['name']}] ❌ invalid draft, nothing written: {'; '.join(problems)}")
+        return None
     header = (f"# Draft families for {profile['name']}, written by `trendsonar draft-families` "
-              f"from {len(rows)} themes.\n# Edit freely: every theme is reclassified into this "
-              f"list on the next run when it changes.\n")
+              f"from {len(rows)} themes.\n# Review it, then rename it families.yaml: every "
+              f"theme is reclassified into the list on the next run.\n")
     out.write_text(header + yaml.safe_dump({"families": families}, allow_unicode=True,
                                            sort_keys=False, width=100))
     log(f"[{profile['name']}] {len(families)} families drafted from {len(rows)} themes → {out}")

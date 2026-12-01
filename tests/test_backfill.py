@@ -62,9 +62,14 @@ def _assessor(prompt):
                                             "description": "d"}}]}
 
 
-def _patch(monkeypatch, llm, pages=None):
+def _fake_embed(base_url, model, texts):
+    from trendsonar.themes import _normalise
+    return [_normalise([1.0, float(len(t) % 7), 1.0]) for t in texts]
+
+
+def _patch(monkeypatch, llm, pages=None, embed=_fake_embed):
     monkeypatch.setattr(flt, "make_filter_llm", lambda settings: llm)
-    monkeypatch.setattr(flt, "embed_texts", lambda *a, **k: None)
+    monkeypatch.setattr(flt, "embed_texts", embed)
     monkeypatch.setattr(bf, "_download_all",
                         lambda urls, min_chars: [(pages or {}).get(u, ("failed", "")) for u in urls])
 
@@ -105,7 +110,8 @@ def test_backfill_is_idempotent(tmp_path, monkeypatch):
     assert llm.prompts == []
 
 
-def test_draft_families_never_overwrites(tmp_path, monkeypatch):
+def test_draft_families_is_never_written_live(tmp_path, monkeypatch):
+    """The list is the maintainer's: the draft always goes to families.draft.yaml."""
     _corpus(tmp_path, [{"id": "a", "published": "2099-01-01", "text": BODY, "status": "ok"}])
     _patch(monkeypatch, ScriptedLLM(_assessor))
     profile = _profile(tmp_path)
@@ -113,10 +119,66 @@ def test_draft_families_never_overwrites(tmp_path, monkeypatch):
     draft = ScriptedLLM(lambda p: {"families": [{"label": "Drafted", "description": "x"}]})
     monkeypatch.setattr(bf, "ChatOllama", lambda **kw: draft)
     folder = profile["paths"].profile_dir("p")
-    assert bf.draft_families(profile, log=lambda *a: None) == folder / "families.yaml"
-    assert "Theme of Title a (1)" in draft.prompts[0]
-    assert yaml.safe_load((folder / "families.yaml").read_text())["families"][0]["label"] == "Drafted"
     assert bf.draft_families(profile, log=lambda *a: None) == folder / "families.draft.yaml"
+    assert "Theme of Title a (1)" in draft.prompts[0]
+    assert not (folder / "families.yaml").exists()
+    data = yaml.safe_load((folder / "families.draft.yaml").read_text())
+    assert data["families"][0]["label"] == "Drafted"
+
+
+def test_invalid_draft_writes_nothing(tmp_path, monkeypatch):
+    _corpus(tmp_path, [{"id": "a", "published": "2099-01-01", "text": BODY, "status": "ok"}])
+    _patch(monkeypatch, ScriptedLLM(_assessor))
+    profile = _profile(tmp_path)
+    bf.backfill_themes(profile, log=lambda *a: None)
+    folder = profile["paths"].profile_dir("p")
+    for reply in ({"families": []}, {"families": [{"label": "A"}, {"label": "a"}]},
+                  {"nothing": 1}):
+        monkeypatch.setattr(bf, "ChatOllama", lambda **kw: ScriptedLLM(lambda p: reply))
+        assert bf.draft_families(profile, log=lambda *a: None) is None
+    assert not (folder / "families.draft.yaml").exists()
+
+
+def test_backfill_refuses_without_embeddings(tmp_path, monkeypatch):
+    """A history tagged with the usage fallback cannot be redone: do not start."""
+    _corpus(tmp_path, [{"id": "a", "published": "2099-01-01", "text": BODY, "status": "ok"}])
+    llm = ScriptedLLM(_assessor)
+    _patch(monkeypatch, llm, embed=lambda *a, **k: None)
+    assert bf.backfill_themes(_profile(tmp_path), log=lambda *a: None) == {"aborted": True}
+    assert llm.prompts == []
+
+
+def test_rerun_skips_rows_assessed_below_threshold(tmp_path, monkeypatch):
+    _corpus(tmp_path, [{"id": "low", "published": "2099-01-01", "text": BODY, "status": "ok"},
+                       {"id": "gone", "published": "2099-01-02", "text": "x", "status": "short"}])
+    downloads = []
+    _patch(monkeypatch, ScriptedLLM(_assessor))
+    monkeypatch.setattr(bf, "_download_all",
+                        lambda urls, m: downloads.append(urls) or [("failed", "")] * len(urls))
+    bf.backfill_themes(_profile(tmp_path), log=lambda *a: None)
+    llm = ScriptedLLM(_assessor)
+    _patch(monkeypatch, llm)
+    assert bf.backfill_themes(_profile(tmp_path), log=lambda *a: None)["rows"] == 1  # "gone"
+    assert llm.prompts == [] and downloads == []    # `short` is final: never downloaded
+
+
+def test_interrupted_backfill_keeps_what_it_scored(tmp_path, monkeypatch):
+    db = _corpus(tmp_path, [{"id": "a", "published": "2099-01-01", "text": BODY, "status": "ok"},
+                            {"id": "b", "published": "2099-01-02", "text": BODY, "status": "ok"}])
+
+    def reply(prompt):
+        if "Title b" in prompt:
+            raise KeyboardInterrupt
+        return _assessor(prompt)
+    _patch(monkeypatch, ScriptedLLM(reply))
+    try:
+        bf.backfill_themes(_profile(tmp_path), log=lambda *a: None)
+    except KeyboardInterrupt:
+        pass
+    with sqlite3.connect(db) as conn:
+        row = conn.execute("SELECT score, themes_assessed_at IS NOT NULL FROM articles_corpus "
+                           "WHERE id = 'a'").fetchone()
+    assert row == (8.0, 1)
 
 
 def test_draft_without_themes(tmp_path, monkeypatch):

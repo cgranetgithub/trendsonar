@@ -318,16 +318,26 @@ class TestFamilies:
             {"label": "Agent governance", "description": "d"},
             {"label": "EU funding", "description": ""}]
 
-    def test_problems_named(self, tmp_path):
+    def test_invalid_file_disables_families_without_failing(self, tmp_path):
+        """An optional file must never cancel a digest: warning, families off."""
         paths = _home(tmp_path)
         (paths.profile_dir("p") / "families.yaml").write_text(yaml.safe_dump(
             {"families": [{"label": "A"}, {"label": "a"}, {"description": "no label"},
                           {"label": "B", "description": 3}]}))
-        problems = " ".join(_problems(paths))
-        assert "listed twice" in problems and "family #3 needs" in problems
-        assert "`description` must be a string" in problems
+        profile = load_profile("p", paths)
+        assert profile["families"] is None
+        warnings = " ".join(feature_warnings(profile))
+        assert "listed twice" in warnings and "family #3 needs" in warnings
+        assert "`description` must be a string" in warnings and "families disabled" in warnings
 
-    def test_empty_list_rejected(self, tmp_path):
+    def test_empty_list_disabled(self, tmp_path):
         paths = _home(tmp_path)
         (paths.profile_dir("p") / "families.yaml").write_text("families: []\n")
-        assert any("non-empty list" in p for p in _problems(paths))
+        profile = load_profile("p", paths)
+        assert profile["families"] is None
+        assert any("non-empty list" in w for w in feature_warnings(profile))
+
+    def test_broken_yaml_disabled(self, tmp_path):
+        paths = _home(tmp_path)
+        (paths.profile_dir("p") / "families.yaml").write_text("families: [unclosed\n")
+        assert load_profile("p", paths)["families"] is None

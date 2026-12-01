@@ -300,7 +300,9 @@ into one family (or outside them all) by the filter model. The list is yours —
 only classifies. When the file changes (labels or descriptions), every theme is reclassified
 on the next run, in about half a second per theme; articles are not re-read, and a new
 family gets its history at once. `trendsonar draft-families --profile NAME` writes a first
-draft from the profile's themes. Labels must be unique; `description` says what belongs.
+draft from the profile's themes to `families.draft.yaml` — review it, then rename it.
+Labels must be unique; `description` says what belongs. An invalid file never cancels a
+run: the families are disabled, `check` and the run log say why.
 
 ## `accounts.yaml` (feature `accounts`)
 

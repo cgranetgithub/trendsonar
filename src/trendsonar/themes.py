@@ -77,6 +77,11 @@ def init_theme_tables(db_path: Path):
             # 1 = press release or sponsored content: kept in the corpus, never counted as
             # an independent source of a trend (a release syndicated by 5 sites is 1 voice)
             conn.execute("ALTER TABLE articles_corpus ADD COLUMN press_release INTEGER")
+        if columns and "themes_assessed_at" not in columns:
+            # Set by backfill-themes when it has assessed a row, tagged or not: a rerun
+            # only takes the rows it has never seen (an article re-scored under the
+            # threshold has no theme, and would otherwise be assessed again every time)
+            conn.execute("ALTER TABLE articles_corpus ADD COLUMN themes_assessed_at TEXT")
 
 
 # Vectors are plain float32 arrays (array('f')): a few hundred themes of 1,024 dimensions

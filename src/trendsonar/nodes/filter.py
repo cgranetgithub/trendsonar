@@ -342,6 +342,8 @@ def make_filter_node(profile: dict):
         # New themes go into the maintainer's families (families.yaml), and every theme is
         # reclassified when the list changed. Never fatal: an unclassified theme is retried
         # at the next sync.
+        for problem in profile.get("families_problems") or []:
+            errors.append(f"filter: families.yaml ignored — {problem}")
         if families:
             try:
                 fam = sync_families(db_path, families, lambda p: _invoke(llm, p).content)
@@ -405,7 +407,8 @@ def theme_scope(profile: dict) -> tuple[str, str]:
 
 
 def _assess_all(llm, registry: ThemeRegistry, articles: list[Article], prompt_template: str,
-                threshold: float, domain: str, too_broad: str, progress=None) -> dict:
+                threshold: float, domain: str, too_broad: str, progress=None,
+                on_scored=None) -> dict:
     """
     Assesses the articles one by one, in PUBLICATION order: a theme founded by an earlier
     article is in the registry, and can be reused, when a later one is assessed — the order
@@ -415,6 +418,8 @@ def _assess_all(llm, registry: ThemeRegistry, articles: list[Article], prompt_te
     marker `_scored`. Records the themes of the articles at or above the threshold.
     Returns counters for the log. Propagates LLMUnavailableError.
     `progress(done, total)`, if given, is called after each article (backfill command).
+    `on_scored(article)`, if given, is called as soon as an article has a reliable score —
+    the backfill persists it at once, so an interrupted run leaves no article half done.
     """
     criteria = criteria_of(prompt_template)
     stats = {"reused": 0, "untagged": 0, "already": 0, "tok_in": 0, "tok_out": 0,
@@ -439,13 +444,18 @@ def _assess_all(llm, registry: ThemeRegistry, articles: list[Article], prompt_te
             # Malformed JSON: score with the profile's plain prompt, no themes
             article["score"] = _score(llm, article, prompt_template)
             article["_scored"] = article["score"] is not None
-            if article["_scored"] and article["score"] >= threshold:
-                stats["untagged"] += 1
+            if article["_scored"]:
+                if on_scored:
+                    on_scored(article)
+                if article["score"] >= threshold:
+                    stats["untagged"] += 1
             continue
 
         article["score"] = verdict["score"]
         article["press_release"] = verdict["press_release"]
         article["_scored"] = True
+        if on_scored:
+            on_scored(article)
         if verdict["score"] < threshold:
             continue
         # The registry is permanent history (the trend counts read it retroactively): a

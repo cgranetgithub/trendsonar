@@ -230,7 +230,8 @@ def feature_warnings(profile: dict) -> list[str]:
     """
     folder = profile["paths"].profile_dir(profile["name"])
     return [f"{folder / FEATURES[f]}: missing, required by feature `{f}`"
-            for f in profile["features"] if FEATURES.get(f) and not (folder / FEATURES[f]).is_file()]
+            for f in profile["features"] if FEATURES.get(f) and not (folder / FEATURES[f]).is_file()] \
+        + [f"{p} — families disabled until fixed" for p in profile.get("families_problems", [])]
 
 
 def validate_families(families, where: Path) -> list[str]:
@@ -288,11 +289,15 @@ def load_profile(profile_name: str, paths: Paths | None = None) -> dict:
         problems += validate_settings(settings, paths.settings_file)
     problems += validate_profile_files(profile_yaml, sources, prompts, profile_dir,
                                        _get(settings, "delivery.method"))
-    families = None
+    # families.yaml is optional and does not change the digest by itself: an invalid file
+    # disables the families with a warning (`check`, run log) instead of cancelling the run.
+    families, families_problems = None, []
     families_file = profile_dir / "families.yaml"
     if families_file.is_file():
-        families = _read_yaml(families_file, problems).get("families")
-        problems += validate_families(families, families_file)
+        families = _read_yaml(families_file, families_problems).get("families")
+        families_problems += validate_families(families, families_file)
+        if families_problems:
+            families = None
     if problems:
         raise ConfigError(problems)
 
@@ -311,6 +316,7 @@ def load_profile(profile_name: str, paths: Paths | None = None) -> dict:
         # Optional theme families (families.yaml), None without the file
         "families": ([{"label": f["label"].strip(), "description": f.get("description", "")}
                       for f in families] if families else None),
+        "families_problems": families_problems,
         "settings": settings,
         "paths": paths,
     }
