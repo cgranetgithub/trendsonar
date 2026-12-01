@@ -19,46 +19,114 @@ single cited article, and the next paragraph kept calling it "this trend". Going
 the archive showed it was a pattern: out of 177 trend claims, 23 rested on fewer than two
 distinct sources and 11 cited none.
 
+## How it works
+
+trendsonar is a **trend detector, not a news feed**. Each new article is read in full and
+judged on its text, and each kept article is tagged with the one theme it is about. A trend is
+then a fact computed from the database, not something a model is asked to notice:
+**independent sources are counted per theme, week by week**, and in trend mode the digest
+explains only the subjects whose count rises. A week where nothing rises gives a "nothing
+salient" digest, which is a correct result.
+
+```mermaid
+flowchart TD
+    collect["collect<br/>RSS feeds + optional SearXNG"] --> dedup["dedup<br/>already seen, similar titles"]
+    dedup --> read["read<br/>every new article in full;<br/>under 1,500 chars dropped"]
+    read --> filter["filter - LLM, one call per article<br/>score + ONE theme + press-release flag"]
+    filter --> trends["trends - Python<br/>independent sources per theme and family,<br/>week by week: spikes and rises"]
+    trends --> regulatory["regulatory - optional<br/>verified deadlines"]
+    regulatory --> mode{"profile feature<br/>trends?"}
+    mode -->|"no: classic mode"| brief["brief - LLM<br/>verified extractive briefs"]
+    brief --> synthesize["synthesize - LLM<br/>finds trends in a 50-article selection"]
+    mode -->|"yes: trend mode"| trend_digest["trend_digest - LLM<br/>one section per counted signal,<br/>from 4-6 articles read in full"]
+    synthesize --> grounding["grounding - Python<br/>sources and figures checked"]
+    trend_digest --> grounding
+    grounding --> accounts["accounts - optional<br/>signals on followed companies"]
+    accounts --> audit["audit - optional, cloud<br/>frontier-model review"]
+    audit --> send["send<br/>file or SMTP, then mark articles seen"]
+
+    classDef optional stroke-dasharray: 5 5
+    class regulatory,accounts,audit optional
+```
+
+Dashed stages exist only when a feature or setting enables them; when one is absent, the
+edge skips it. The mode is chosen when the graph is built, not at run time.
+
+- **collect, dedup** (no LLM) — fetch the profile's feeds (plus a few SearXNG queries if
+  search is on) and drop articles already delivered or with a near-identical title.
+- **read** (no LLM) — download every new article, extract its main text with trafilatura,
+  clean page chrome; a text under `pipeline.min_article_chars` (1,500) is a brief, not an
+  article, and goes no further.
+- **filter** (`model_filter`, `qwen3.8:27b` in the examples, no thinking) — assesses each
+  article **alone** on up to 12,000 characters of its text: a 0–10 score against the
+  profile's criteria, whether it is a press release, and, for articles at or above the
+  threshold, **one theme**. An embedding model (`model_embed`, bge-m3) shortlists the 15
+  closest existing themes; the model reuses one or creates a new one and says why. Kept
+  articles go into the corpus with their full text. Themes are then classified into the
+  profile's **families** (`families.yaml`, a list the maintainer owns).
+- **trends** (no LLM, every profile) — recomputes, from the database, the number of
+  distinct outlets per theme and per family in rolling 7-day windows by publication date
+  over 12 weeks, press releases excluded, relative to the sources active each week. A
+  **spike** is a week clearly above what the subject's own past predicts; a **rise** is a
+  share of sources that grew by at least 50% over the last 4 weeks, across at least 6
+  outlets. The strongest signals (5 at most) are passed on.
+- **Writing — two modes.** *Classic* (profiles without the `trends` feature, as all three
+  examples ship): `brief` makes verified extractive briefs of a balanced 50-article
+  selection of the last 14 days of collection, and `synthesize` (`model_synthesize`, thinking on) is asked
+  to find the trends in them; the counted signals only appear in the run log. *Trend mode*
+  (feature `trends`): `trend_digest` writes one section per counted signal; the model reads
+  the 4–6 articles behind it in full and explains it, while the numbers and the weekly curve
+  in the section header are written by Python.
+- **grounding** (no LLM) — counts the independent sources cited behind every trend claim
+  and checks every figure against the cited article's full text; it flags, it never edits.
+- **send** — delivers (HTML file or SMTP), then marks the run's articles as seen, and only
+  then: a failed run costs a run, never articles.
+
+Each profile has one SQLite database holding everything the counting needs:
+
+| Table | One row per | Role |
+|---|---|---|
+| `seen_articles` | article delivered or finally rejected | `dedup` skips them; written only by `send`, after delivery |
+| `articles_corpus` | kept article | title, source, publication date, score, full text, press-release flag; the material every digest is written from |
+| `themes` | theme | label, description, founding article, embedding; created by the filter, never redefined |
+| `article_themes` | (article, theme) pair | the tag the counts are made of: one theme per kept article |
+| `theme_family` | theme | the family it was classified into (`''` = none); rebuilt when `families.yaml` changes |
+| `registry_meta`, `digest_audits`, `model_rankings` | — | families-list fingerprint; audit results (audit on); model mentions (feature `model_rankings`) |
+
+No count is stored: signals are recomputed from dated rows at every run, so editing
+`families.yaml` gives the new families their full history at once, without re-reading any
+article. `trendsonar backfill-themes` tags the last months of an existing corpus so the
+counts have a baseline from the first run.
+
+Going deeper: [docs/architecture.md](docs/architecture.md) (every node, the state, the
+counting rules, storage), [docs/design-decisions.md](docs/design-decisions.md) (why, with the
+measurements), [docs/configuration.md](docs/configuration.md) (every setting).
+
 ## How it keeps the model honest
 
+- **Counting decides, the model explains** (trend mode) — whether a subject is a trend is a
+  count of independent sources, in Python; the model never decides it and never writes the
+  numbers shown.
 - **Independent sources per trend** — a deterministic check (`grounding`, no LLM) counts the
   distinct sources cited behind every trend claim and flags, in a red box right under the
-  digest, those under `pipeline.min_sources_per_trend` (3 in the example settings).
+  digest, those under `pipeline.min_sources_per_trend` (3 in the example settings). Two
+  articles from the same outlet are one source, and press releases are never counted as
+  sources of a signal.
 - **Figures checked** — each clean number in the digest (not dates, years, versions or
   integers under 10) must appear in the full text of an article it cites; anything missing is
-  flagged. Lines citing an article that could not be read in full are not checked.
-- **Articles read in full** — the articles the synthesis receives are downloaded and
-  extracted locally (trafilatura); their briefs are extractive, and only sentences found word
-  for word in the article are kept. An unreadable article is labelled as such.
-- **Balanced corpus selection** — the 50 synthesis slots are spread over publication days of
-  a 14-day sliding window, with a per-source cap, instead of "the 50 best scores".
-- **Digest memory** — the synthesis sees the headings of the last digests sent, so an
-  already-reported trend is not reported again as new.
+  flagged.
+- **Judged on the full text** — every new article is read in full before it is scored, and
+  scored alone (scores no longer depend on the neighbouring articles). The writer reads full
+  texts (trend mode) or briefs whose sentences were all found word for word in the article
+  (classic mode).
+- **Balanced corpus selection** (classic mode) — the 50 synthesis slots are spread over
+  publication days with a per-source cap, instead of "the 50 best scores".
+- **Digest memory** (classic mode) — the synthesis sees the headings of the last digests
+  sent, so an already-reported trend is not reported again as new.
 - **Optional audit** — a frontier model can reread the digest and score it. It is the single
   cloud exception, off by default, and it can neither edit nor block the digest.
 
 The reasoning behind each of these, and what was tried before: [docs/design-decisions.md](docs/design-decisions.md).
-
-## Pipeline
-
-```mermaid
-flowchart LR
-    pre["preflight: Ollama and models"] --> collect["collect: RSS + optional SearXNG"]
-    collect --> dedup["dedup"]
-    dedup --> read["read: every article in full, under 1,500 chars dropped"]
-    read --> filter["filter: light LLM score on the text"]
-    filter --> brief["brief: verified extractive briefs"]
-    brief --> synth["synthesize: heavy LLM, 14-day corpus"]
-    synth --> grounding["grounding: sources and figures"]
-    grounding --> send["send, then mark articles seen"]
-    grounding -.->|"if audit.enabled"| audit["audit (optional)"]
-    audit -.-> send
-```
-
-Each node degrades the run instead of killing it, and an article is marked "seen" only after
-the digest has actually been delivered: a failed Ollama call or SMTP send costs a run, never
-articles. Two optional deterministic nodes (`regulatory`, `accounts`) are added for profiles
-that declare those features. Details: [docs/architecture.md](docs/architecture.md).
 
 ## Quickstart
 
@@ -71,8 +139,8 @@ uv tool install --editable ~/trendsonar
 trendsonar init
 
 # 3. Pull the models named in ~/.config/trendsonar/settings.yaml
-ollama pull qwen3.5:9b
-ollama pull qwen3.8:27b
+ollama pull qwen3.8:27b   # model_filter and model_synthesize
+ollama pull bge-m3        # model_embed: theme shortlist
 
 # 4. Validate files, Ollama and its models
 trendsonar check
@@ -84,6 +152,12 @@ trendsonar run --profile security
 The example settings use `delivery.method: file`: nothing is emailed, the digest is written
 to `~/.local/share/trendsonar/reports/security/{date}.html` — open it in a browser.
 `--editable` means a `git pull` in the checkout is all an update takes.
+
+The examples run in classic mode. To switch a profile to the trend digest: let it collect for
+a while (or tag its existing corpus with `trendsonar backfill-themes --profile NAME`), add a
+`families.yaml` if you want themes grouped (`trendsonar draft-families` proposes one), then
+add `trends` to the `features` of its `profile.yaml` — see
+[docs/configuration.md](docs/configuration.md).
 
 Next steps:
 - [docs/installation.md](docs/installation.md) — requirements, email delivery, systemd timers,
@@ -137,8 +211,13 @@ profile. How to build your own: [docs/writing-a-profile.md](docs/writing-a-profi
 
 - **It needs a capable local GPU.** The examples assume 24 GB of VRAM; smaller cards work
   with smaller models, at a cost in digest quality.
-- **The first digests are thin.** The synthesis works on a 14-day corpus, and below 5 articles
-  it writes no digest at all; expect a few weekly runs before it has material.
+- **The first digests are thin.** The classic synthesis works on a 14-day corpus, and below
+  5 articles it writes no digest at all. The trend counts compare a week with the 12 before
+  it: without a tagged history (`backfill-themes`) they stay silent for weeks. Expect a few
+  weekly runs before either mode has material.
+- **Themes fragment.** One theme per article keeps counts clean but splits a broad subject
+  into several fine themes; families repair that, and the family list is yours to write and
+  maintain — the model only classifies themes into it.
 - **Not every article can be read, and only articles are kept.** Every new article is read in
   full before it is scored; a page that cannot be read (paywalls, 402/403) or whose text is
   under 1,500 characters (news briefs, micro-posts, short release notes) never enters the

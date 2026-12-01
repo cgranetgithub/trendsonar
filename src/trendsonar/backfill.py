@@ -15,7 +15,7 @@ Commands that prepare a profile's theme history (lot 2 of trend detection, 2026-
     history) and its press-release flag; only those at or above the threshold get a theme,
     as in the filter. Idempotent: an article that already has a theme is skipped, so the
     command can be stopped and restarted. Measured: ~3 s per article on qwen3.8:27b
-    (local-ai: 186 articles in 13 min; dune: 446 in 33 min).
+    (local-ai: 186 articles in 13 min; a business profile: 446 in 33 min).
 
 `trendsonar draft-families --profile P`
     Writes families.draft.yaml from the profile's themes, for the maintainer to review and
@@ -203,7 +203,7 @@ def draft_families(profile: dict, log=print) -> Path | None:
         return None
     domain, _ = flt.theme_scope(profile)
     # Thinking helps on a small registry; on ~200 themes it ran past the output budget and
-    # returned nothing (measured on dune, 2026-12-01).
+    # returned nothing (measured on a business profile, 2026-12-01).
     llm = ChatOllama(model=settings["ollama"]["model_synthesize"],
                      base_url=settings["ollama"]["base_url"], temperature=0,
                      reasoning=len(rows) < 100, num_ctx=32_768, num_predict=12_000,

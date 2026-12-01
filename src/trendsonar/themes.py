@@ -9,7 +9,7 @@ the filter is tagged with the THEME it is about (one per article), and a theme's
 a fact computed from dated rows.
 
 Counting only works if the same subject always gets the same theme. Measured on 3 months of
-the local-ai and dune corpora (lot 0 prototype, 2026-12-01):
+the local-ai corpus and a private business profile (lot 0 prototype, 2026-12-01):
   - free labels + embedding clustering: 213 themes for 345 articles at a strict threshold
     (182 used once), or catch-alls of 105 mentions at a loose one — bge-m3 groups by
     wording ("AI agents in X"), not by subject;
