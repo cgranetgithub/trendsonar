@@ -38,7 +38,7 @@ flowchart TD
     regulatory --> mode{"profile feature<br/>trends?"}
     mode -->|"no: classic mode"| brief["brief - LLM<br/>verified extractive briefs"]
     brief --> synthesize["synthesize - LLM<br/>finds trends in a 50-article selection"]
-    mode -->|"yes: trend mode"| trend_digest["trend_digest - LLM<br/>one section per counted signal,<br/>from 4-6 articles read in full"]
+    mode -->|"yes: trend mode"| trend_digest["trend_digest - LLM<br/>the profile's synthesis, built on<br/>the counted signals and article summaries"]
     synthesize --> grounding["grounding - Python<br/>sources and figures checked"]
     trend_digest --> grounding
     grounding --> accounts["accounts - optional<br/>signals on followed companies"]
@@ -74,9 +74,10 @@ edge skips it. The mode is chosen when the graph is built, not at run time.
   examples ship): `brief` makes verified extractive briefs of a balanced 50-article
   selection of the last 14 days of collection, and `synthesize` (`model_synthesize`, thinking on) is asked
   to find the trends in them; the counted signals only appear in the run log. *Trend mode*
-  (feature `trends`): `trend_digest` writes one section per counted signal; the model reads
-  the 4–6 articles behind it in full and explains it, while the numbers and the weekly curve
-  in the section header are written by Python.
+  (feature `trends`): `trend_digest` makes one synthesis with the profile's own prompt, built
+  on the counted signals and on summaries of the articles behind them (written by the filter
+  model from the full texts); the counts and weekly curves are written by Python, in a box
+  above the text.
 - **grounding** (no LLM) — counts the independent sources cited behind every trend claim
   and checks every figure against the cited article's full text; it flags, it never edits.
 - **send** — delivers (HTML file or SMTP), then marks the run's articles as seen, and only

@@ -20,8 +20,9 @@ salient this week" is a valid digest. Two writing modes exist side by side:
   `brief` + `synthesize`, where the synthesis model receives a balanced selection of 50
   articles and is asked to find the trends itself. The counting still runs, and its signals
   are written to the run log only;
-- **trend mode** (feature `trends`): `trend_digest` writes one section per counted signal,
-  from the full texts behind it, with every number written by Python.
+- **trend mode** (feature `trends`): `trend_digest` writes one digest with the profile's own
+  synthesis prompt, built on the counted signals and on summaries of the articles behind
+  them, with the counts written by Python.
 
 ## Pipeline
 
@@ -56,7 +57,7 @@ flowchart TD
     writer -->|"no: classic mode"| brief["brief<br/>extractive brief per selected article - model_filter"]
     brief --> synthesize["synthesize<br/>balanced 50-article selection + digest - model_synthesize"]
     synthesize --- rankings["rankings extraction, inside synthesize<br/>model_filter, feature model_rankings"]
-    writer -->|"yes: trend mode"| trend_digest["trend_digest<br/>one section per signal,<br/>4-6 full texts each - model_synthesize"]
+    writer -->|"yes: trend mode"| trend_digest["trend_digest<br/>counted signals + article summaries,<br/>profile prompt - model_synthesize"]
     synthesize --> grounding["grounding<br/>independent sources + figures"]
     trend_digest --> grounding
     grounding --> accounts["accounts<br/>signals on followed companies - feature"]
@@ -239,39 +240,39 @@ expected, curve `0 0 0 0 0 0 0 1 1 0 1 0 4`; silent on everything else.
 ## The trend digest
 
 `nodes/trend_digest.py`, used instead of `brief` + `synthesize` when the profile declares the
-`trends` feature.
+`trends` feature. **Counting decides what the trends are; the profile's own synthesis prompt
+decides how they are written.**
 
-- **No signal**: the digest is a fixed "Nothing salient this week" section, with the number of
-  tagged articles and weeks counted. No model call. It is delivered, but not audited
-  (`digest_md` stays empty, so grounding and audit have nothing to review).
-- **One section per signal** (at most 5). Its header is written by Python: the subject's label,
-  the numbers (spike: independent sources this week against the expected count, "new subject"
-  if young; rise: share of active sources recently against before, with the number of
-  outlets) and a sparkline of the weekly curve. A fixed intro line says how many signals were
-  counted over how many tagged articles and weeks. These lines exist in English and French
-  (`digest.language`).
-- **Article selection** (`select_articles`): from the articles behind the signal that have a
-  full text ≥ `min_article_chars`, up to 6 (`ARTICLES_PER_SIGNAL`). Recent articles first —
-  the last 7 days for a spike, the last 4 weeks for a rise, counted back from the newest
-  article — taking one per outlet before any outlet gets a second; then up to 2 older ones
-  (`OLDER_ARTICLES`) to show what changed. Press releases are not filtered out here: the
-  articles behind a signal are its non-press facts.
-- **Budget**: each article is cut at 7,000 characters (`CHARS_PER_ARTICLE`). Six of them are
-  about 11K tokens; with the instructions (~1K), the thinking (~8K) and the section (~1K) the
-  call stays inside the 32K context that keeps the 27B fully on the reference GPU. Fifty full
-  texts never could.
-- **Writing**: `model_synthesize` explains the signal in 2–4 paragraphs — what the subject is,
-  what changed, who says it, why it matters to the reader — citing `[n]` after every fact,
-  then a "To watch" line. It is told the signal is a computed fact whose numbers it must not
-  restate or change, and that it may say plainly that the articles do not share a subject.
-  The verified regulatory calendar is appended when the `regulatory` feature is on.
-  Article numbers are global across sections and resolve in the Sources list.
-- **Failures**: a section whose call fails says so in place; an error that stops the whole
-  node still produces a digest explaining why. The node is never fatal.
+A first version (one section per signal, 4-6 raw full texts each, a generic prompt) was
+judged worse than the classic digest by the maintainer on 2026-12-01: hesitant, article by
+article, no synthesis, the profile's tone and sections lost. The hybrid below replaced it
+the same evening, after a mock-up he preferred to both.
 
-In this mode the profile's `synthesize.prompt`, the balanced selection, the digest memory and
-the `model_rankings` / `machine_inventory` features are not used (`check` warns about the two
-features).
+- **Material.** For each signal (at most 5), up to 4 articles behind it (`select_articles`:
+  recent first — 7 days for a spike, 4 weeks for a rise — one per outlet before any second,
+  then 1 older one to show the change), plus up to 8 other articles kept in the last 14 days
+  for the profile's other sections.
+- **Summaries.** Each article is given to the writer as a 900-1,200-character summary that
+  `model_filter` writes from its full text (what is claimed, by whom, the figures with what
+  they measure, the date, the article's own caveats, vendor claim vs measurement). Cached in
+  `articles_corpus.digest_summary`.
+- **One synthesis call** with the profile's `synthesize.prompt` (tone, sections, and
+  `{inventory}` / `{rankings}` when the profile has those features) and the continuity block
+  of the previous digests. The articles placeholder receives a "counted signals" block first:
+  the trends to develop are these signals, each with a heading that states its thesis, as an
+  analysis rather than a walk through the articles; the model may decline a signal that the
+  articles show is one event covered by several outlets.
+- **Context fit.** The prompt is estimated at 3.75 characters per token and must leave 12K
+  tokens free for the thinking and the answer: other articles are dropped first, then the
+  last article of the largest signal group. (The business-profile mock-up overflowed 32K
+  without it and came back empty.)
+- **Numbers by Python.** A short box above the text lists the signals with their counts and
+  weekly sparkline; the model is told not to restate them.
+- **Audit.** The corpus passed on carries each article's summary (as `brief`) and full text,
+  so the judge can tell a summary defect from a writing defect.
+- **Edge cases.** No article read in full in 14 days: a fixed "nothing salient" text, no model
+  call. A failure: an explanation in the email. Neither is checked nor audited (`digest_md`
+  stays empty).
 
 ## Shared state
 
@@ -451,7 +452,7 @@ src/trendsonar/
     synthesize.py  classic writer: balanced corpus selection, prompt assembly, Markdown to
                    HTML, archives
     rankings.py    model mentions extracted from the corpus (feature model_rankings)
-    trend_digest.py  trend-mode writer: one section per signal (feature trends)
+    trend_digest.py  trend-mode writer: counted signals + summaries, profile prompt (feature trends)
     grounding.py   independent sources per trend claim, figures absent from cited articles
     accounts.py    company signals (feature accounts)
     audit.py       frontier-model review (audit.enabled)
