@@ -25,8 +25,10 @@ What a profile must not push the model into:
 The pipeline enforces part of this itself: the synthesis is skipped below
 `pipeline.min_articles_for_synthesis` articles, the prompt is told how many independent sources a
 trend needs (`pipeline.min_sources_per_trend`), and the grounding check flags, in a red box right
-under the digest, any trend section citing fewer distinct sources. Your profile decides the rest: what
-is collected, what passes the filter, and what the synthesis is asked to look for.
+under the digest, any trend section citing fewer distinct sources. With the `trends` feature
+(step 6) it goes further: what is a trend is decided by counting independent sources per theme
+week by week, and the model only explains what the count found. Your profile decides the rest:
+what is collected, what passes the filter, and what the digest is asked to look for.
 
 ## 1. Start from an example
 
@@ -129,8 +131,9 @@ search_queries:
 
 ## 4. Write the filter prompt
 
-The light model scores every new article from 0 to 10 against `filter.prompt`; articles at or
-above `filter.threshold` (6 in the examples) enter the corpus. The filter is an **entry gate**,
+The filter model (`ollama.model_filter`) reads every new article in full and scores it from 0
+to 10 against `filter.prompt`, one article per call; articles at or above `filter.threshold` (6
+in the examples) enter the corpus and are tagged with one theme. The filter is an **entry gate**,
 deliberately generous: diversity of sources matters more here than severity.
 
 ```yaml
@@ -151,9 +154,14 @@ filter:
     Reply with a single integer or decimal between 0 and 10. Nothing else.
 ```
 
-Keep the `Title:` / `Source:` / `Summary:` block at the end as above: the batch scorer uses
-everything before the `Title:` line as your criteria (see
-[configuration.md](configuration.md#filter-prompt)).
+Keep the `Title:` / `Source:` / `Summary:` block at the end as above: the filter uses
+everything before the `Title:` line as your criteria, and adds its own instructions for the
+theme and the press-release flag (see [configuration.md](configuration.md#filter-prompt)).
+
+**Name the domain for the themes** (optional, recommended). `themes.domain` says what the watch
+is about, and `themes.too_broad` names the themes that would be the whole domain — without it,
+a profile's most frequent "theme" tends to be the profile itself (see
+[configuration.md](configuration.md#themes-optional)).
 
 **Describe what the reader actually wants, never a proxy.** The filter sorts for exactly what
 the prompt describes. A business-watch profile once derived its priority market from a prospect
@@ -170,8 +178,10 @@ prompt affects new articles, not those already in the window.
 
 ## 5. Write the synthesis prompt
 
-`synthesize.prompt` tells the heavy model how to read the selected corpus. Start from the copied
-example and change the angle, not the skeleton. What to keep:
+`synthesize.prompt` tells the heavy model how to read the selected corpus. It is used in classic
+mode only: with the `trends` feature the digest is written one section per counted signal by a
+prompt shared by every profile, and this prompt is ignored. Start from the copied example and
+change the angle, not the skeleton. What to keep:
 
 - **The placeholders.** `{articles}` is where the articles go; `{language}` and `{min_sources}`
   keep the instructions in line with the settings. `{rankings}`, `{inventory}` and `{calendar}`
@@ -215,6 +225,7 @@ means for this domain. It is never seen by the local models.
 | `regulatory` | Your readers depend on regulatory application dates. | `regulatory_calendar.yaml`, each date read in the official text |
 | `model_rankings` | The theme is local models and you want the digest to know which ones the sources discuss. | Put `{rankings}` in the synthesis prompt. |
 | `machine_inventory` | The digest gives advice about the reader's own machine. | Put `{inventory}` in the synthesis prompt. |
+| `trends` | You want the digest to report only what the counts say is rising: one section per spike or rise of a theme or family, explained from the articles behind it, numbers computed by the program, "nothing salient" otherwise. | A tagged history (`trendsonar backfill-themes`, or several weeks of runs); ideally a `families.yaml` (`trendsonar draft-families` proposes one). `model_rankings` and `machine_inventory` have no effect with it yet. |
 
 File formats and matching rules: [configuration.md](configuration.md#features). Both `accounts`
 and `regulatory` are deterministic (no LLM) and stay silent when in doubt.
@@ -242,7 +253,8 @@ When the profile is ready, schedule it with a timer (see
 ## 8. Read the run log
 
 The full run log is printed on the terminal (and in the systemd journal) at the end of each run.
-The copy at the bottom of the digest is rendered by `synthesize`, so it stops there: the
+The copy at the bottom of the digest is rendered by the writer (`synthesize` or
+`trend_digest`), so it stops there: the
 `grounding`, `accounts`, `audit` and `send` lines appear only in the terminal and journal (their
 results are visible in the digest as boxes). One line per stage:
 
@@ -250,10 +262,12 @@ results are visible in the digest as boxes). One line per stage:
 |---|---|
 | `collect` | `N/M sources parsed`; `failed:` and `no entries:` name the feeds to fix. With search on, a second line says what SearXNG brought and what it rejected. |
 | `dedup` | Articles already seen or duplicated by title. |
-| `filter` | `N scored · K kept (threshold ≥6/10)` and `N% scored ≥ 8`. Almost everything kept: the prompt is too broad. Almost nothing: too narrow, or the feeds are off-topic. |
 | `read` | `N downloaded · K kept (≥1,500 chars) · rejected: … short, … blocked, … empty · … failed (retried)`. Only kept articles are scored. Many `short` on one feed: it publishes briefs, not articles. The terminal and journal list every rejected article with its length and title. |
-| `brief` | How many selected articles got their extractive brief, and on the first runs after an upgrade, the older corpus rows read once (transition). |
-| `synthesize` | Corpus size and the window, or `insufficient corpus` with the numbers. |
+| `filter` | `N assessed one by one · K kept (threshold ≥6/10)`, `N% scored ≥ 8`, press releases, and the themes reused or created (plus the families classification). Almost everything kept: the prompt is too broad. Almost nothing: too narrow, or the feeds are off-topic. Mostly new themes week after week: the subjects are scattered, or `themes.too_broad` is missing. |
+| `trends` | `N tagged articles over W weeks · K signal(s)` and their labels, or `nothing salient this week`. In classic mode this line is informative only. |
+| `brief` | (classic mode) How many selected articles got their extractive brief, and on the first runs after an upgrade, the older corpus rows read once (transition). |
+| `synthesize` | Corpus size and the window, or `insufficient corpus` with the numbers (classic mode). |
+| `trend_digest` | Sections written and articles read in full, or `nothing salient` (trend mode). |
 | `grounding` | Trend claims counted and those under the source threshold (terminal and journal only — see below). In the digest, a red box right under the text points to the sections concerned; an orange box lists figures not found in the cited article. |
 
 Errors also appear in red in the digest. A digest that says nothing salient, with a clean run

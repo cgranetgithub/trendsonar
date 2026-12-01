@@ -36,8 +36,9 @@ The shipped settings are tuned for the reference machine, an RTX 3090 Ti with 24
 
 | Setting | Shipped value | Role |
 |---|---|---|
-| `ollama.model_filter` | `qwen3.5:9b` | Scores articles and extracts excerpts (many short calls). |
-| `ollama.model_synthesize` | `qwen3.8:27b` | Writes the digest (one long call, thinking enabled). |
+| `ollama.model_filter` | `qwen3.8:27b` | Assesses each new article alone (score, theme, press-release flag), classifies themes into families, extracts excerpts (one short call per article, `num_ctx` 16,384, no thinking). |
+| `ollama.model_embed` | `bge-m3` | Shortlists the existing themes shown to the filter (small embedding model). |
+| `ollama.model_synthesize` | `qwen3.8:27b` | Writes the digest (long calls, thinking enabled). |
 | `ollama.num_ctx_synthesize` | `32768` | Context window of the synthesis model. |
 
 Measured there at a 32K context: `qwen3.8:27b` takes 17 GB, 100% on the GPU. Two models of the
@@ -110,13 +111,18 @@ one folder instead, pass `--home DIR` (or set `TRENDSONAR_HOME=DIR`): configurat
 
 ## Pull the models
 
-Pull the two models named in `settings.yaml` (`ollama.model_filter` and
-`ollama.model_synthesize`). With the shipped settings:
+Pull the models named in `settings.yaml` (`ollama.model_filter`, `ollama.model_synthesize`
+and `ollama.model_embed`). With the shipped settings the filter and the writer are the same
+27B model:
 
 ```bash
-ollama pull qwen3.5:9b
 ollama pull qwen3.8:27b
+ollama pull bge-m3
 ```
+
+The run refuses to start without `model_filter` or `model_synthesize`; without
+`model_embed` it runs, but the theme shortlist falls back to the most used themes (`check`
+warns) and `backfill-themes` refuses to start.
 
 If you changed the models in `settings.yaml`, pull those instead.
 

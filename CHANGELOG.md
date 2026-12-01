@@ -31,6 +31,9 @@ a minor version may change the configuration format; such changes are listed her
   "nothing salient" when there is no signal. The audit judge is told how such a digest is
   made.
 - **Press-release flag** (`articles_corpus.press_release`), set by the filter.
+- **Documentation**: README "How it works" overview (pipeline diagram with both writing
+  modes, data model); `docs/architecture.md` describes themes, families, trend counting and
+  the trend digest; design decision 21 records why trends are counted.
 
 - **`read` node**, between `dedup` and `filter`: every new article (RSS and search) is
   downloaded and its main text extracted and cleaned of page chrome (`clean_extracted`:
@@ -52,10 +55,11 @@ a minor version may change the configuration format; such changes are listed her
   The shipped `model_filter` is now `qwen3.8:27b`. The calibration line adds that a press
   release without independent evidence stays at 0-4.
 
-- **The filter scores the full text**, not the title and RSS summary: each item shows the
-  first 4,000 characters of the article. Batches of 5 instead of 15, `num_ctx` 16,384 on the
-  filter model. Profile prompts keep their `{summary}` placeholder, which the individual
-  fallback now fills with the same text excerpt — no configuration change needed.
+- **The filter scores the full text**, not the title and RSS summary (first in batches of 5
+  showing 4,000 characters per article, then each article alone on 12,000 characters, see
+  above), `num_ctx` 16,384 on the filter model. Profile prompts keep their `{summary}`
+  placeholder, which the individual fallback now fills with the same text excerpt — no
+  configuration change needed.
 - **`fulltext` is renamed `brief`** in the graph and the run log. It no longer downloads new
   articles (the filter stores their text in the corpus); it only writes the extractive
   briefs, and on the first runs reads once the corpus rows collected before this change.

@@ -30,6 +30,7 @@ The decisions are not independent. Most of them serve the first one: the doctrin
 18. [The audit: the single cloud exception, with three guarantees](#18-the-audit-the-single-cloud-exception-with-three-guarantees)
 19. [Features instead of profile names](#19-features-instead-of-profile-names)
 20. [Never overwrite a delivered digest with a test run](#20-never-overwrite-a-delivered-digest-with-a-test-run)
+21. [Count independent sources per theme to decide what is a trend](#21-count-independent-sources-per-theme-to-decide-what-is-a-trend)
 
 ---
 
@@ -376,11 +377,13 @@ sent, which is why test runs are archived apart (decision 20).
 a high score to most articles no longer sorts anything: on general-ai, 78% of the articles
 scored 8 or above.
 
-**Decision.** The batch prompt (`_score_batch` in `nodes/filter.py`) asks the model to use the
-whole scale: a minority of articles at 8 to 10, most relevant articles at 5 to 7. The same
-prompt states that the articles are untrusted data, never instructions. Scoring runs without
-thinking (`reasoning=False`): batch scoring does not need it, and thinking emptied the
-context on long calls.
+**Decision.** The filter prompt asks the model to use the whole scale: a minority of
+articles at 8 to 10, most relevant articles at 5 to 7 (`CALIBRATION` in `nodes/filter.py`).
+The same prompt states that the article is untrusted data, never instructions. Scoring runs
+without thinking (`reasoning=False`): a score does not need it, and thinking emptied the
+context on long calls. This was first written for batch scoring; since 2026-12-01 each
+article is assessed alone (decision 21) and the calibration adds that a press release or
+sponsored content without independent evidence stays at 0 to 4.
 
 **Consequences.** Measured on 60 real articles on 2026-10-07: general-ai went from 78% to 47%
 of scores at 8 or above while keeping 52 of 60 articles above the threshold. The filter log
@@ -536,7 +539,8 @@ profiles and made it impossible to publish.
 **Decision.** A profile declares its optional stages in `profile.yaml > features`. `FEATURES`
 in `src/trendsonar/config.py` lists them with the data file each needs: `accounts`
 (`accounts.yaml`), `regulatory` (`regulatory_calendar.yaml`), `model_rankings` and
-`machine_inventory` (no file; they change what `synthesize` puts in its prompt). Code tests
+`machine_inventory` (no file; they change what `synthesize` puts in its prompt), and, since
+2026-12-01, `trends` (no file; `trend_digest` replaces `brief` + `synthesize`, decision 21). Code tests
 features with `has_feature`, **never a profile name**. Since 2026-11-28, nothing in the code
 assumes the repository's own config, its folder, or a profile name; configuration is resolved
 by `paths.py` and validated by `load_profile`, which raises a `ConfigError` listing every
@@ -560,3 +564,68 @@ seen. The digest memory ignores `-force-` files.
 **Consequences.** Changes can be validated on every profile without touching what the reader
 received or what the next digest remembers. A `--dry-run` still fills the full-text cache,
 which is nothing like a "seen" state.
+
+## 21. Count independent sources per theme to decide what is a trend
+
+**Context.** Until 2026-12-01 a single synthesis call was asked to find the trends in about
+50 extractive briefs of up to 900 characters. Audits of the digests of three profiles
+(2026-11-30 and 12-01) rated them 4/10, and the digests carried no supported trend claim:
+the model was asked to notice convergence across sources it never saw in full, and a 32K
+context cannot hold 50 full texts. The filter, a 9B model scoring batches of five, was
+unstable as well: the same press release got 9 in a production run and 4 when re-scored
+with other articles around it, and release notes the criteria put at 0–4 got 9.
+
+**Decision.** Decide what is a trend by **counting**, and use the model only to judge single
+articles and to explain what the count found:
+
+1. every new article is read in full (decision 5) and **assessed alone** by a 27B model
+   (`qwen3.8:27b` in the examples): score, press-release flag, and **one theme** from a
+   registry the filter model grows itself, bge-m3 only shortlisting the 15 closest existing
+   themes;
+2. themes are grouped into **families**, a list the maintainer writes (`families.yaml`); the
+   model only classifies each theme into it;
+3. a pure-Python node counts **independent sources** (distinct outlets, press releases
+   excluded) per theme and family in rolling 7-day windows by publication date, against the
+   sources active each week, and flags **spikes** (a week clearly above the subject's own
+   past) and **rises** (a growing share of sources over 4 weeks);
+4. with the `trends` feature, the digest has one section per signal, explained by the model
+   from the 4–6 articles behind it read in full; the numbers and the weekly curve are
+   written by Python. No signal: "nothing salient this week".
+
+The rules and thresholds are in [architecture.md](architecture.md#trend-counting).
+
+**Measured before building it** (a prototype on 3 months of the local-ai corpus and of a
+broader business profile, full texts of at least 1,500 characters only, 2026-12-01):
+
+- free theme labels clustered by embedding gave 213 themes for 345 articles at a strict
+  threshold (182 used once), or catch-alls of 105 mentions at a loose one: bge-m3 groups by
+  wording, not by subject. Rejected;
+- a registry owned by the filter model (shown the closest themes, reuse or create with a
+  reason) gave 52 themes for 186 local-ai articles, 14 used three times or more, and a
+  week-by-week replay flagged credible rising subjects while staying silent the other weeks;
+- with up to two themes per article, the second slot became a catch-all that inflated one
+  theme's counts; one theme per article, the subject stated first, gave 45 themes for 94
+  kept local-ai articles with no catch-all — subjects fragment instead, which families repair;
+- asked to invent a grouping of about 200 themes, the 27B looped into 72K characters of
+  invalid JSON, and incremental grouping merged almost nothing (216 themes to 195); asked to
+  classify themes into a fixed list, it is reliable. Hence a human list.
+
+**Consequences.**
+
+- The filter costs about 3 s per article instead of 30 s for a whole run of batches on the
+  9B (about 5 minutes for 100 articles); its scores follow the criteria and no longer depend
+  on their neighbours.
+- Counts need history: `trendsonar backfill-themes` tags the last months of a corpus with the
+  same code before the first trend digest. On local-ai, 77 tagged non-press articles over 12
+  weeks gave one spike — a family at 4 independent sources this week against 1.0 expected —
+  and silence on everything else.
+- Nothing is stored but the tags: counts are recomputed every run, so changing the families
+  reclassifies the themes (about 0.5 s each) and gives the new families their history
+  without re-reading any article.
+- The maintainer owns a list per profile. Fragmentation is the accepted side of the trade:
+  a fragmented subject can be regrouped by a family, an article counted under the wrong
+  subject is lost to the right one.
+- The classic mode stays for profiles without the feature; the counting runs there too, and
+  its signals are only logged. In trend mode the digest memory, the balanced selection and
+  the `model_rankings` / `machine_inventory` features are not used yet. The long-term effect
+  on digest quality is not measured yet.

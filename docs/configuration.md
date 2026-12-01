@@ -65,7 +65,7 @@ The recipient is not a variable: it is `email.recipient` in each `profile.yaml`.
 | `base_url` | string, **required** | `"http://localhost:11434"` | — | Ollama server. |
 | `model_filter` | string, **required** | `"qwen3.8:27b"` | — | Assesses each article alone on its full text — score, themes, press-release flag (`filter`) — writes the extractive excerpts (`brief`), and extracts model mentions (`model_rankings`). Runs without thinking. A 9B model is faster but its scores were unstable and lenient (measured 2026-12-01). |
 | `model_embed` | string | `"bge-m3"` | `"bge-m3"` | Embedding model that shortlists the existing themes shown to the filter. Optional: if it is not installed, the shortlist falls back to the most used themes and `check` prints a warning. |
-| `model_synthesize` | string, **required** | `"qwen3.8:27b"` | — | Heavy model that writes the digest, thinking enabled. |
+| `model_synthesize` | string, **required** | `"qwen3.8:27b"` | — | Heavy model that writes the digest (`synthesize`, or `trend_digest` with the `trends` feature), thinking enabled. Also drafts families (`draft-families`). |
 | `num_ctx_synthesize` | integer ≥ 2048 | `32768` | `32768` | Context window of the synthesis model. Ollama pre-allocates its KV cache at load time: weights + KV cache must fit in VRAM. The first knob to lower on a smaller card. |
 
 A model name without a tag matches the `:latest` tag in Ollama. Before each run both models
@@ -275,7 +275,7 @@ themes:
   too_broad: "running AI locally in general; open-weight models in general"
 ```
 
-The filter tags every kept article with 1 or 2 themes from the profile's theme registry,
+The filter tags every kept article with one theme from the profile's theme registry,
 reusing an existing theme whenever it covers the subject — counting themes over time is how
 trends are detected. `domain` tells the model what the watch is about (default: the
 profile's `display_name`); `too_broad` lists the themes that would be the whole domain and
