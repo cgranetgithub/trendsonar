@@ -99,6 +99,24 @@ connection has a 30 s timeout.
 
 The filter threshold is per profile: `filter.threshold` in `prompts.yaml`.
 
+### `trends` (optional)
+
+How the `trends` node turns tagged articles into signals (see `trendsonar/trends.py`). The
+defaults come from a replay of 3 months of two profiles; leave them unless the digests are
+consistently too noisy or too silent.
+
+| Key | Code default | Effect |
+|---|---|---|
+| `baseline_weeks` | `12` | Weeks of history a week is compared with. |
+| `spike_min_sources` | `2` | Independent sources needed this week for a spike. |
+| `spike_ratio` | `3.0` | (observed + 0.5) / (expected + 0.5) needed for a spike. |
+| `new_min_sources` | `3` | Sources needed when the subject's first article is younger than `new_subject_days`. |
+| `new_subject_days` | `14` | Age under which a subject counts as new. |
+| `rise_weeks` | `4` | Recent window of a rise. |
+| `rise_ratio` | `1.5` | Share of active sources needed in the recent window, relative to before. |
+| `rise_min_sources` | `6` | Independent sources needed in the recent window for a rise. |
+| `max_signals` | `5` | Signals passed on to the digest (strongest first). |
+
 ### `search` (SearXNG, optional)
 
 Requires the local instance of `deploy/searxng/` (see its README). The search only runs for a
@@ -180,6 +198,7 @@ email:
 | `regulatory` | `regulatory_calendar.yaml` | A box of verified regulatory deadlines with a countdown; the same calendar is given to the synthesis prompt (`{calendar}`). Deterministic, no LLM. |
 | `model_rankings` | — | Which models the corpus is talking about, weighted by freshness, given to the synthesis prompt (`{rankings}`). A notoriety signal, not a quality judgment. Stays empty until mentions accumulate. |
 | `machine_inventory` | — | The models installed in Ollama, plus the configured ones, given to the synthesis prompt (`{inventory}`), so the digest does not guess the reader's setup. |
+| `trends` | — | The digest is written **one section per counted signal** (`trend_digest`) instead of `brief` + `synthesize`: the `trends` node counts independent sources per theme and family week by week, and each spike or rise gets a section explained from 4–6 articles read in full, with the numbers and the weekly curve written by the program. No signal: "nothing salient this week". The synthesis prompt of `prompts.yaml` is not used; `model_rankings` and `machine_inventory` have no effect in this mode yet. Run `trendsonar backfill-themes` once before switching it on, so the counts have a history. |
 
 A declared feature whose data file is missing is a warning in `check`, not an error: at run time
 the node reports it in the run log and the digest still goes out.
