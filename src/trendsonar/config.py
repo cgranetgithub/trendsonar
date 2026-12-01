@@ -27,6 +27,8 @@ FEATURES: dict[str, str | None] = {
     "regulatory": "regulatory_calendar.yaml",    # verified deadlines, countdown
     "model_rankings": None,                      # model notoriety block (local models)
     "machine_inventory": None,                   # installed Ollama models in the prompt
+    "trends": None,                              # digest = one section per counted signal
+                                                 # (trend_digest), instead of brief + synthesize
 }
 
 PROFILE_FILES = ("profile.yaml", "sources.yaml", "prompts.yaml")
@@ -231,7 +233,10 @@ def feature_warnings(profile: dict) -> list[str]:
     folder = profile["paths"].profile_dir(profile["name"])
     return [f"{folder / FEATURES[f]}: missing, required by feature `{f}`"
             for f in profile["features"] if FEATURES.get(f) and not (folder / FEATURES[f]).is_file()] \
-        + [f"{p} — families disabled until fixed" for p in profile.get("families_problems", [])]
+        + [f"{p} — families disabled until fixed" for p in profile.get("families_problems", [])] \
+        + [f"feature `{f}` has no effect with feature `trends` (the trend digest does not use "
+           f"it yet)" for f in ("model_rankings", "machine_inventory")
+           if "trends" in profile["features"] and f in profile["features"]]
 
 
 def validate_families(families, where: Path) -> list[str]:

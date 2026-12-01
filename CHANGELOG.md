@@ -22,6 +22,14 @@ a minor version may change the configuration format; such changes are listed her
   corpus with the filter's code, reading the texts still missing; only articles read in
   full count. Idempotent.
 - **`trendsonar draft-families`**: drafts a `families.yaml` from the profile's themes.
+- **`trends` node** (`trendsonar/trends.py`, after the filter, every profile): counts
+  independent sources per theme and family in 7-day windows by publication date (press
+  releases excluded, active sources as denominator) and detects spikes and rises; logged in
+  the run log, passed on in `state["trends"]`. Settings under `trends.*`.
+- **Feature `trends`**: the digest is written by `trend_digest`, one section per signal,
+  from the full texts behind it, with the numbers and weekly curve written by the program;
+  "nothing salient" when there is no signal. The audit judge is told how such a digest is
+  made.
 - **Press-release flag** (`articles_corpus.press_release`), set by the filter.
 
 - **`read` node**, between `dedup` and `filter`: every new article (RSS and search) is

@@ -124,6 +124,8 @@ RSS sources (+ SearXNG search if search.enabled)
                      ONE THEME from the profile's theme registry, press-release flag
                      → keeps articles ≥ threshold/10, persists them WITH their text in
                      articles_corpus and their themes in article_themes (SQLite)
+    ↓ trends       — counts independent sources per theme and family, week by week;
+                     spikes and rises → state["trends"] (pure Python, NO LLM)
     ↓ regulatory*  — verified regulatory deadlines, countdown (pure Python, NO LLM)
     ↓ brief        — factual extractive excerpt (model_filter) of each article that
                      synthesize will receive; cached in articles_corpus (also reads, once,
@@ -194,6 +196,7 @@ src/trendsonar/     # The package (`trendsonar` command, `python -m trendsonar`)
   audit_report.py  # Audit ratings over time (CLI, read-only) — input of /audit-review
   themes.py        # Theme registry (bge-m3 shortlist) + families classification
   backfill.py      # backfill-themes (tag the last months) and draft-families commands
+  trends.py        # Counting independent sources per theme/family, spike and rise detection
   nodes/
     collect.py     # RSS fetch, normalization, URL hashing, search call
     search.py      # SearXNG complementary search — parsing, dates, false multiples
@@ -626,6 +629,22 @@ usage fallback fragments and is never redone. An invalid `families.yaml` disable
 families with a warning — an optional file must never cancel a digest (review, 2026-12-01).
 `draft-families` writes `families.draft.yaml` only, never the live list. Measured: the 27B cannot invent families
 (see above), it classifies into a fixed list reliably; `draft-families` only proposes names.
+
+**Counting and writing (lots 3-4).** The `trends` node (`trendsonar/trends.py`, pure
+Python, every profile) counts independent sources — distinct outlets, press releases
+excluded — per theme and family, in rolling 7-day windows by PUBLICATION date, over 12
+weeks, with the week's active sources as denominator (a new feed does not make subjects
+"rise"). Spike: observed ≥ 2 and (obs+0.5)/(exp+0.5) ≥ 3; a subject whose first ARTICLE is
+under 14 days old needs 3 (its expected count is 0 by construction; the age comes from the
+first article, not the theme's creation date — the backfill creates months of themes on one
+day). Rise: share over the last 4 weeks ≥ 1.5× the share before, ≥ 6 sources. A theme
+signal inside a rising family is attached to it. With the profile feature `trends`,
+`trend_digest` replaces brief + synthesize: one section per signal (top 5), 4-6 articles
+read in full (one per outlet first, plus up to 2 older ones; 7,000 characters each, inside
+32K), the numbers and curve written by Python, the 27B explaining with [n] citations;
+no signal → "nothing salient". Same output contract, so grounding, audit and send are
+unchanged. In this mode the profile's synthesis prompt, `model_rankings` and
+`machine_inventory` are not used (yet).
 
 **Profile settings** (`prompts.yaml`, optional): `themes.domain` (what the watch is about)
 and `themes.too_broad` (the whole-domain themes the model must not create — without it,

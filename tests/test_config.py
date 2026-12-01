@@ -166,21 +166,21 @@ class TestFeatures:
         assert not {"regulatory", "accounts"} & nodes
 
     def test_articles_are_read_before_the_filter(self, tmp_path):
-        """2026-11-30: dedup → read → filter → [regulatory] → brief → synthesize."""
+        """2026-11-30: dedup → read → filter → trends (2026-12-01) → [regulatory] → brief → synthesize."""
         from trendsonar.graph import build_graph
 
         def edges(profile):
             return {(e.source, e.target) for e in build_graph(profile).get_graph().edges}
 
         plain = edges(load_profile("p", _home(tmp_path / "plain")))
-        assert {("dedup", "read"), ("read", "filter"), ("filter", "brief"),
-                ("brief", "synthesize")} <= plain
+        assert {("dedup", "read"), ("read", "filter"), ("filter", "trends"),
+                ("trends", "brief"), ("brief", "synthesize")} <= plain
         assert ("dedup", "filter") not in plain
 
         paths = _home(tmp_path, profile={"features": ["regulatory"]}, name="reg")
         shutil.copy(FIXTURES / "regulatory_calendar.yaml", paths.profile_dir("reg"))
         reg = edges(load_profile("reg", paths))
-        assert {("read", "filter"), ("filter", "regulatory"), ("regulatory", "brief")} <= reg
+        assert {("read", "filter"), ("trends", "regulatory"), ("regulatory", "brief")} <= reg
 
 
 class TestDigestLanguage:
@@ -341,3 +341,9 @@ class TestFamilies:
         paths = _home(tmp_path)
         (paths.profile_dir("p") / "families.yaml").write_text("families: [unclosed\n")
         assert load_profile("p", paths)["families"] is None
+
+
+def test_features_ignored_in_trends_mode_are_warned(tmp_path):
+    paths = _home(tmp_path, profile={"features": ["trends", "machine_inventory"]})
+    warnings = feature_warnings(load_profile("p", paths))
+    assert any("`machine_inventory` has no effect with feature `trends`" in w for w in warnings)
