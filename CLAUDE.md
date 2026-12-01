@@ -185,12 +185,15 @@ A run log (`state["run_log"]`) is appended by each node and displayed at the bot
 
 ```
 src/trendsonar/     # The package (`trendsonar` command, `python -m trendsonar`)
-  main.py          # CLI: trendsonar run|check|init|daemon|audit-report, --home; preflight, alerts
+  main.py          # CLI: trendsonar run|check|init|daemon|audit-report|backfill-themes|
+                   # draft-families, --home; preflight, alerts
   paths.py         # Where config, data and .env live: --home > TRENDSONAR_HOME > checkout > XDG
   graph.py         # Builds the LangGraph pipeline (StateGraph)
   state.py         # TypedDicts: Article, LogEntry, WatchState
   config.py        # Profile loading + validation (ConfigError), FEATURES
   audit_report.py  # Audit ratings over time (CLI, read-only) — input of /audit-review
+  themes.py        # Theme registry (bge-m3 shortlist) + families classification
+  backfill.py      # backfill-themes (tag the last months) and draft-families commands
   nodes/
     collect.py     # RSS fetch, normalization, URL hashing, search call
     search.py      # SearXNG complementary search — parsing, dates, false multiples
@@ -609,6 +612,15 @@ themes (28 used once): the "open-weight models for local coding agents" subject 
 harness, VRAM fit, ternary quantization, RL training… That is the right side to err on:
 **fragmentation is repaired afterwards by the families (next lot), a catch-all cannot be
 undone** — an article counted under the wrong subject is lost to the right one.
+
+**Families and history (lot 2).** `families.yaml` (optional, the maintainer's list) groups
+the fine themes; `themes.sync_families` classifies each theme into it with the filter model
+(`theme_family`, `''` = outside) and reclassifies everything when the list's hash
+(`registry_meta`) changes — articles are never re-read for that. `trendsonar
+backfill-themes` tags the last 3 months with the filter's own code so counts have a
+baseline from the first run: only articles read in full (texts missing are read now), each
+re-scored on the current filter scale, idempotent. Measured: the 27B cannot invent families
+(see above), it classifies into a fixed list reliably; `draft-families` only proposes names.
 
 **Profile settings** (`prompts.yaml`, optional): `themes.domain` (what the watch is about)
 and `themes.too_broad` (the whole-domain themes the model must not create — without it,

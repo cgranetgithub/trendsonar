@@ -301,3 +301,33 @@ class TestThemeSettings:
         prompts = {**PROMPTS, "themes": "local AI"}
         assert any("`themes` must be a mapping" in p
                    for p in _problems(_home(tmp_path, prompts=prompts)))
+
+
+class TestFamilies:
+    """families.yaml is optional; when present it must be a usable list (2026-12-01)."""
+
+    def test_absent_is_none(self, tmp_path):
+        assert load_profile("p", _home(tmp_path))["families"] is None
+
+    def test_loaded_and_trimmed(self, tmp_path):
+        paths = _home(tmp_path)
+        (paths.profile_dir("p") / "families.yaml").write_text(yaml.safe_dump(
+            {"families": [{"label": " Agent governance ", "description": "d"},
+                          {"label": "EU funding"}]}))
+        assert load_profile("p", paths)["families"] == [
+            {"label": "Agent governance", "description": "d"},
+            {"label": "EU funding", "description": ""}]
+
+    def test_problems_named(self, tmp_path):
+        paths = _home(tmp_path)
+        (paths.profile_dir("p") / "families.yaml").write_text(yaml.safe_dump(
+            {"families": [{"label": "A"}, {"label": "a"}, {"description": "no label"},
+                          {"label": "B", "description": 3}]}))
+        problems = " ".join(_problems(paths))
+        assert "listed twice" in problems and "family #3 needs" in problems
+        assert "`description` must be a string" in problems
+
+    def test_empty_list_rejected(self, tmp_path):
+        paths = _home(tmp_path)
+        (paths.profile_dir("p") / "families.yaml").write_text("families: []\n")
+        assert any("non-empty list" in p for p in _problems(paths))

@@ -233,6 +233,28 @@ def feature_warnings(profile: dict) -> list[str]:
             for f in profile["features"] if FEATURES.get(f) and not (folder / FEATURES[f]).is_file()]
 
 
+def validate_families(families, where: Path) -> list[str]:
+    """
+    `families.yaml` (optional): `families: [{label, description}]`, labels unique. The list
+    is the maintainer's — the filter model only classifies themes into it (themes.py).
+    """
+    if not isinstance(families, list) or not families:
+        return [f"{where}: `families` must be a non-empty list of {{label, description}}"]
+    problems, seen = [], set()
+    for i, f in enumerate(families, 1):
+        label = f.get("label") if isinstance(f, dict) else None
+        if not isinstance(label, str) or not label.strip():
+            problems.append(f"{where}: family #{i} needs a non-empty `label`")
+            continue
+        if label.strip().casefold() in seen:
+            problems.append(f"{where}: family `{label}` is listed twice")
+        seen.add(label.strip().casefold())
+        description = f.get("description", "")
+        if not isinstance(description, str):
+            problems.append(f"{where}: family `{label}`: `description` must be a string")
+    return problems
+
+
 def list_profiles(paths: Paths) -> list[str]:
     if not paths.profiles_dir.is_dir():
         return []
@@ -266,6 +288,11 @@ def load_profile(profile_name: str, paths: Paths | None = None) -> dict:
         problems += validate_settings(settings, paths.settings_file)
     problems += validate_profile_files(profile_yaml, sources, prompts, profile_dir,
                                        _get(settings, "delivery.method"))
+    families = None
+    families_file = profile_dir / "families.yaml"
+    if families_file.is_file():
+        families = _read_yaml(families_file, problems).get("families")
+        problems += validate_families(families, families_file)
     if problems:
         raise ConfigError(problems)
 
@@ -281,6 +308,9 @@ def load_profile(profile_name: str, paths: Paths | None = None) -> dict:
         # true in settings.yaml. See src/trendsonar/nodes/search.py.
         "search_queries": sources.get("search_queries") or [],
         "prompts": prompts,
+        # Optional theme families (families.yaml), None without the file
+        "families": ([{"label": f["label"].strip(), "description": f.get("description", "")}
+                      for f in families] if families else None),
         "settings": settings,
         "paths": paths,
     }

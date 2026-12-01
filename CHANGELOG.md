@@ -15,6 +15,13 @@ a minor version may change the configuration format; such changes are listed her
   by the embedding model `ollama.model_embed`, default `bge-m3`) or creating a new one. First
   step of trend detection by counting themes over time. Optional profile settings
   `themes.domain` and `themes.too_broad` in `prompts.yaml`.
+- **Theme families** (`families.yaml`, optional, per profile): the maintainer's list of
+  sections; the filter model classifies every theme into it (`theme_family`), and every
+  theme is reclassified when the list changes.
+- **`trendsonar backfill-themes`**: tags the last N months (default 3) of a profile's
+  corpus with the filter's code, reading the texts still missing; only articles read in
+  full count. Idempotent.
+- **`trendsonar draft-families`**: drafts a `families.yaml` from the profile's themes.
 - **Press-release flag** (`articles_corpus.press_release`), set by the filter.
 
 - **`read` node**, between `dedup` and `filter`: every new article (RSS and search) is

@@ -367,6 +367,27 @@ def daemon(profile_name: str, paths: Paths):
         print("\nStopping.")
 
 
+def themes_command(args, paths: Paths) -> int:
+    """`backfill-themes` and `draft-families` (trendsonar/backfill.py). Exit code 1 on error."""
+    from trendsonar.backfill import backfill_themes, draft_families
+    try:
+        profile = load_profile(args.profile, paths)
+    except (ValueError, ConfigError) as e:
+        print(f"❌ {e}")
+        return 1
+    missing = check_models(profile)
+    if missing:
+        print(f"❌ Ollama model(s) not available: {', '.join(missing)}")
+        return 1
+    if args.command == "backfill-themes":
+        if args.months < 1:
+            print("❌ --months must be at least 1")
+            return 1
+        backfill_themes(profile, months=args.months, limit=args.limit)
+        return 0
+    return 0 if draft_families(profile) else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     home_help = ("Folder holding config/, data/ and .env (default: $TRENDSONAR_HOME, then the "
                  "current directory if it holds config/settings.yaml, then "
@@ -402,6 +423,20 @@ def build_parser() -> argparse.ArgumentParser:
                               help="Troubleshooting: run a profile every day at digest.schedule_hour")
     daemon_p.add_argument("--profile", required=True)
 
+    backfill_p = sub.add_parser(
+        "backfill-themes", parents=[home],
+        help="Tag the last months of a profile's corpus with themes (theme history)")
+    backfill_p.add_argument("--profile", required=True)
+    backfill_p.add_argument("--months", type=int, default=3,
+                            help="History depth in months (default: 3)")
+    backfill_p.add_argument("--limit", type=int, default=None,
+                            help="At most this many articles (to try it out)")
+
+    draft_p = sub.add_parser(
+        "draft-families", parents=[home],
+        help="Write a draft families.yaml from a profile's themes, to edit")
+    draft_p.add_argument("--profile", required=True)
+
     # Its own options (--last, --details, --json…) are passed through to audit_report.main.
     sub.add_parser("audit-report", parents=[home], add_help=False,
                    help="Audit ratings over time (options: trendsonar audit-report --help)")
@@ -426,6 +461,8 @@ def main(argv: list[str] | None = None):
         sys.exit(init(paths))
     if args.command == "run":
         run(args.profile, force=args.force, dry_run=args.dry_run, paths=paths)
+    elif args.command in ("backfill-themes", "draft-families"):
+        sys.exit(themes_command(args, paths))
     elif args.command == "daemon":
         daemon(args.profile, paths)
     elif args.command == "audit-report":

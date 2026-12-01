@@ -122,3 +122,76 @@ def test_theme_without_vector_stays_in_the_shortlist(tmp_path):
     reg.vectors.pop(q)                                          # as if its embed had failed
     reg.create("European funding", "funding rounds", "a2")
     assert q in reg.shortlist("A funding round", "text", k=2)
+
+
+# ── families ────────────────────────────────────────────────────────────────
+
+FAMILIES = [{"label": "Quantum security", "description": "post-quantum crypto"},
+            {"label": "European funding", "description": "VC in Europe"}]
+
+
+def _classifier(answers):
+    """Answers family numbers from a dict keyed by a word of the theme label."""
+    calls = []
+
+    def ask(prompt):
+        calls.append(prompt)
+        theme_line = prompt.split("THEME: ")[1]
+        for key, n in answers.items():
+            if key in theme_line:
+                return f'{{"family": {n}}}'
+        return "garbage"
+    return ask, calls
+
+
+def _families_of(db):
+    with sqlite3.connect(db) as conn:
+        return dict(conn.execute("SELECT theme_id, family FROM theme_family"))
+
+
+def test_sync_classifies_new_themes_only(tmp_path):
+    db = tmp_path / "p.db"
+    reg = th.ThemeRegistry(db, lambda t: None)
+    q = reg.create("Post-quantum migration", "", "a")
+    ask, calls = _classifier({"quantum": 1, "funding": 2, "Robot": 0})
+    stats = th.sync_families(db, FAMILIES, ask)
+    assert stats == {"classified": 1, "outside": 0, "failed": 0, "reclassified_all": True}
+    f = reg.create("Seed funding rounds", "", "b")
+    r = reg.create("Robot arms", "", "c")
+    stats = th.sync_families(db, FAMILIES, ask)
+    assert stats["reclassified_all"] is False and len(calls) == 3   # only the 2 new ones
+    assert _families_of(db) == {q: "Quantum security", f: "European funding", r: th.OUTSIDE}
+
+
+def test_changed_list_reclassifies_everything(tmp_path):
+    db = tmp_path / "p.db"
+    reg = th.ThemeRegistry(db, lambda t: None)
+    reg.create("Post-quantum migration", "", "a")
+    ask, calls = _classifier({"quantum": 1})
+    th.sync_families(db, FAMILIES, ask)
+    edited = [{"label": "Cryptography", "description": "all crypto"}] + FAMILIES[1:]
+    stats = th.sync_families(db, edited, ask)
+    assert stats["reclassified_all"] and _families_of(db) == {1: "Cryptography"}
+
+
+def test_unusable_answer_left_for_next_sync(tmp_path):
+    db = tmp_path / "p.db"
+    reg = th.ThemeRegistry(db, lambda t: None)
+    reg.create("Something odd", "", "a")
+    ask, _ = _classifier({})
+    assert th.sync_families(db, FAMILIES, ask)["failed"] == 1
+    assert _families_of(db) == {}
+    ask, _ = _classifier({"odd": 2})
+    assert th.sync_families(db, FAMILIES, ask)["classified"] == 1
+
+
+def test_no_families_no_work(tmp_path):
+    assert th.sync_families(tmp_path / "p.db", None, lambda p: 1 / 0)["classified"] == 0
+
+
+def test_parse_family_answer():
+    assert th.parse_family_answer('{"family": 2}', 2) == 2
+    assert th.parse_family_answer('{"family": 0}', 2) == 0
+    for bad in ('{"family": 3}', '{"family": -1}', '{"family": true}', '{"family": "1"}',
+                "none", None, "[1]"):
+        assert th.parse_family_answer(bad, 2) is None, bad

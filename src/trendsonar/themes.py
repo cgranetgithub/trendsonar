@@ -29,7 +29,10 @@ dates: no counter is stored, so the history of any theme (or family, later) is a
 retroactively.
 """
 
+import hashlib
+import json
 import math
+import re
 import sqlite3
 from array import array
 from pathlib import Path
@@ -236,3 +239,110 @@ class ThemeRegistry:
                                    (article_id, t))
                 if cur.rowcount:
                     self.uses[t] = self.uses.get(t, 0) + 1
+
+
+# ── Families ─────────────────────────────────────────────────────────────────
+#
+# One theme per article fragments subjects (measured 2026-12-01: on local-ai, "open-weight
+# models for local coding agents" splits into harness, VRAM fit, ternary quantization, RL
+# training…). FAMILIES regroup them: the sections an analyst would give a weekly report
+# ("Governance of AI agents", "European tech funding"). The list is the maintainer's
+# (`families.yaml` in the profile folder): measured on the lot 0 prototype, the 27B cannot
+# invent a good grouping (one call over 216 themes looped into 72K characters of invalid
+# JSON; incremental grouping merged nothing, 216 → 195), but it classifies a theme into a
+# FIXED list reliably.
+#
+# Storage: `theme_family` (theme_id → family label, '' = outside the families) and
+# `registry_meta` (hash of the families list). When the list changes, every theme is
+# reclassified (~0.5 s per theme); the articles are never re-read. Counts are recomputed
+# from dated rows, so a new family has its history at once.
+
+OUTSIDE = ""   # family of a theme that fits none of the list
+
+FAMILY_PROMPT = """Put this theme into ONE of the families below, or answer 0 if none of them
+is really about the theme's subject (do not force it).
+
+FAMILIES:
+{families}
+
+THEME: {label} — {description}
+
+Answer ONLY with JSON: {{"family": <number>}}"""
+
+
+def families_hash(families: list[dict]) -> str:
+    """Fingerprint of the families list: labels and descriptions, in order."""
+    text = "\n".join(f"{f['label']}\t{f.get('description', '')}" for f in families)
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def init_family_tables(db_path: Path):
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS theme_family (
+                theme_id INTEGER PRIMARY KEY,
+                family   TEXT NOT NULL      -- a family label, or '' outside the families
+            );
+            CREATE TABLE IF NOT EXISTS registry_meta (
+                key   TEXT PRIMARY KEY,
+                value TEXT
+            );
+        """)
+
+
+def parse_family_answer(content: str, n_families: int) -> int | None:
+    """The family number (1-based) from the model's JSON, 0 for outside, None if unusable."""
+    match = re.search(r'\{.*\}', content or "", flags=re.DOTALL)
+    if not match:
+        return None
+    try:
+        value = json.loads(match.group(0)).get("family")
+    except (json.JSONDecodeError, AttributeError):
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= n_families:
+        return None
+    return value
+
+
+def sync_families(db_path: Path, families: list[dict] | None, ask) -> dict:
+    """
+    Brings `theme_family` in line with the families list.
+
+    `ask(prompt) -> str` calls the model (injected: tests run without Ollama).
+    - No families file: nothing to do (theme-level counting only).
+    - The list changed since the last sync (hash): every theme is reclassified.
+    - Otherwise: only the themes not classified yet (created since the last sync).
+    An unusable answer leaves the theme unclassified: it is retried at the next sync.
+    Returns counters for the log: {"classified", "outside", "failed", "reclassified_all"}.
+    """
+    stats = {"classified": 0, "outside": 0, "failed": 0, "reclassified_all": False}
+    if not families:
+        return stats
+    init_theme_tables(db_path)
+    init_family_tables(db_path)
+    listing = "\n".join(f"{i}. {f['label']} — {f.get('description', '')}"
+                        for i, f in enumerate(families, 1))
+    current = families_hash(families)
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute("SELECT value FROM registry_meta WHERE key = 'families_hash'").fetchone()
+        if not row or row[0] != current:
+            conn.execute("DELETE FROM theme_family")
+            stats["reclassified_all"] = True
+        todo = conn.execute(
+            "SELECT id, label, description FROM themes "
+            "WHERE id NOT IN (SELECT theme_id FROM theme_family) ORDER BY id").fetchall()
+    for theme_id, label, description in todo:
+        answer = parse_family_answer(
+            ask(FAMILY_PROMPT.format(families=listing, label=label, description=description)),
+            len(families))
+        if answer is None:
+            stats["failed"] += 1
+            continue
+        family = families[answer - 1]["label"] if answer else OUTSIDE
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("INSERT OR REPLACE INTO theme_family VALUES (?, ?)", (theme_id, family))
+        stats["outside" if answer == 0 else "classified"] += 1
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("INSERT OR REPLACE INTO registry_meta VALUES ('families_hash', ?)",
+                     (current,))
+    return stats

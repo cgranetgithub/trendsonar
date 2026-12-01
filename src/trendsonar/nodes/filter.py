@@ -9,7 +9,7 @@ from langchain_core.messages import HumanMessage
 
 from trendsonar.state import Article
 from trendsonar.paths import profile_paths
-from trendsonar.themes import ThemeRegistry, embed_texts, init_theme_tables
+from trendsonar.themes import ThemeRegistry, embed_texts, init_theme_tables, sync_families
 
 
 # Characters of full text shown to the model per article. Since 2026-12-01 the filter
@@ -230,28 +230,16 @@ def make_filter_node(profile: dict):
     """
     settings = profile["settings"]
     filter_cfg = profile["prompts"]["filter"]
-    themes_cfg = profile["prompts"].get("themes") or {}
     db_path = profile_paths(profile).db(profile['name'])  # same DB as dedup
     model_name = settings["ollama"]["model_filter"]
-    base_url = settings["ollama"]["base_url"]
     embed_model = settings["ollama"].get("model_embed", "bge-m3")
 
-    llm = ChatOllama(
-        model=model_name,
-        base_url=base_url,
-        temperature=0,    # deterministic: stable scores, no creativity
-        reasoning=False,  # no thinking: with it, scoring generated thousands of reasoning
-                          # tokens per call for a one-line JSON answer
-        num_ctx=FILTER_NUM_CTX,
-        format="json",    # Ollama constrains the answer to valid JSON
-        num_predict=512,  # the answer is ~50 tokens; caps a runaway generation (the 27B
-                          # looped for 72K characters of JSON on another task, 2026-12-01)
-    )
+    llm = make_filter_llm(settings)
     threshold = filter_cfg.get("threshold", 6)       # minimum score to pass the filter
     prompt_template = filter_cfg["prompt"]            # prompt defined in the profile's prompts.yaml
     max_out = settings["pipeline"]["max_articles_for_synthesis"]  # max number sent to the synthesis LLM
-    domain = themes_cfg.get("domain") or profile.get("display_name") or profile["name"]
-    too_broad = themes_cfg.get("too_broad") or f"{domain} in general"
+    domain, too_broad = theme_scope(profile)
+    families = profile.get("families")
 
     def filter_articles(state: dict) -> dict:
         """
@@ -277,9 +265,7 @@ def make_filter_node(profile: dict):
                     "run_log": list(state.get("run_log", [])) + [log_entry]}
 
         try:
-            _init_corpus_db(db_path)
-            registry = ThemeRegistry(
-                db_path, lambda texts: embed_texts(base_url, embed_model, texts))
+            registry = open_registry(profile, db_path)
         except Exception as e:
             # Without its registry the filter cannot tag; it must not silently score without
             # themes either (the trend counts would have holes). Same treatment as an
@@ -353,6 +339,19 @@ def make_filter_node(profile: dict):
                           f"article(s) — {stats['db_errors'][0]}")
         if not registry.embedding_ok:
             themes_note += f" · ⚠️ embeddings unavailable ({embed_model}), shortlist by usage"
+        # New themes go into the maintainer's families (families.yaml), and every theme is
+        # reclassified when the list changed. Never fatal: an unclassified theme is retried
+        # at the next sync.
+        if families:
+            try:
+                fam = sync_families(db_path, families, lambda p: _invoke(llm, p).content)
+                themes_note += (f" · families: {fam['classified']} classified, "
+                                f"{fam['outside']} outside"
+                                + (" (list changed: all reclassified)"
+                                   if fam["reclassified_all"] else "")
+                                + (f", {fam['failed']} failed" if fam["failed"] else ""))
+            except Exception as e:
+                errors.append(f"filter: families not synced — {e}")
         tok_note = (f" · {stats['tok_in']:,}→{stats['tok_out']:,} tokens"
                     if stats["tok_in"] else "")
 
@@ -375,8 +374,38 @@ def make_filter_node(profile: dict):
     return filter_articles
 
 
+def make_filter_llm(settings: dict) -> ChatOllama:
+    """The filter model as the node, the backfill and the family sync use it."""
+    return ChatOllama(
+        model=settings["ollama"]["model_filter"],
+        base_url=settings["ollama"]["base_url"],
+        temperature=0,    # deterministic: stable scores, no creativity
+        reasoning=False,  # no thinking: with it, scoring generated thousands of reasoning
+                          # tokens per call for a one-line JSON answer
+        num_ctx=FILTER_NUM_CTX,
+        format="json",    # Ollama constrains the answer to valid JSON
+        num_predict=512,  # the answer is ~50 tokens; caps a runaway generation (the 27B
+                          # looped for 72K characters of JSON on another task, 2026-12-01)
+    )
+
+
+def open_registry(profile: dict, db_path: Path) -> ThemeRegistry:
+    """The profile's theme registry, embeddings bound to the settings."""
+    ollama = profile["settings"]["ollama"]
+    _init_corpus_db(db_path)
+    return ThemeRegistry(db_path, lambda texts: embed_texts(
+        ollama["base_url"], ollama.get("model_embed", "bge-m3"), texts))
+
+
+def theme_scope(profile: dict) -> tuple[str, str]:
+    """`themes.domain` and `themes.too_broad` of the profile, with their defaults."""
+    cfg = profile["prompts"].get("themes") or {}
+    domain = cfg.get("domain") or profile.get("display_name") or profile["name"]
+    return domain, cfg.get("too_broad") or f"{domain} in general"
+
+
 def _assess_all(llm, registry: ThemeRegistry, articles: list[Article], prompt_template: str,
-                threshold: float, domain: str, too_broad: str) -> dict:
+                threshold: float, domain: str, too_broad: str, progress=None) -> dict:
     """
     Assesses the articles one by one, in PUBLICATION order: a theme founded by an earlier
     article is in the registry, and can be reused, when a later one is assessed — the order
@@ -385,11 +414,15 @@ def _assess_all(llm, registry: ThemeRegistry, articles: list[Article], prompt_te
     Sets on each article: `score` (None if unusable), `press_release`, and the private
     marker `_scored`. Records the themes of the articles at or above the threshold.
     Returns counters for the log. Propagates LLMUnavailableError.
+    `progress(done, total)`, if given, is called after each article (backfill command).
     """
     criteria = criteria_of(prompt_template)
     stats = {"reused": 0, "untagged": 0, "already": 0, "tok_in": 0, "tok_out": 0,
              "db_errors": []}
-    for article in sorted(articles, key=lambda a: a.get("published") or ""):
+    ordered = sorted(articles, key=lambda a: a.get("published") or "")
+    for done, article in enumerate(ordered, 1):
+        if progress and done > 1:
+            progress(done - 1, len(ordered))
         text = _score_text(article)
         candidates = registry.shortlist(article["title"], text)
         prompt = ASSESS_PROMPT.format(
@@ -434,6 +467,8 @@ def _assess_all(llm, registry: ThemeRegistry, articles: list[Article], prompt_te
         except sqlite3.Error as e:
             stats["untagged"] += 1
             stats["db_errors"].append(str(e))
+    if progress and ordered:
+        progress(len(ordered), len(ordered))
     return stats
 
 
