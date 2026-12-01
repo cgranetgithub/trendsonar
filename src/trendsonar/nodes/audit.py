@@ -205,16 +205,7 @@ def _format_corpus(corpus: list) -> str:
     blocks = []
     for i, a in enumerate(corpus, 1):
         full_text = (a.get("full_text") or "").strip()
-        if a.get("given_chars") and full_text:
-            # Trend digest (feature `trends`): the writer read this article itself, up to
-            # `given_chars` characters — no brief in between (review of 2026-12-01: shown as
-            # "not read", the judge blamed sections for facts that were in the text)
-            cut = full_text[:MAX_FULL_TEXT_CHARS]
-            if len(full_text) > MAX_FULL_TEXT_CHARS:
-                cut += f" […truncated, stored text is {len(full_text):,} characters]"
-            body = (f"    Full text (the writing model read its first {a['given_chars']:,} "
-                    f"characters):\n    {cut}")
-        elif a.get("brief") and full_text:
+        if a.get("brief") and full_text:
             cut = full_text[:MAX_FULL_TEXT_CHARS]
             if len(full_text) > MAX_FULL_TEXT_CHARS:
                 # "stored": the read node already caps what it keeps, so this is not

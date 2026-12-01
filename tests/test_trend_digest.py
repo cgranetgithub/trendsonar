@@ -175,3 +175,53 @@ def test_graph_uses_trend_digest_with_the_feature(tmp_path):
     assert {("filter", "trends"), ("trends", "trend_digest"),
             ("trend_digest", "grounding")} <= edges
     assert not any("brief" in e or "synthesize" in e for e in edges)
+
+
+# ── review fixes (2026-12-01) ───────────────────────────────────────────────
+
+class FlakySummaries(FakeLLM):
+    def invoke(self, messages):
+        if messages[0].content.startswith("Summarise this article") and "Title b" in messages[0].content:
+            self.prompts.append(messages[0].content)
+            raise TimeoutError("ollama timeout")
+        return super().invoke(messages)
+
+
+def test_one_failed_summary_does_not_cost_the_digest(tmp_path, monkeypatch):
+    _corpus(tmp_path, [("a", "S1", "2026-11-29"), ("b", "S2", "2026-11-30")])
+    out, _ = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["b", "a"]}],
+                  llm=FlakySummaries())
+    assert out["digest_md"] and "## La thèse" in out["digest_md"]
+    assert any("summary of 'Title b' failed" in e for e in out["errors"])
+
+
+def test_signal_without_readable_article_is_not_to_be_developed(tmp_path, monkeypatch):
+    _corpus(tmp_path, [("a", "S1", "2026-11-29")])
+    out, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["missing"]}])
+    synth = [p for p in llm.prompts if p.startswith("You write")][0]
+    assert "NO ARTICLE READABLE — do not develop it" in synth
+
+
+def test_overflow_after_trimming_is_reported(tmp_path, monkeypatch):
+    _corpus(tmp_path, [("a", "S1", "2026-11-29")])
+    out, _ = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}], num_ctx=12_050)
+    assert any("expect a degraded digest" in e for e in out["errors"])
+
+
+def test_failed_week_is_not_archived_as_markdown(tmp_path, monkeypatch):
+    """The next digests read archived headings as « already covered »."""
+    _corpus(tmp_path, [("a", "S1", "2026-11-29")])
+    _run(tmp_path, monkeypatch, [SPIKE], llm=FakeLLM(fail=True))
+    reports = tmp_path / "d" / "reports" / "p"
+    assert not list(reports.glob("*.md")) and list(reports.glob("*.html"))
+
+
+def test_previous_digest_headings_are_not_prompt_context(tmp_path, monkeypatch):
+    """Grounding accepts figures from prompt_context: past headings must not be in it."""
+    _corpus(tmp_path, [("a", "S1", "2026-11-29")])
+    monkeypatch.setattr(td, "_continuity_block", lambda previous: "\nPAST: Qwen 72B on 24 GB\n")
+    out, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}])
+    synth = [p for p in llm.prompts if p.startswith("You write")][0]
+    assert "PAST: Qwen 72B" in synth                    # the model sees it
+    assert "72B" not in out["prompt_context"]           # grounding does not accept it
+    assert "PAST: Qwen 72B" in out["synthesis_instructions"]

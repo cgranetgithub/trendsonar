@@ -204,6 +204,8 @@ def make_trend_digest_node(profile: dict):
     summariser = ChatOllama(model=settings["ollama"]["model_filter"], base_url=base_url,
                             temperature=0, reasoning=False, num_ctx=16_384, num_predict=900)
 
+    summary_errors: list = []
+
     def summarise(article: dict) -> str:
         """The cached summary, or a new one (stored). Falls back on the article's start."""
         if article.get("digest_summary"):
@@ -212,7 +214,14 @@ def make_trend_digest_node(profile: dict):
             title=article["title"], source=article["source"],
             published=(article.get("published") or "")[:10],
             text=(article["full_text"] or "")[:SUMMARY_INPUT_CHARS])
-        summary = summariser.invoke([HumanMessage(content=prompt)]).content.strip()
+        try:
+            summary = summariser.invoke([HumanMessage(content=prompt)]).content.strip()
+        except Exception as e:
+            # One failed summary must not cost the week its digest (review 2026-12-01):
+            # the article's start stands in, not cached, and the error is reported
+            summary_errors.append(f"trend_digest: summary of '{article['title'][:60]}' "
+                                  f"failed — {e}")
+            return (article["full_text"] or "")[:1_200]
         if len(summary) < 200:               # unusable answer: never an empty article
             return (article["full_text"] or "")[:1_200]
         with sqlite3.connect(db_path) as conn:
@@ -258,7 +267,9 @@ def make_trend_digest_node(profile: dict):
                 themes = ", ".join(t["label"] for t in s.get("themes", []))
                 lines.append(f"- {s['label']} — {what}"
                              + (f"; themes: {themes}" if themes else "")
-                             + (f"; articles {', '.join(f'[{n}]' for n in nums)}" if nums else ""))
+                             + (f"; articles {', '.join(f'[{n}]' for n in nums)}" if nums else
+                                "; NO ARTICLE READABLE — do not develop it, mention it in "
+                                "one line at most"))
             corpus.extend(a for a in extra if a not in corpus)
             articles_text = SIGNALS_BLOCK.format(
                 signals="\n".join(lines) or "(no signal this week)",
@@ -266,7 +277,7 @@ def make_trend_digest_node(profile: dict):
             prompt = template.format(articles=articles_text, rankings=rankings,
                                      inventory=inventory,
                                      calendar=state.get("regulatory_prompt", ""),
-                                     language=language, min_sources=min_sources) + continuity
+                                     language=language, min_sources=min_sources)
             return corpus, prompt, articles_text
 
         # Summaries are what costs room: written (or read from the cache) first, then the
@@ -274,18 +285,28 @@ def make_trend_digest_node(profile: dict):
         # signal group, until RESERVED_TOKENS of the context stay free
         for a in [a for g in groups for a in g] + extra:
             a["brief"] = summarise(a)        # _format_articles shows it as read in full
+        # Trimming a group drops its LAST article first, i.e. the older one kept to show the
+        # change: the recent independent sources are what the signal is made of.
         budget_chars = (num_ctx - RESERVED_TOKENS) * CHARS_PER_TOKEN
         corpus, prompt, articles_text = assemble()
-        while len(prompt) > budget_chars:
+        while len(prompt) + len(continuity) > budget_chars:
             if extra:
                 extra.pop()
             else:
                 largest = max(groups, key=len, default=[])
                 if len(largest) <= 1:
+                    # Ollama would cut the START of the prompt — the instructions
+                    summary_errors.append(
+                        f"trend_digest: prompt still {len(prompt) + len(continuity):,} "
+                        f"characters for a budget of {budget_chars:,.0f} — expect a "
+                        f"degraded digest")
                     break
                 largest.pop()
             corpus, prompt, articles_text = assemble()
-        return corpus, prompt, articles_text
+        # prompt (without the previous digests' headings) is what grounding may accept
+        # figures from; the continuity block is appended for the model only, as in
+        # synthesize: a past digest's title must not make a figure look supported
+        return corpus, prompt, articles_text, continuity
 
     def box(signals: list, weeks: int) -> str:
         lines = [text["box"].format(weeks=weeks), ""]
@@ -305,11 +326,13 @@ def make_trend_digest_node(profile: dict):
         signals = state.get("trends") or []
         errors = list(state.get("errors", []))
         weeks = (state.get("trends_info") or {}).get("weeks", 0)
-        corpus, body, prompt, articles_text, failed = [], "", "", "", False
+        corpus, body, prompt, articles_text, continuity, failed = [], "", "", "", "", False
+        summary_errors.clear()
         try:
-            corpus, prompt, articles_text = build(signals, state)
+            corpus, prompt, articles_text, continuity = build(signals, state)
             if corpus:
-                body = writer.invoke([HumanMessage(content=prompt)]).content.strip()
+                body = writer.invoke(
+                    [HumanMessage(content=prompt + continuity)]).content.strip()
         except Exception as e:
             # Ollama down, database locked…: the email still goes out and says why
             errors.append(f"trend_digest: digest not written — {e}")
@@ -320,6 +343,7 @@ def make_trend_digest_node(profile: dict):
             if corpus and not body:
                 failed = True
                 errors.append("trend_digest: the model returned an empty digest")
+        errors.extend(summary_errors)
         # Only text the model wrote is checked and audited; an empty two weeks or a failure
         # is shown in the email but not audited (the audit would report "no corpus")
         digest_md = shown_md if body else ""
@@ -364,11 +388,16 @@ def make_trend_digest_node(profile: dict):
                             f'\n  <div class="footer">')
         reports_dir = paths.reports(name)
         report_path = _save_report(html, run_date, name, force, dry_run, reports_dir)
-        _save_markdown(shown_md, run_date, name, force, dry_run, reports_dir)
+        if body:
+            # Only a written digest is archived as Markdown: the next digests read the
+            # archive's headings as "already covered" (continuity), and "Digest not
+            # written" is not a trend (review of 2026-12-01)
+            _save_markdown(shown_md, run_date, name, force, dry_run, reports_dir)
         placeholder = "[THE SIGNALS AND ARTICLES WERE HERE — see the corpus]"
         return {"digest_html": html, "digest_md": digest_md, "corpus": corpus,
                 "prompt_context": prompt.replace(articles_text, " ") if articles_text else "",
-                "synthesis_instructions": (prompt.replace(articles_text, placeholder)
+                "synthesis_instructions": ((prompt + continuity).replace(articles_text,
+                                                                          placeholder)
                                            if articles_text else prompt),
                 "report_path": str(report_path or ""), "errors": errors, "run_log": run_log}
 
