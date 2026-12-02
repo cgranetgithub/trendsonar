@@ -69,7 +69,27 @@ The recipient is not a variable: it is `email.recipient` in each `profile.yaml`.
 | `num_ctx_synthesize` | integer ≥ 2048 | `32768` | `32768` | Context window of the synthesis model. Ollama pre-allocates its KV cache at load time: weights + KV cache must fit in VRAM. The first knob to lower on a smaller card. |
 
 A model name without a tag matches the `:latest` tag in Ollama. Before each run both models
-must be installed, or the run is cancelled with an alert report.
+must be installed (with `llm.backend: ollama`), or the run is cancelled with an alert report.
+
+### `llm` (optional)
+
+Which model answers the pipeline's LLM calls (`trendsonar/llm.py`). Per run, `--llm` on
+`run`, `backfill-themes` and `draft-families` overrides it: `ollama`, `claude` or
+`claude:<model>` (e.g. `claude:haiku`, `claude:opus`).
+
+| Key | Type | Shipped | Code default | Effect |
+|---|---|---|---|---|
+| `backend` | `ollama` \| `claude_code` | `ollama` | `ollama` | `ollama`: the local models of the `ollama` block. `claude_code`: every call (filter, briefs, summaries, writing, rankings, family classification) goes to ONE Claude model through headless Claude Code (`claude -p`), logged in with your own Claude subscription — nothing billed per call, it counts against the plan's usage limits. Embeddings (`model_embed`) stay on Ollama. |
+| `claude_model` | string | `"claude-haiku-5-5"` | `"claude-haiku-5-5"` | Model name or alias passed to `claude --model`. |
+| `claude_effort` | string | `high` | `high` | `claude --effort` of each call. |
+| `claude_bin` | string | `""` | `claude` | Full path of the Claude Code binary when it is not on the PATH (systemd units have a minimal one). |
+| `timeout_s` | number | `600` | `600` | Per call. |
+
+Each Claude call is isolated: empty temporary directory, `--safe-mode`, no tool, one turn,
+our own system prompt, `ANTHROPIC_API_KEY`/`ANTHROPIC_AUTH_TOKEN` removed from the child's
+environment (otherwise Claude Code bills the API). Ollama options (`num_ctx`, thinking) do
+not apply; Ollama's JSON mode becomes an instruction plus a cleanup of the answer. Claude
+Code's terms: subscription login is for your own use — digests sent to others need the API.
 
 ### `delivery`
 

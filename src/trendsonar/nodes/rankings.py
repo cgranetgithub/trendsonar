@@ -3,7 +3,6 @@ import re
 import sqlite3
 from pathlib import Path
 
-from langchain_ollama import ChatOllama
 from langchain_core.messages import HumanMessage
 
 
@@ -170,7 +169,7 @@ def extract_and_save_rankings(
     corpus: list,
     db_path: Path,
     run_date: str,
-    llm: ChatOllama,
+    llm,
 ) -> list[dict]:
     """
     Extracts model recommendations from THE ARTICLES, not from the digest.

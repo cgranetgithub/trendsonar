@@ -120,6 +120,11 @@ def pipeline_description(settings: dict, trends_mode: bool = False) -> str:
     pipe = settings.get("pipeline", {}) or {}
     filter_model = ollama.get("model_filter", "the light model")
     writer_model = ollama.get("model_synthesize", "the writing model")
+    # With the claude_code backend (trendsonar/llm.py) every call goes to one Claude model:
+    # describing the local models would send the reviewer's diagnosis to the wrong place.
+    llm_cfg = settings.get("llm") or {}
+    if llm_cfg.get("backend") == "claude_code":
+        filter_model = writer_model = llm_cfg.get("claude_model", "a Claude model")
     min_chars = pipe.get("min_article_chars", 1500)
     return f"""\
 - Collection: a fixed list of RSS feeds per profile, plus a few web search queries (SearXNG).

@@ -124,8 +124,11 @@ measurements), [docs/configuration.md](docs/configuration.md) (every setting).
   publication days with a per-source cap, instead of "the 50 best scores".
 - **Digest memory** (classic mode) — the synthesis sees the headings of the last digests
   sent, so an already-reported trend is not reported again as new.
-- **Optional audit** — a frontier model can reread the digest and score it. It is the single
-  cloud exception, off by default, and it can neither edit nor block the digest.
+- **Optional audit** — a frontier model can reread the digest and score it. Off by default,
+  and it can neither edit nor block the digest.
+- **Optional Claude backend** — `llm.backend: claude_code` (or `run --llm claude:opus`) sends
+  every LLM call to one Claude model through headless Claude Code on your own subscription,
+  to compare a frontier model with the local one on the same pipeline. Off by default.
 
 The reasoning behind each of these, and what was tried before: [docs/design-decisions.md](docs/design-decisions.md).
 
@@ -200,7 +203,7 @@ profile. How to build your own: [docs/writing-a-profile.md](docs/writing-a-profi
 
 | Command | What it does | Main options |
 |---|---|---|
-| `trendsonar run` | Run the pipeline once for a profile | `--profile NAME` (required), `--force` (ignore the "seen" state), `--dry-run` (whole pipeline, nothing delivered or marked seen, archive set apart) |
+| `trendsonar run` | Run the pipeline once for a profile | `--profile NAME` (required), `--force` (ignore the "seen" state), `--dry-run` (whole pipeline, nothing delivered or marked seen, archive set apart), `--llm ollama\|claude:<model>` (which model answers every LLM call), `--no-collect` (read no feed, work on the stored corpus) |
 | `trendsonar check` | Validate configuration, credentials, Ollama and its models; exit 0 means ready | `--profile NAME` (default: all profiles) |
 | `trendsonar init` | Create a configuration folder from the shipped examples; never overwrites a non-empty one | — |
 | `trendsonar daemon` | Troubleshooting fallback: run a profile every day at `digest.schedule_hour` (production uses systemd timers) | `--profile NAME` (required) |

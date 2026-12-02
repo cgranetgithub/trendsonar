@@ -82,16 +82,29 @@ reference machine:
 On another card, re-measure before trusting a number (see « Models & VRAM »);
 `ollama.num_ctx_synthesize` is the first knob to lower on a smaller card.
 
-**Absolute rule:** only open-weight models that can be run locally through Ollama are relevant.
-Closed cloud/API models (Claude, GPT, Gemini, Opus, Sonnet…) are **never** valid options in this project — never suggest them or cite them as a recommendation.
+**Default rule: local open-weight models through Ollama.** The pipeline is built for them, the
+shipped settings use them, and model recommendations (which local model to run, VRAM fit) are
+about open-weight models only — never suggest a closed model as the reader's setup.
 
-**A single, named exception: the `audit` node.** It has the digest reread by a frontier model
-to say whether it can be trusted. That model is never recommended and never produces the
-digest: it challenges it. Three guarantees frame the exception — the audit is a switch
-(`audit.enabled`, `false` in the shipped settings; `false` makes the pipeline 100% local, the
-node is not even in the graph), the pipeline produces exactly the same digest with or without
-it (it can neither edit nor block the digest), and its findings are never fed back into the
-synthesis automatically. The rule above stays whole everywhere else.
+**Two cloud uses, both switches, both off in the shipped settings** (relaxed by the maintainer
+on 2026-12-02; until then the rule was absolute with the audit as its single exception):
+
+- **The `audit` node** has the digest reread by a frontier model to say whether it can be
+  trusted. It challenges the digest, never produces it: `audit.enabled` (`false` makes the node
+  absent from the graph), the digest is identical with or without it (it can neither edit nor
+  block it), and its findings are never fed back into the synthesis automatically.
+- **The Claude backend** (`llm.backend: claude_code`, or `run --llm claude:<model>`,
+  `trendsonar/llm.py`) sends EVERY LLM call — filter, brief, summaries, writing, rankings,
+  family classification — to ONE Claude model through headless Claude Code (`claude -p`) on
+  the maintainer's own subscription. A full option, not an exception: its purpose is to
+  measure what a frontier model makes of exactly the same pipeline (same articles, same
+  prompts, same code) against the local 27B. Embeddings (bge-m3) stay on Ollama. The call is
+  isolated like the audit's (empty temp dir, `--safe-mode`, no tool, one turn, our system
+  prompt, API keys removed from the environment so the subscription pays). Ollama options
+  (`num_ctx`, thinking) do not apply; JSON mode becomes an instruction plus `clean_json`.
+  Terms: subscription login is for one's own use — digests sent to others need the API.
+  With `machine_inventory`, the inventory still describes the reader's local models and says
+  that this digest was written by the cloud model.
 
 ## Tech stack
 
@@ -102,6 +115,7 @@ synthesis automatically. The rule above stays whole everywhere else.
 - **feedparser + httpx**: RSS collection
 - **trafilatura**: local full-text extraction (read and brief nodes)
 - **SearXNG** (optional, `search.enabled`): complementary search, local instance in a Docker container driven by the user unit `searxng-trendsonar.service` (`deploy/searxng/`)
+- **Claude Code** (optional, `llm.backend: claude_code`): every LLM call through `claude -p` on the user's subscription, see « Reference setup »
 - **SQLite**: one database per profile (`<data>/db/{profile}.db`) — `seen_articles` (articles already delivered) + `articles_corpus` (sliding window for synthesis), plus `model_rankings` for profiles with the `model_rankings` feature and `digest_audits` if the audit is enabled
 - **APScheduler**: troubleshooting daemon mode only (`digest.schedule_hour`, `digest.timezone`) — it runs the profile every day, unlike the timers; production goes through systemd
 - **systemd user timers**: one timer per profile; `deploy/systemd/` ships a template service and example weekly timers (Mon security, Wed general-ai, Fri local-ai, 07:00)
@@ -189,6 +203,7 @@ A run log (`state["run_log"]`) is appended by each node and displayed at the bot
 src/trendsonar/     # The package (`trendsonar` command, `python -m trendsonar`)
   main.py          # CLI: trendsonar run|check|init|daemon|audit-report|backfill-themes|
                    # draft-families, --home; preflight, alerts
+  llm.py           # Which model answers each LLM call: Ollama (default) or Claude Code
   paths.py         # Where config, data and .env live: --home > TRENDSONAR_HOME > checkout > XDG
   graph.py         # Builds the LangGraph pipeline (StateGraph)
   state.py         # TypedDicts: Article, LogEntry, WatchState
@@ -969,6 +984,8 @@ uv run trendsonar run --profile local-ai --force    # bypass dedup
 uv run trendsonar run --profile general-ai --dry-run   # whole pipeline, nothing delivered
 # --force and --dry-run skip dedup: `read` downloads every feed entry and the filter scores
 # them all — noticeably heavier than a normal weekly run
+uv run trendsonar run --profile local-ai --dry-run --llm claude:opus   # every LLM call on Claude
+uv run trendsonar run --profile local-ai --dry-run --no-collect     # stored corpus only, no feed
 uv run trendsonar --home ~/ts-home run --profile security        # config in ~/ts-home/config
 TRENDSONAR_HOME=~/ts-home uv run trendsonar run --profile security  # same, by variable
 uv run trendsonar audit-report --details             # audit ratings over time

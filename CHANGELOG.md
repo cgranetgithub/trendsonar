@@ -10,6 +10,14 @@ a minor version may change the configuration format; such changes are listed her
 
 ### Added
 
+- **Claude backend for every LLM call** (`trendsonar/llm.py`, `settings.yaml > llm`):
+  `backend: claude_code` sends the filter, brief, summary, writing, rankings and family
+  calls to ONE Claude model through headless Claude Code (`claude -p`) on the user's own
+  subscription; `ollama` (default) is unchanged. Embeddings stay on Ollama. `--llm ollama |
+  claude | claude:<model>` on `run`, `backfill-themes` and `draft-families` overrides it.
+- **`run --no-collect`**: no feed is read, the run works on the stored corpus — to compare
+  models on identical articles.
+
 - **Theme registry** (`trendsonar/themes.py`, tables `themes` and `article_themes`): the
   filter tags every kept article with ONE theme, reusing an existing theme (shortlisted
   by the embedding model `ollama.model_embed`, default `bge-m3`) or creating a new one. First

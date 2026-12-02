@@ -7,7 +7,7 @@ import subprocess
 import httpx
 from pathlib import Path
 
-from langchain_ollama import ChatOllama
+from trendsonar.llm import backend as llm_backend, chat_model, model_name as llm_model_name
 from langchain_core.messages import HumanMessage
 
 from trendsonar.config import has_feature
@@ -176,7 +176,7 @@ def make_synthesize_node(profile: dict):
     settings = profile["settings"]
     profile_name = profile["name"]
     prompt_template = profile["prompts"]["synthesize"]["prompt"]
-    model = settings["ollama"]["model_synthesize"]
+    model = llm_model_name(settings, "synthesize")
     window_days  = settings["pipeline"].get("synthesis_window_days", 14)
     min_articles = settings["pipeline"].get("min_articles_for_synthesis", 5)
     min_sources  = settings["pipeline"].get("min_sources_per_trend", 3)
@@ -203,9 +203,8 @@ def make_synthesize_node(profile: dict):
     # quality. Generous num_ctx because thinking consumes a lot of tokens: with 8,192 (old
     # setting) + 30 articles (~4K input tokens), the context ran out during thinking →
     # empty answer. 32,768 leaves the necessary margin without overflowing.
-    llm = ChatOllama(
-        model=model,
-        base_url=settings["ollama"]["base_url"],
+    llm = chat_model(
+        settings, "synthesize",
         temperature=0.3,             # a bit of variety in the writing, but not too much
         num_ctx=num_ctx,  # 32K by default — everything fits in VRAM (~30 tok/s); beyond
                           # that, the KV cache spills into RAM and generation drops to 4 tok/s
@@ -223,9 +222,8 @@ def make_synthesize_node(profile: dict):
     if use_rankings:
         _rankings.init_rankings_db(db_path)
         # Same light model as the filter, reasoning=False: JSON extraction, no need for thinking
-        llm_extract = ChatOllama(
-            model=settings["ollama"]["model_filter"],
-            base_url=settings["ollama"]["base_url"],
+        llm_extract = chat_model(
+            settings, "filter",
             temperature=0,
             reasoning=False,
             # 50 articles truncated to 250 characters ≈ 4.5K tokens: 16K leaves the
@@ -698,6 +696,22 @@ def _local_inventory(settings: dict) -> str:
         return common
 
     example = max(others, key=_proximity) if others else ""
+
+    # With the claude_code backend (llm.py) the reader's machine is unchanged — the inventory
+    # still describes it — but the digest is written by another model. Saying "it is the one
+    # writing this digest" would then be false, and Claude would call itself "your model".
+    writer = llm_model_name(settings, "synthesize")
+    if llm_backend(settings) != "ollama":
+        return (
+            "Actual setup of the reader's machine (verified facts, never to be contradicted "
+            "or assumed):\n"
+            f"- The reader's local analysis and writing model: {synth}\n"
+            f"- The reader's local filtering model: {filt}\n"
+            + (f"- Also installed but NOT used by the pipeline: {', '.join(others)}\n"
+               if others else "")
+            + f"- THIS digest is written by {writer} (a cloud model, for comparison), not by "
+              f"the reader's local setup. When you say \"your model\", it means {synth}.\n"
+        )
 
     return (
         "Actual setup of the machine (verified facts, never to be contradicted or assumed):\n"

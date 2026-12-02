@@ -46,7 +46,7 @@ from urllib.parse import urlsplit
 import httpx
 import trafilatura
 from langchain_core.messages import HumanMessage
-from langchain_ollama import ChatOllama
+from trendsonar.llm import chat_model, model_name as llm_model_name
 
 from trendsonar.nodes.collect import FEED_HEADERS
 from trendsonar.paths import profile_paths
@@ -577,13 +577,12 @@ def make_brief_node(profile: dict):
     settings = profile["settings"]
     pipeline = settings["pipeline"]
     db_path = profile_paths(profile).db(profile['name'])
-    model_name = settings["ollama"]["model_filter"]
+    model_name = llm_model_name(settings, "filter")
 
     # Light model, no reasoning: picking sentences is not an analysis. It is the filter
     # model, already loaded in VRAM at this stage of the pipeline.
-    llm = ChatOllama(
-        model=model_name,
-        base_url=settings["ollama"]["base_url"],
+    llm = chat_model(
+        settings, "filter",
         temperature=0,
         reasoning=False,
         num_ctx=BRIEF_NUM_CTX,

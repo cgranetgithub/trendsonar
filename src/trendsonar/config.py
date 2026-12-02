@@ -18,6 +18,7 @@ from pathlib import Path
 
 import yaml
 
+from trendsonar.llm import BACKENDS
 from trendsonar.paths import Paths, resolve
 
 # Optional pipeline stages a profile can switch on in its profile.yaml, and the data file
@@ -105,6 +106,16 @@ def validate_settings(settings: dict, where: Path) -> list[str]:
     embed = _get(settings, "ollama.model_embed")
     if embed is not None and (not isinstance(embed, str) or not embed.strip()):
         problems.append(f"{where}: `ollama.model_embed` must be a non-empty string, got {embed!r}")
+    # Optional (`backend: ollama` when absent): which model answers the LLM calls
+    # (trendsonar/llm.py). A typo must not silently run another backend.
+    llm_backend = _get(settings, "llm.backend")
+    if llm_backend is not None and llm_backend not in BACKENDS:
+        problems.append(f"{where}: `llm.backend` must be one of {', '.join(BACKENDS)}, "
+                        f"got {llm_backend!r}")
+    for key in ("llm.claude_model", "llm.claude_effort"):
+        value = _get(settings, key)
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            problems.append(f"{where}: `{key}` must be a non-empty string, got {value!r}")
     num_ctx = _get(settings, "ollama.num_ctx_synthesize")
     if num_ctx is not None and (not isinstance(num_ctx, int) or isinstance(num_ctx, bool)
                                 or num_ctx < 2048):

@@ -51,7 +51,7 @@ def _profile(tmp_path, themes=None):
 
 
 def _run(tmp_path, monkeypatch, llm, articles, themes=None):
-    monkeypatch.setattr(flt, "ChatOllama", lambda **kw: llm)
+    monkeypatch.setattr(flt, "chat_model", lambda *a, **kw: llm)
     # Embeddings: unavailable unless a test patches it — the registry must cope
     monkeypatch.setattr(flt, "embed_texts", lambda *a, **k: None)
     state = {"articles_read": articles, "errors": [], "run_log": []}
@@ -210,7 +210,7 @@ def test_llm_unavailable_scores_nothing(tmp_path, monkeypatch):
 def test_filter_node_scores_articles_read_only(tmp_path, monkeypatch):
     """articles_raw is not scored: only what `read` kept, with its text."""
     llm = ScriptedLLM({"score": 8, "themes": []})
-    monkeypatch.setattr(flt, "ChatOllama", lambda **kw: llm)
+    monkeypatch.setattr(flt, "chat_model", lambda *a, **kw: llm)
     monkeypatch.setattr(flt, "embed_texts", lambda *a, **k: None)
     state = {"articles_raw": [_article("a"), _article("b")],
              "articles_read": [_article("b", "READ TEXT")], "errors": [], "run_log": []}
@@ -301,7 +301,7 @@ def test_fallback_score_reads_the_json_key():
 def test_new_themes_classified_into_families(tmp_path, monkeypatch):
     llm = ScriptedLLM({"score": 8, "themes": [{"new": {"label": "T", "description": "d"}}]},
                       {"family": 1})
-    monkeypatch.setattr(flt, "ChatOllama", lambda **kw: llm)
+    monkeypatch.setattr(flt, "chat_model", lambda *a, **kw: llm)
     monkeypatch.setattr(flt, "embed_texts", lambda *a, **k: None)
     profile = {**_profile(tmp_path), "families": [{"label": "Fam", "description": ""}]}
     out = flt.make_filter_node(profile)({"articles_read": [_article("a", "t")],
@@ -312,7 +312,7 @@ def test_new_themes_classified_into_families(tmp_path, monkeypatch):
 
 def test_family_sync_failure_is_reported_not_fatal(tmp_path, monkeypatch):
     llm = ScriptedLLM({"score": 8, "themes": [{"new": {"label": "T", "description": "d"}}]})
-    monkeypatch.setattr(flt, "ChatOllama", lambda **kw: llm)
+    monkeypatch.setattr(flt, "chat_model", lambda *a, **kw: llm)
     monkeypatch.setattr(flt, "embed_texts", lambda *a, **k: None)
     monkeypatch.setattr(flt, "sync_families", lambda *a: 1 / 0)
     profile = {**_profile(tmp_path), "families": [{"label": "Fam", "description": ""}],
