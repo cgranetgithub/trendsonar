@@ -23,10 +23,12 @@ NO tool at all (`--tools ""`), one turn, our own system prompt, nothing saved in
 ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN are removed from the child's environment, or
 Claude Code would silently bill the API instead of the subscription.
 """
+import dataclasses
 import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 
@@ -119,6 +121,80 @@ def chat_model(settings: dict, role: str, **ollama_options):
                       base_url=settings["ollama"]["base_url"], **ollama_options)
 
 
+# ═══════════════════════════════════════════════════════════════════════════════
+# Separate data per cloud model
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Every LLM output is cached in the profile's database and reused by later runs: the
+# filter's scores, themes and families, the briefs, the trend-digest summaries, the model
+# mentions, the audits — and the archived digests feed the memory of the next ones. A
+# Claude run writing into the local database would leave a history nobody can tell apart
+# (independent review, 2026-12-02). So a Claude run gets its own database and archive,
+# "<profile>--<model>": the local history is never touched, each model has its own course.
+#
+# On first use that data is SEEDED from the local database: articles, texts, read verdicts
+# and seen state are copied (what no model produced), and everything a model produced is
+# wiped. The model then redoes the history with `backfill-themes --llm claude:<model>`.
+
+# What a model produced, wiped from the seed. Columns of articles_corpus, then whole tables.
+MODEL_COLUMNS = ("score", "press_release", "brief", "digest_summary", "themes_assessed_at")
+MODEL_TABLES = ("article_themes", "themes", "theme_family", "registry_meta",
+                "model_rankings", "digest_audits")
+
+
+def data_suffix(settings: dict) -> str:
+    """'' for Ollama; '--<model>' (file-name safe) for the Claude backend."""
+    cfg = llm_settings(settings)
+    if cfg["backend"] != "claude_code":
+        return ""
+    return "--" + re.sub(r"[^A-Za-z0-9._-]+", "-", str(cfg["claude_model"])).strip("-")
+
+
+def use_model_data(profile: dict) -> str:
+    """
+    Points the profile at the data of its LLM backend (profile["paths"]), seeding it on first
+    use. Returns a message for the console when it has just been created, else "".
+    """
+    from trendsonar.paths import profile_paths
+    suffix = data_suffix(profile["settings"])
+    if not suffix:
+        return ""
+    base = profile_paths(profile)
+    paths = dataclasses.replace(base, data_suffix=suffix)
+    profile["paths"] = paths
+    name = profile["name"]
+    target, source = paths.db(name), base.db(name)
+    if target.exists():
+        return ""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not source.exists():
+        return f"new data for {suffix[2:]}: {target} (no local database to seed it from)"
+    seed_model_db(source, target)
+    # The archived digests are the memory of the next ones (_continuity_block): the model
+    # starts with the local history of what was already reported, then writes its own.
+    if base.reports(name).is_dir() and not paths.reports(name).exists():
+        shutil.copytree(base.reports(name), paths.reports(name))
+    return (f"new data for {suffix[2:]}: {target}, seeded from {source} without anything a "
+            f"model produced — run `trendsonar backfill-themes --profile {name} --llm "
+            f"claude:{llm_settings(profile['settings'])['claude_model']}` first, or the "
+            f"corpus has no score and the digest no history")
+
+
+def seed_model_db(source, target) -> None:
+    """Consistent copy (SQLite backup API, safe while another process reads) then wipe."""
+    with sqlite3.connect(source) as src, sqlite3.connect(target) as dst:
+        src.backup(dst)
+    with sqlite3.connect(target) as conn:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(articles_corpus)")}
+        wiped = [c for c in MODEL_COLUMNS if c in cols]
+        if wiped:
+            conn.execute("UPDATE articles_corpus SET " + ", ".join(f"{c} = NULL" for c in wiped))
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table in MODEL_TABLES:
+            if table in tables:
+                conn.execute(f"DELETE FROM {table}")
+
+
 def claude_available(settings: dict) -> str:
     """'' when the Claude Code binary can be found, otherwise the problem (preflight)."""
     binary = llm_settings(settings).get("claude_bin") or "claude"
@@ -206,6 +282,15 @@ def claude_env() -> dict:
     return env
 
 
+class ClaudeAnswerError(RuntimeError):
+    """
+    Claude answered, but not usably for THIS prompt (refusal, cut-off answer). Unlike a lost
+    login or a usage limit it says nothing about the next call: the filter treats it as one
+    unscored article, not as "model unavailable" — a security write-up refused under
+    Claude must not stop the scoring of every article (independent review, 2026-12-02).
+    """
+
+
 def parse_output(stdout: str, returncode: int = 0) -> tuple[str, int, int]:
     """
     Reads the JSON printed by `claude -p --output-format json`: (text, tokens_in,
@@ -222,7 +307,7 @@ def parse_output(stdout: str, returncode: int = 0) -> tuple[str, int, int]:
                            f"{str(data.get('result') or '')[:300]}")
     stop = data.get("stop_reason")
     if stop in ("refusal", "max_tokens"):
-        raise RuntimeError(f"claude -p answer unusable (stop_reason {stop})")
+        raise ClaudeAnswerError(f"claude -p answer unusable (stop_reason {stop})")
     usage = data.get("usage") or {}
     tok_in = sum(int(usage.get(k) or 0) for k in
                  ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
@@ -246,5 +331,11 @@ def clean_json(text: str) -> str:
     if not starts:
         return text
     start = min(starts)
-    end = text.rfind("}" if text[start] == "{" else "]")
-    return text[start:end + 1] if end > start else text
+    try:
+        # raw_decode stops at the end of the first JSON value: a remark after it that
+        # contains braces ("(see {note})") does not get glued onto it
+        _, end = json.JSONDecoder().raw_decode(text, start)
+        return text[start:end]
+    except json.JSONDecodeError:
+        end = text.rfind("}" if text[start] == "{" else "]")
+        return text[start:end + 1] if end > start else text

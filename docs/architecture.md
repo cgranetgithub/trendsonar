@@ -2,8 +2,10 @@
 
 trendsonar is a linear [LangGraph](https://github.com/langchain-ai/langgraph) pipeline that
 turns hand-curated RSS feeds into a trend digest, delivered by email or as an HTML file. Every
-model call goes to a local [Ollama](https://ollama.com) server; the only cloud call in the
-project is the optional `audit` node, off by default. This document describes how the pieces
+model call goes to a local [Ollama](https://ollama.com) server by default; the cloud is used
+only by two optional switches, both off by default: the `audit` node, and the Claude backend
+(`llm.backend: claude_code`, `trendsonar/llm.py`), which sends every LLM call to one Claude
+model through headless Claude Code, with its own database and archive per model. This document describes how the pieces
 fit together. Why they are built this way is in [design-decisions.md](design-decisions.md).
 
 ## The idea in one paragraph
@@ -489,4 +491,4 @@ configuration.
 | RSS feeds and article pages | yes | `collect`, `read`, `backfill-themes` (texts still missing), `brief` (transition rows only) | Plain HTTP(S). Article pages are fetched only from public addresses (`check_public_url`, checked on every redirect hop). |
 | SearXNG (`search.base_url`) | no (`search.enabled: false` by default) | `collect` via `nodes/search.py` | A local instance, see `deploy/searxng/`. Absent instance: a ⚠️ line, the run continues on RSS alone. |
 | SMTP server | only with `delivery.method: smtp` | `send`, alert emails | Credentials in `EMAIL_SENDER` / `EMAIL_PASSWORD`; the TLS context verifies the server certificate. With `delivery.method: file` (the shipped default) no network delivery happens. |
-| Anthropic (Claude) | no (`audit.enabled: false` by default) | `audit` only | The single cloud exception. Backend `claude_cli` (headless Claude Code with the user's own subscription) or `api` (Anthropic SDK, `ANTHROPIC_API_KEY`). It reviews the digest; it never writes or blocks it. |
+| Anthropic (Claude) | no (`audit.enabled: false` by default) | `audit`, and every LLM call with `llm.backend: claude_code` | Audit backend `claude_cli` (headless Claude Code with the user's own subscription) or `api` (Anthropic SDK, `ANTHROPIC_API_KEY`). It reviews the digest; it never writes or blocks it. |

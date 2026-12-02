@@ -87,15 +87,77 @@ def test_cli_accepts_llm_and_no_collect():
     assert args.llm == "claude"
 
 
-def test_preflight_with_claude_only_checks_the_binary(monkeypatch):
+def test_preflight_with_claude_checks_the_binary_and_never_fails_on_ollama(monkeypatch):
     profile = {"settings": _settings(backend="claude_code", claude_bin="no-such-claude-xyz")}
-    # Ollama must not even be asked: it would wait 5 minutes when down
-    monkeypatch.setattr("trendsonar.main.wait_for_ollama",
-                        lambda url: pytest.fail("Ollama polled with the Claude backend"))
+    polled = []
+    monkeypatch.setattr("trendsonar.main.wait_for_ollama", lambda url: polled.append(url))
     missing = check_models(profile)
     assert len(missing) == 1 and "no-such-claude-xyz" in missing[0]
+    assert polled == []                      # binary missing: nothing else is waited for
     monkeypatch.setattr(llm.shutil, "which", lambda b: "/usr/bin/" + b)
-    assert check_models(profile) == []
+    # Ollama down (wait returns None) only costs the embeddings: not a missing model
+    assert check_models(profile) == [] and polled == ["http://x"]
+
+
+def test_bad_llm_option_exits_2(monkeypatch, tmp_path, capsys):
+    import trendsonar.main as main
+    monkeypatch.setattr(main, "load_profile", lambda name, paths: {"settings": _settings()})
+    with pytest.raises(SystemExit) as exc:
+        main.run("p", llm="gpt-5")
+    assert exc.value.code == 2
+
+
+# ── separate data per cloud model ─────────────────────────────────────────────
+
+def _seed_db(path):
+    import sqlite3
+    with sqlite3.connect(path) as c:
+        c.execute("CREATE TABLE articles_corpus (id TEXT, full_text TEXT, fetch_status TEXT, "
+                  "score REAL, brief TEXT, digest_summary TEXT, press_release INT, "
+                  "themes_assessed_at TEXT)")
+        c.execute("INSERT INTO articles_corpus VALUES ('a', 'text', 'ok', 9, 'b', 's', 1, 'now')")
+        c.execute("CREATE TABLE themes (id INT, label TEXT)")
+        c.execute("INSERT INTO themes VALUES (1, 'x')")
+        c.execute("CREATE TABLE seen_articles (id TEXT)")
+        c.execute("INSERT INTO seen_articles VALUES ('a')")
+
+
+def test_claude_run_gets_its_own_seeded_data(tmp_path):
+    import sqlite3
+    from trendsonar.paths import Paths
+    paths = Paths(tmp_path / "config", tmp_path / "data")
+    paths.db_dir.mkdir(parents=True)
+    _seed_db(paths.db("local-ai"))
+    (paths.reports("local-ai")).mkdir(parents=True)
+    (paths.reports("local-ai") / "2026-11-29.md").write_text("## old")
+    profile = {"name": "local-ai", "paths": paths,
+               "settings": _settings(backend="claude_code", claude_model="claude-opus-5-5")}
+
+    note = llm.use_model_data(profile)
+    new_db = tmp_path / "data" / "db" / "local-ai--claude-opus-5-5.db"
+    assert "backfill-themes" in note and profile["paths"].db("local-ai") == new_db
+    with sqlite3.connect(new_db) as c:
+        # texts and seen state kept, everything a model produced wiped
+        assert c.execute("SELECT full_text, fetch_status, score, brief, digest_summary, "
+                         "press_release, themes_assessed_at FROM articles_corpus").fetchone() \
+            == ("text", "ok", None, None, None, None, None)
+        assert c.execute("SELECT count(*) FROM themes").fetchone() == (0,)
+        assert c.execute("SELECT count(*) FROM seen_articles").fetchone() == (1,)
+    with sqlite3.connect(paths.db("local-ai")) as c:   # the local history is untouched
+        assert c.execute("SELECT score, brief FROM articles_corpus").fetchone() == (9, "b")
+    assert (profile["paths"].reports("local-ai") / "2026-11-29.md").exists()
+
+    # Second run: the model's data is reused as it is, no new seed
+    profile["paths"] = paths
+    assert llm.use_model_data(profile) == ""
+
+
+def test_ollama_keeps_the_profile_data():
+    from trendsonar.paths import Paths
+    paths = Paths("c", "d")
+    profile = {"name": "p", "paths": paths, "settings": _settings()}
+    assert llm.use_model_data(profile) == "" and profile["paths"] is paths
+    assert llm.data_suffix(_settings(backend="claude_code", claude_model="opus")) == "--opus"
 
 
 # ── the claude -p call ────────────────────────────────────────────────────────
@@ -156,6 +218,7 @@ def test_invoke_failures_raise(monkeypatch):
     ('Here it is: {"a": {"b": 2}} done', '{"a": {"b": 2}}'),
     ('[1, 2]', '[1, 2]'),
     ('no json at all', 'no json at all'),
+    ('{"score": 7} (see {note})', '{"score": 7}'),
 ])
 def test_clean_json(raw, expected):
     assert llm.clean_json(raw) == expected
@@ -169,3 +232,19 @@ def test_no_collect_skips_every_feed(monkeypatch):
                "settings": {"pipeline": {"max_articles_per_source": 5}}}
     out = col.make_collect_node(profile)({"errors": [], "run_log": []})
     assert out["articles_raw"] == [] and "no-collect" in out["run_log"][-1]["summary"]
+
+
+def test_a_refused_article_does_not_stop_the_filter():
+    """A refusal on one article leaves it unscored; scoring of the others goes on."""
+    from trendsonar.nodes import filter as flt
+
+    class Refuses:
+        def invoke(self, messages):
+            raise llm.ClaudeAnswerError("refusal")
+    assert flt._invoke(Refuses(), "x").content == ""
+
+    class Down:
+        def invoke(self, messages):
+            raise RuntimeError("usage limit reached")
+    with pytest.raises(flt.LLMUnavailableError):
+        flt._invoke(Down(), "x")

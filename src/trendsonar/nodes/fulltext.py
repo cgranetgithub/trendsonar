@@ -46,7 +46,7 @@ from urllib.parse import urlsplit
 import httpx
 import trafilatura
 from langchain_core.messages import HumanMessage
-from trendsonar.llm import chat_model, model_name as llm_model_name
+from trendsonar.llm import ClaudeAnswerError, chat_model, model_name as llm_model_name
 
 from trendsonar.nodes.collect import FEED_HEADERS
 from trendsonar.paths import profile_paths
@@ -743,6 +743,12 @@ def _enrich_selection(db_path: Path, pipeline: dict, llm, load_corpus) -> dict:
                 response = llm.invoke([HumanMessage(content=BRIEF_PROMPT.format(
                     title=row["title"], source=row["source"],
                     text=text[:MAX_BRIEF_INPUT_CHARS]))])
+            except ClaudeAnswerError as e:
+                # Claude refused THIS article: no brief for it (the synthesis then gets its
+                # summary marked "not read"), the next articles are still briefed
+                stats["brief_errors"] += 1
+                stats["last_error"] = str(e)[:200]
+                continue
             except Exception as e:
                 # Ollama unavailable: no point insisting on the following ones
                 stats["brief_errors"] += 1

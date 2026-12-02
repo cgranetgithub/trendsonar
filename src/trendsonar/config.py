@@ -108,14 +108,27 @@ def validate_settings(settings: dict, where: Path) -> list[str]:
         problems.append(f"{where}: `ollama.model_embed` must be a non-empty string, got {embed!r}")
     # Optional (`backend: ollama` when absent): which model answers the LLM calls
     # (trendsonar/llm.py). A typo must not silently run another backend.
-    llm_backend = _get(settings, "llm.backend")
-    if llm_backend is not None and llm_backend not in BACKENDS:
+    llm_block = settings.get("llm")
+    if llm_block is not None and not isinstance(llm_block, dict):
+        problems.append(f"{where}: `llm` must be a mapping, got {llm_block!r}")
+        llm_block = {}
+    llm_block = llm_block or {}
+    llm_backend = llm_block.get("backend")
+    if "backend" in llm_block and llm_backend not in BACKENDS:
         problems.append(f"{where}: `llm.backend` must be one of {', '.join(BACKENDS)}, "
                         f"got {llm_backend!r}")
-    for key in ("llm.claude_model", "llm.claude_effort"):
-        value = _get(settings, key)
-        if value is not None and (not isinstance(value, str) or not value.strip()):
-            problems.append(f"{where}: `{key}` must be a non-empty string, got {value!r}")
+    # A key present must hold a value: an explicit null would put None in the command line
+    for key in ("claude_model", "claude_effort"):
+        value = llm_block.get(key)
+        if key in llm_block and (not isinstance(value, str) or not value.strip()):
+            problems.append(f"{where}: `llm.{key}` must be a non-empty string, got {value!r}")
+    if "claude_bin" in llm_block and not isinstance(llm_block["claude_bin"], (str, type(None))):
+        problems.append(f"{where}: `llm.claude_bin` must be a string, got "
+                        f"{llm_block['claude_bin']!r}")
+    timeout = llm_block.get("timeout_s")
+    if "timeout_s" in llm_block and (isinstance(timeout, bool)
+                                     or not isinstance(timeout, (int, float)) or timeout <= 0):
+        problems.append(f"{where}: `llm.timeout_s` must be a positive number, got {timeout!r}")
     num_ctx = _get(settings, "ollama.num_ctx_synthesize")
     if num_ctx is not None and (not isinstance(num_ctx, int) or isinstance(num_ctx, bool)
                                 or num_ctx < 2048):

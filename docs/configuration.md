@@ -91,6 +91,15 @@ environment (otherwise Claude Code bills the API). Ollama options (`num_ctx`, th
 not apply; Ollama's JSON mode becomes an instruction plus a cleanup of the answer. Claude
 Code's terms: subscription login is for your own use — digests sent to others need the API.
 
+**Each Claude model has its own data.** A Claude run reads and writes
+`<data>/db/<profile>--<model>.db` and `<data>/reports/<profile>--<model>/`, never the
+profile's own history. On first use they are seeded from the local database and archive,
+with everything a model produced wiped (scores, themes, families, briefs, summaries, model
+mentions, audits); articles, texts and the seen state are kept. Run `trendsonar
+backfill-themes --profile <p> --llm claude:<model>` first, so the model scores and tags the
+history itself. Use the same model name every time (`claude:opus` and `claude:claude-opus-5-5`
+are two different data sets).
+
 ### `delivery`
 
 | Key | Type | Shipped | Code default | Effect |

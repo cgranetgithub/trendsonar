@@ -4,8 +4,9 @@ import re
 import sqlite3
 from pathlib import Path
 
-from trendsonar.llm import chat_model, model_name as llm_model_name
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
+
+from trendsonar.llm import ClaudeAnswerError, chat_model, model_name as llm_model_name
 
 from trendsonar.state import Article
 from trendsonar.paths import profile_paths
@@ -493,6 +494,11 @@ def _invoke(llm, prompt: str):
     """
     try:
         return llm.invoke([HumanMessage(content=prompt)])
+    except ClaudeAnswerError:
+        # Claude refused or cut THIS answer: an empty answer, so the article goes through the
+        # usual "unusable answer" path (plain-score fallback, then unscored) instead of
+        # stopping the scoring of every article
+        return AIMessage(content="")
     except Exception as e:
         raise LLMUnavailableError(str(e)) from e
 

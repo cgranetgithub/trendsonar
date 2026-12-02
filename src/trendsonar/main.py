@@ -9,7 +9,8 @@ from dotenv import load_dotenv
 from trendsonar.config import ConfigError, feature_warnings, list_profiles, load_profile
 from trendsonar.paths import EXAMPLES_HOME, Paths, profile_paths, resolve
 from trendsonar.graph import build_graph
-from trendsonar.llm import apply_llm_override, backend as llm_backend, claude_available
+from trendsonar.llm import (apply_llm_override, backend as llm_backend, claude_available,
+                            llm_settings, use_model_data)
 from trendsonar.state import WatchState
 from trendsonar.nodes.send import make_send_node
 from trendsonar.nodes.synthesize import _render_html, _save_report
@@ -82,7 +83,14 @@ def check_models(profile: dict) -> list[str]:
     # with a warning when Ollama is down — not a reason to cancel the run.
     if llm_backend(profile["settings"]) == "claude_code":
         problem = claude_available(profile["settings"])
-        return [problem] if problem else []
+        if problem:
+            return [problem]
+        # Still wait for Ollama at boot: without embeddings the theme shortlist falls back
+        # to usage for the whole run, and themes created that way are never redone
+        if wait_for_ollama(ollama_cfg["base_url"]) is None:
+            print("[preflight] ⚠️ Ollama unreachable: themes will be shortlisted by usage "
+                  "this run (embeddings unavailable)")
+        return []
 
     installed = wait_for_ollama(ollama_cfg["base_url"])
     if installed is None:
@@ -93,6 +101,19 @@ def check_models(profile: dict) -> list[str]:
         return name in installed or (":" not in name and f"{name}:latest" in installed)
 
     return [name for name in wanted if not is_installed(name)]
+
+
+def select_model_data(profile: dict) -> None:
+    """
+    With the Claude backend, the run reads and writes that model's own database and archive
+    (llm.use_model_data) and the digest header names the model. No-op with Ollama.
+    """
+    note = use_model_data(profile)
+    if note:
+        print(f"[{profile['name']}] ⚠️ {note}")
+    if llm_backend(profile["settings"]) == "claude_code":
+        model = llm_settings(profile["settings"])["claude_model"]
+        profile["display_name"] = f"{profile.get('display_name') or profile['name']} · {model}"
 
 
 def send_alert(profile: dict, profile_name: str, run_date: str, missing: list[str]):
@@ -106,11 +127,19 @@ def send_alert(profile: dict, profile_name: str, run_date: str, missing: list[st
     is a run right after the boot, when DNS is not yet resolving.
     """
     items = "\n".join(f"- `{m}`" for m in missing)
+    if llm_backend(profile.get("settings") or {}) == "claude_code":
+        # The Claude backend's only preflight failure is a missing binary (llm.py)
+        title, fix = ("Claude Code not available",
+                      "Install Claude Code, or set `llm.claude_bin` in settings.yaml to its "
+                      "full path (systemd units have a minimal PATH).")
+    else:
+        title, fix = ("Ollama model(s) not found",
+                      "Check `ollama list` and settings.yaml, then reinstall the model "
+                      "(`ollama pull <name>`) or change the config.")
     note = (
-        f"## ⚠️ Run cancelled — Ollama model(s) not found\n\n{items}\n\n"
+        f"## ⚠️ Run cancelled — {title}\n\n{items}\n\n"
         f"The pipeline was not launched so as not to consume today's articles "
-        f"without being able to score them. Check `ollama list` and settings.yaml, "
-        f"then reinstall the model (`ollama pull <name>`) or change the config."
+        f"without being able to score them. {fix}"
     )
     html = _render_html(note, run_date, 0, profile_name, display_name=profile.get("display_name"))
     # `force` comes from the profile (set by run()): the variable does not exist in this
@@ -175,6 +204,7 @@ def run(profile_name: str, force: bool = False, dry_run: bool = False,
     except (ConfigError, ValueError) as e:
         print(f"[{profile_name}] ❌ {e}", file=sys.stderr)
         sys.exit(2)
+    select_model_data(profile)
     profile["no_collect"] = no_collect
     # --dry-run implies --force: a test does not consume the dedup, and marks nothing as seen
     profile["force"] = force or dry_run  # passed to the dedup and send nodes via the profile dict
@@ -307,8 +337,8 @@ def check(profile_names: list[str], paths: Paths) -> int:
             failed = True
             print(f"❌ llm: {problem}")
         else:
-            print(f"✅ llm: claude_code ({settings['llm'].get('claude_model')}) — Ollama is "
-                  f"only used for embeddings")
+            print(f"✅ llm: claude_code ({llm_settings(settings)['claude_model']}) — Ollama "
+                  f"is only used for embeddings")
     try:
         resp = httpx.get(f"{ollama['base_url']}/api/tags", timeout=5)
         resp.raise_for_status()
@@ -402,6 +432,7 @@ def themes_command(args, paths: Paths) -> int:
     except (ValueError, ConfigError) as e:
         print(f"❌ {e}")
         return 1
+    select_model_data(profile)
     missing = check_models(profile)
     if missing:
         print(f"❌ model(s) not available: {', '.join(missing)}")

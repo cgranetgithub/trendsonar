@@ -1,8 +1,9 @@
 """
-Audit node — has the local digest re-read by a frontier model.
+Audit node — has the digest re-read by a frontier model.
 
 Why this node exists: the digest is written by a local 27-billion-parameter model from an
-RSS corpus. Nothing guarantees it is right. It has already built a convincing story from a
+RSS corpus (or, with the Claude backend, by the Claude model named in the pipeline
+description — trendsonar/llm.py). Nothing guarantees it is right. It has already built a convincing story from a
 single article, without that reflecting the sector.
 
 Two distinct failure modes, which call for two different looks:

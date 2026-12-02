@@ -43,6 +43,10 @@ class Paths:
     data_dir: Path
     origin: str = ""  # which rule chose these paths, for `--check` and error messages
     env_file: Path | None = None  # None: <config_dir>/.env
+    # Appended to the profile name in the database and archive names: a run on the Claude
+    # backend (llm.py) keeps its own data ("local-ai--claude-opus-5-5.db"), so nothing a
+    # cloud model produced ever lands in the local history. "" = the profile's own data.
+    data_suffix: str = ""
 
     @property
     def dotenv(self) -> Path:
@@ -64,10 +68,10 @@ class Paths:
         return self.data_dir / "db"
 
     def db(self, profile_name: str) -> Path:
-        return self.db_dir / f"{profile_name}.db"
+        return self.db_dir / f"{profile_name}{self.data_suffix}.db"
 
     def reports(self, profile_name: str) -> Path:
-        return self.data_dir / "reports" / profile_name
+        return self.data_dir / "reports" / f"{profile_name}{self.data_suffix}"
 
 
 def resolve(home: str | Path | None = None,

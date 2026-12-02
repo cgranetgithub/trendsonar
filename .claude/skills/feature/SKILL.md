@@ -20,8 +20,9 @@ messages, PR bodies) — see the Language section of `CLAUDE.md`. Talk to the us
 `git fetch origin main` and start from a branch that contains `origin/main`. Read the relevant
 sections of `CLAUDE.md`, the code involved, its tests, the history (`git log -- <file>`): this repo
 documents its incidents, and a rule that looks arbitrary almost always has a dated origin.
-Check that the request is compatible with the doctrine and the "no cloud model" rule; if it is
-not, say so before anything else.
+Check that the request is compatible with the doctrine and the model rule (local by default;
+cloud only through the audit node and the opt-in Claude backend); if it is not, say so before
+anything else.
 
 ## 2. Ask — in this session, never in a subagent
 

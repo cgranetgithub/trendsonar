@@ -23,8 +23,9 @@ French, and removing those entries would blind the checks for any French-languag
 trendsonar detects the underlying trends of a domain — not the news — from hand-curated RSS
 feeds, and writes them up as a short letter (by email or as an HTML file), scored and
 synthesized by open-weight LLMs running locally through Ollama.
-**Zero cloud dependency.** Everything runs on one machine with a local GPU (see « Reference
-setup »).
+**Zero cloud dependency by default.** Everything runs on one machine with a local GPU (see
+« Reference setup »); the two cloud uses (audit, Claude backend) are switches, off in the
+shipped settings.
 
 ## Doctrine — underlying trends, not news tracking
 
@@ -104,7 +105,16 @@ on 2026-12-02; until then the rule was absolute with the audit as its single exc
   (`num_ctx`, thinking) do not apply; JSON mode becomes an instruction plus `clean_json`.
   Terms: subscription login is for one's own use — digests sent to others need the API.
   With `machine_inventory`, the inventory still describes the reader's local models and says
-  that this digest was written by the cloud model.
+  that this digest was written by the cloud model. **A Claude run never touches the local
+  history**: it reads and writes its own database and archive, `<profile>--<model>`
+  (`Paths.data_suffix`), seeded on first use from the local database with everything a
+  model produced wiped (scores, themes, families, briefs, summaries, rankings, audits) —
+  then `backfill-themes --llm claude:<model>` redoes the history. Origin: the review of
+  2026-12-02 — every LLM output is cached and reused by later runs, so a Claude dry-run on
+  the shared database would have left local digests built on Claude briefs and audits of
+  Claude digests in the local quality history. A refusal on one article (`ClaudeAnswerError`)
+  leaves that article unscored or unbriefed; it never stops the node, unlike a lost login
+  or a usage limit. The digest header names the model.
 
 ## Tech stack
 
