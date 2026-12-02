@@ -60,7 +60,7 @@ SPIKE = {"kind": "spike", "level": "theme", "label": "Agent identity", "observed
 
 def _run(tmp_path, monkeypatch, signals, llm=None, **profile_kw):
     llm = llm or FakeLLM()
-    monkeypatch.setattr(td, "ChatOllama", lambda **kw: llm)
+    monkeypatch.setattr(td, "chat_model", lambda *a, **kw: llm)
     state = {"run_date": "2026-12-01", "trends": signals, "errors": [], "run_log": [],
              "trends_info": {"facts": 120, "weeks": 13}}
     return td.make_trend_digest_node(_profile(tmp_path, **profile_kw))(state), llm

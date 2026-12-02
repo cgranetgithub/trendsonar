@@ -9,6 +9,8 @@ from dotenv import load_dotenv
 from trendsonar.config import ConfigError, feature_warnings, list_profiles, load_profile
 from trendsonar.paths import EXAMPLES_HOME, Paths, profile_paths, resolve
 from trendsonar.graph import build_graph
+from trendsonar.llm import (apply_llm_override, backend as llm_backend, claude_available,
+                            llm_settings, use_model_data)
 from trendsonar.state import WatchState
 from trendsonar.nodes.send import make_send_node
 from trendsonar.nodes.synthesize import _render_html, _save_report
@@ -76,6 +78,19 @@ def check_models(profile: dict) -> list[str]:
     """
     ollama_cfg = profile["settings"]["ollama"]
     wanted = [ollama_cfg["model_filter"], ollama_cfg["model_synthesize"]]
+    # Claude backend (llm.py): the chat models are Claude's, only the binary is checked.
+    # Ollama is still used for embeddings (theme shortlist), which degrade on their own
+    # with a warning when Ollama is down — not a reason to cancel the run.
+    if llm_backend(profile["settings"]) == "claude_code":
+        problem = claude_available(profile["settings"])
+        if problem:
+            return [problem]
+        # Still wait for Ollama at boot: without embeddings the theme shortlist falls back
+        # to usage for the whole run, and themes created that way are never redone
+        if wait_for_ollama(ollama_cfg["base_url"]) is None:
+            print("[preflight] ⚠️ Ollama unreachable: themes will be shortlisted by usage "
+                  "this run (embeddings unavailable)")
+        return []
 
     installed = wait_for_ollama(ollama_cfg["base_url"])
     if installed is None:
@@ -86,6 +101,19 @@ def check_models(profile: dict) -> list[str]:
         return name in installed or (":" not in name and f"{name}:latest" in installed)
 
     return [name for name in wanted if not is_installed(name)]
+
+
+def select_model_data(profile: dict) -> None:
+    """
+    With the Claude backend, the run reads and writes that model's own database and archive
+    (llm.use_model_data) and the digest header names the model. No-op with Ollama.
+    """
+    note = use_model_data(profile)
+    if note:
+        print(f"[{profile['name']}] ⚠️ {note}")
+    if llm_backend(profile["settings"]) == "claude_code":
+        model = llm_settings(profile["settings"])["claude_model"]
+        profile["display_name"] = f"{profile.get('display_name') or profile['name']} · {model}"
 
 
 def send_alert(profile: dict, profile_name: str, run_date: str, missing: list[str]):
@@ -99,11 +127,19 @@ def send_alert(profile: dict, profile_name: str, run_date: str, missing: list[st
     is a run right after the boot, when DNS is not yet resolving.
     """
     items = "\n".join(f"- `{m}`" for m in missing)
+    if llm_backend(profile.get("settings") or {}) == "claude_code":
+        # The Claude backend's only preflight failure is a missing binary (llm.py)
+        title, fix = ("Claude Code not available",
+                      "Install Claude Code, or set `llm.claude_bin` in settings.yaml to its "
+                      "full path (systemd units have a minimal PATH).")
+    else:
+        title, fix = ("Ollama model(s) not found",
+                      "Check `ollama list` and settings.yaml, then reinstall the model "
+                      "(`ollama pull <name>`) or change the config.")
     note = (
-        f"## ⚠️ Run cancelled — Ollama model(s) not found\n\n{items}\n\n"
+        f"## ⚠️ Run cancelled — {title}\n\n{items}\n\n"
         f"The pipeline was not launched so as not to consume today's articles "
-        f"without being able to score them. Check `ollama list` and settings.yaml, "
-        f"then reinstall the model (`ollama pull <name>`) or change the config."
+        f"without being able to score them. {fix}"
     )
     html = _render_html(note, run_date, 0, profile_name, display_name=profile.get("display_name"))
     # `force` comes from the profile (set by run()): the variable does not exist in this
@@ -150,10 +186,12 @@ def send_failure(profile: dict, profile_name: str, run_date: str, exc: Exception
 
 
 def run(profile_name: str, force: bool = False, dry_run: bool = False,
-        paths: Paths | None = None):
+        paths: Paths | None = None, llm: str | None = None, no_collect: bool = False):
     """
     Run the complete pipeline for a given profile.
     - force=True: bypasses the SQLite dedup (useful to test without waiting for the next day)
+    - llm: "ollama" | "claude" | "claude:<model>" — overrides settings.yaml > llm for this run
+    - no_collect=True: no feed is read; the run works on the stored corpus only
     Exits with an error code (visible in systemd) if an Ollama model is missing.
 
     An invalid configuration exits before anything else, without an email: the delivery
@@ -161,18 +199,30 @@ def run(profile_name: str, force: bool = False, dry_run: bool = False,
     """
     try:
         profile = load_profile(profile_name, paths)
+        if llm:
+            apply_llm_override(profile["settings"], llm)
     except (ConfigError, ValueError) as e:
         print(f"[{profile_name}] ❌ {e}", file=sys.stderr)
         sys.exit(2)
+    run_date = date.today().isoformat()
+    try:
+        select_model_data(profile)
+    except Exception as e:
+        # Seeding the model's data (llm.py) runs before the graph: an error here (disk full,
+        # locked database) must still send the "run interrupted" email
+        import traceback
+        print(f"[{profile_name}] ❌ model data not ready: {e}")
+        send_failure(profile, profile_name, run_date, e, traceback.format_exc())
+        sys.exit(1)
+    profile["no_collect"] = no_collect
     # --dry-run implies --force: a test does not consume the dedup, and marks nothing as seen
     profile["force"] = force or dry_run  # passed to the dedup and send nodes via the profile dict
     profile["dry_run"] = dry_run         # send does not send; archives always "-force-"
-    run_date = date.today().isoformat()
 
     # Preflight check: does Ollama answer, and do the configured models exist?
     missing = check_models(profile)
     if missing:
-        print(f"[{profile_name}] ❌ Ollama model(s) not found: {missing} — run cancelled")
+        print(f"[{profile_name}] ❌ model(s) not available: {missing} — run cancelled")
         send_alert(profile, profile_name, run_date, missing)
         sys.exit(1)
 
@@ -288,11 +338,20 @@ def check(profile_names: list[str], paths: Paths) -> int:
             print(f"❌ delivery smtp: environment variable(s) not set: {', '.join(missing)} "
                   f"(put them in {paths.dotenv}; `trendsonar init` ships a .env.example)")
     ollama = settings["ollama"]
+    claude_backend = llm_backend(settings) == "claude_code"
+    if claude_backend:
+        problem = claude_available(settings)
+        if problem:
+            failed = True
+            print(f"❌ llm: {problem}")
+        else:
+            print(f"✅ llm: claude_code ({llm_settings(settings)['claude_model']}) — Ollama "
+                  f"is only used for embeddings")
     try:
         resp = httpx.get(f"{ollama['base_url']}/api/tags", timeout=5)
         resp.raise_for_status()
         installed = {m["name"] for m in resp.json().get("models", [])}
-        for key in ("model_filter", "model_synthesize"):
+        for key in ([] if claude_backend else ["model_filter", "model_synthesize"]):
             name = ollama[key]
             if name not in installed and f"{name}:latest" not in installed:
                 failed = True
@@ -304,8 +363,10 @@ def check(profile_names: list[str], paths: Paths) -> int:
             print(f"⚠️ ollama: model_embed `{embed}` is not installed (ollama pull {embed}) — "
                   f"themes will be shortlisted by usage, not by similarity")
     except Exception as e:
-        failed = True
-        print(f"❌ ollama: unreachable at {ollama['base_url']} — {e}")
+        # With the Claude backend Ollama only serves embeddings: a warning, as for bge-m3
+        failed = failed or not claude_backend
+        print(f"{'⚠️' if claude_backend else '❌'} ollama: unreachable at "
+              f"{ollama['base_url']} — {e}")
     print("❌ configuration not ready" if failed else "✅ configuration ready")
     return 1 if failed else 0
 
@@ -374,12 +435,15 @@ def themes_command(args, paths: Paths) -> int:
     from trendsonar.backfill import backfill_themes, draft_families
     try:
         profile = load_profile(args.profile, paths)
+        if args.llm:
+            apply_llm_override(profile["settings"], args.llm)
     except (ValueError, ConfigError) as e:
         print(f"❌ {e}")
         return 1
+    select_model_data(profile)
     missing = check_models(profile)
     if missing:
-        print(f"❌ Ollama model(s) not available: {', '.join(missing)}")
+        print(f"❌ model(s) not available: {', '.join(missing)}")
         return 1
     if args.command == "backfill-themes":
         if args.months < 1:
@@ -399,6 +463,10 @@ def build_parser() -> argparse.ArgumentParser:
     home = argparse.ArgumentParser(add_help=False)
     home.add_argument("--home", default=argparse.SUPPRESS, help=home_help)
 
+    llm_help = ("Model for every LLM call of this run: `ollama` (the local models of "
+                "settings.yaml), `claude` or `claude:<model>` (headless Claude Code on your "
+                "subscription, e.g. claude:haiku, claude:opus). Default: settings.yaml > llm")
+
     parser = argparse.ArgumentParser(
         prog="trendsonar",
         description="Detects the underlying trends of a domain from RSS feeds, with open-weight "
@@ -413,6 +481,10 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--dry-run", action="store_true",
                        help="Whole pipeline, nothing delivered, nothing marked seen "
                             "(implies --force, archive set apart)")
+    run_p.add_argument("--llm", default=None, help=llm_help)
+    run_p.add_argument("--no-collect", action="store_true",
+                       help="Read no feed: work on the stored corpus only (compare models on "
+                            "identical articles)")
 
     check_p = sub.add_parser("check", parents=[home],
                              help="Validate the configuration, credentials and Ollama")
@@ -433,11 +505,13 @@ def build_parser() -> argparse.ArgumentParser:
                             help="History depth in months (default: 3)")
     backfill_p.add_argument("--limit", type=int, default=None,
                             help="At most this many articles (to try it out)")
+    backfill_p.add_argument("--llm", default=None, help=llm_help)
 
     draft_p = sub.add_parser(
         "draft-families", parents=[home],
         help="Write a draft families.yaml from a profile's themes, to edit")
     draft_p.add_argument("--profile", required=True)
+    draft_p.add_argument("--llm", default=None, help=llm_help)
 
     # Its own options (--last, --details, --json…) are passed through to audit_report.main.
     sub.add_parser("audit-report", parents=[home], add_help=False,
@@ -462,7 +536,8 @@ def main(argv: list[str] | None = None):
     if args.command == "init":
         sys.exit(init(paths))
     if args.command == "run":
-        run(args.profile, force=args.force, dry_run=args.dry_run, paths=paths)
+        run(args.profile, force=args.force, dry_run=args.dry_run, paths=paths,
+            llm=args.llm, no_collect=args.no_collect)
     elif args.command in ("backfill-themes", "draft-families"):
         sys.exit(themes_command(args, paths))
     elif args.command == "daemon":

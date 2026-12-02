@@ -27,7 +27,7 @@ The decisions are not independent. Most of them serve the first one: the doctrin
 15. [Section headings, no global title, templates as suggestions](#15-section-headings-no-global-title-templates-as-suggestions)
 16. [SearXNG: news category only, aggressive false-multiple filtering](#16-searxng-news-category-only-aggressive-false-multiple-filtering)
 17. [VRAM = weights + KV cache, and measure rather than estimate](#17-vram--weights--kv-cache-and-measure-rather-than-estimate)
-18. [The audit: the single cloud exception, with three guarantees](#18-the-audit-the-single-cloud-exception-with-three-guarantees)
+18. [The audit: a cloud reviewer, with three guarantees](#18-the-audit-a-cloud-reviewer-with-three-guarantees)
 19. [Features instead of profile names](#19-features-instead-of-profile-names)
 20. [Never overwrite a delivered digest with a test run](#20-never-overwrite-a-delivered-digest-with-a-test-run)
 21. [Count independent sources per theme to decide what is a trend](#21-count-independent-sources-per-theme-to-decide-what-is-a-trend)
@@ -490,13 +490,14 @@ architecture, layer count and attention heads cannot be deduced from the paramet
 Every number in this project comes from the reference machine and must be re-measured on
 another card.
 
-## 18. The audit: the single cloud exception, with three guarantees
+## 18. The audit: a cloud reviewer, with three guarantees
 
 **Context.** The digest is written by a local 27B model, and nothing guarantees it is right:
 it has already built a convincing narrative from a single article (decision 1). The
-deterministic checks catch counted defects, not misreadings. The project's absolute rule is
-that only open-weight models run locally through Ollama are valid; closed cloud models are
-never recommended.
+deterministic checks catch counted defects, not misreadings. The project's rule was then
+absolute: only open-weight models run locally through Ollama were valid. (Since 2026-12-02 a
+Claude backend can also run the whole pipeline, as an option for comparison — see CLAUDE.md;
+the audit's guarantees below are unchanged.)
 
 **Decision.** One named exception: the optional `audit` node has the digest reread by a
 frontier model with web access, which scores five criteria out of 10 (factual grounding,

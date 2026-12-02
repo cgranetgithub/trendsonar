@@ -304,8 +304,9 @@ RSS feeds and the run log says so.
 ## Optional: audit by a frontier model
 
 The audit has the finished digest reread by a cloud model (Claude) that scores it on five
-criteria and explains its findings under the digest. It is the project's only exception to
-"local models only": it never writes or changes the digest and cannot block its delivery.
+criteria and explains its findings under the digest. It never writes or changes the digest
+and cannot block its delivery. (The other optional cloud use, the Claude backend that runs
+every LLM call on Claude, is described in configuration.md under `llm`.)
 
 It is **off** in the shipped settings (`audit.enabled: false`); with `false` the node is not
 even part of the pipeline and nothing leaves the machine.

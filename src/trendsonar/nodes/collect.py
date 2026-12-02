@@ -43,6 +43,14 @@ def make_collect_node(profile: dict):
         t0 = time.monotonic()
         articles = []
         errors = list(state.get("errors", []))
+        # `run --no-collect`: no feed, no search — the run works on the corpus already
+        # stored. Used to compare models on exactly the same articles (two runs an hour
+        # apart would otherwise see different feed entries).
+        if profile.get("no_collect"):
+            return {"articles_raw": [], "errors": errors, "run_log": list(
+                state.get("run_log", [])) + [{"node": "collect", "icon": "⏭️",
+                                              "summary": "skipped (--no-collect): stored corpus only",
+                                              "duration_s": 0.0}]}
         failed_sources = []
         # Sources that answer but deliver no entry: emptied feed, moved feed, or an error
         # page served with a 200. Counted as "parsed", they used to stay silent forever.

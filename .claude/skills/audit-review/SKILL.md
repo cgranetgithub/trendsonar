@@ -12,8 +12,8 @@ because only a recurring defect is worth changing a prompt for — the same doct
 digests themselves: no trend from a single article, no fix from a single audit.
 
 **What this skill never does:** feed the audits back into the synthesis prompt
-automatically. The audit is the one named exception to "no cloud model" precisely because it
-only *challenges* the digest; letting its output steer the next digest would make the cloud
+automatically. The audit is framed as a cloud *reviewer* precisely because it only *challenges* the
+digest; letting its output steer the next digest would make the cloud
 model a co-author. Fixes are written by hand, reviewed, and go through a PR.
 
 Talk to the user in their language; everything written in the repo is English (see `CLAUDE.md`,

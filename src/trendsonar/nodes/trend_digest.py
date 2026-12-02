@@ -34,7 +34,7 @@ import sqlite3
 import time
 
 from langchain_core.messages import HumanMessage
-from langchain_ollama import ChatOllama
+from trendsonar.llm import chat_model, model_name as llm_model_name
 
 from trendsonar.config import has_feature
 from trendsonar.nodes import rankings as _rankings
@@ -142,7 +142,10 @@ def _load_rows(db_path, min_chars: int) -> dict:
         return {r["id"]: dict(r) for r in conn.execute(
             "SELECT id, url, title, source, summary, published, collected_at, score, "
             "full_text, digest_summary FROM articles_corpus "
-            "WHERE fetch_status = 'ok' AND length(full_text) >= ?", (min_chars,))}
+            # Never-scored rows (Claude data seeded without scores, a refused article) were
+            # never vetted by the filter: not given to the writer, as in synthesize
+            "WHERE fetch_status = 'ok' AND length(full_text) >= ? AND score IS NOT NULL",
+            (min_chars,))}
 
 
 def select_articles(signal: dict, rows: dict, min_chars: int, recent_days: int,
@@ -193,16 +196,15 @@ def make_trend_digest_node(profile: dict):
     lang_code = next((c for c, n in LANGUAGE_NAMES.items() if n == language), "en")
     display_name = profile.get("display_name") or name
     template = profile["prompts"]["synthesize"]["prompt"]
-    model = settings["ollama"]["model_synthesize"]
+    model = llm_model_name(settings, "synthesize")
     num_ctx = settings["ollama"].get("num_ctx_synthesize") or NUM_CTX_SYNTHESIZE
     force, dry_run = profile.get("force", False), profile.get("dry_run", False)
     use_rankings = has_feature(profile, "model_rankings")
     use_inventory = has_feature(profile, "machine_inventory")
-    base_url = settings["ollama"]["base_url"]
     # Thinking on (no reasoning=False): one synthesis over the week's material
-    writer = ChatOllama(model=model, base_url=base_url, temperature=0.3, num_ctx=num_ctx)
-    summariser = ChatOllama(model=settings["ollama"]["model_filter"], base_url=base_url,
-                            temperature=0, reasoning=False, num_ctx=16_384, num_predict=900)
+    writer = chat_model(settings, "synthesize", temperature=0.3, num_ctx=num_ctx)
+    summariser = chat_model(settings, "filter", temperature=0, reasoning=False,
+                            num_ctx=16_384, num_predict=900)
 
     summary_errors: list = []
 
@@ -364,8 +366,7 @@ def make_trend_digest_node(profile: dict):
         if body and use_rankings:
             try:
                 t1 = time.monotonic()
-                extractor = ChatOllama(model=settings["ollama"]["model_filter"],
-                                       base_url=base_url, temperature=0, reasoning=False,
+                extractor = chat_model(settings, "filter", temperature=0, reasoning=False,
                                        num_ctx=16_384)
                 found = _rankings.extract_and_save_rankings(corpus, db_path, run_date,
                                                             extractor)

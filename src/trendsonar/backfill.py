@@ -35,7 +35,7 @@ from pathlib import Path
 
 import yaml
 from langchain_core.messages import HumanMessage
-from langchain_ollama import ChatOllama
+from trendsonar.llm import chat_model
 
 from trendsonar.nodes import filter as flt
 from trendsonar.config import validate_families
@@ -204,8 +204,7 @@ def draft_families(profile: dict, log=print) -> Path | None:
     domain, _ = flt.theme_scope(profile)
     # Thinking helps on a small registry; on ~200 themes it ran past the output budget and
     # returned nothing (measured on a business profile, 2026-12-01).
-    llm = ChatOllama(model=settings["ollama"]["model_synthesize"],
-                     base_url=settings["ollama"]["base_url"], temperature=0,
+    llm = chat_model(settings, "synthesize", temperature=0,
                      reasoning=len(rows) < 100, num_ctx=32_768, num_predict=12_000,
                      format="json")
     listing = "\n".join(f"- {label} ({n})" for label, n in rows)

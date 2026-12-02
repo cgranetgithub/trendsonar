@@ -46,7 +46,7 @@ from urllib.parse import urlsplit
 import httpx
 import trafilatura
 from langchain_core.messages import HumanMessage
-from langchain_ollama import ChatOllama
+from trendsonar.llm import ClaudeAnswerError, chat_model, model_name as llm_model_name
 
 from trendsonar.nodes.collect import FEED_HEADERS
 from trendsonar.paths import profile_paths
@@ -577,13 +577,12 @@ def make_brief_node(profile: dict):
     settings = profile["settings"]
     pipeline = settings["pipeline"]
     db_path = profile_paths(profile).db(profile['name'])
-    model_name = settings["ollama"]["model_filter"]
+    model_name = llm_model_name(settings, "filter")
 
     # Light model, no reasoning: picking sentences is not an analysis. It is the filter
     # model, already loaded in VRAM at this stage of the pipeline.
-    llm = ChatOllama(
-        model=model_name,
-        base_url=settings["ollama"]["base_url"],
+    llm = chat_model(
+        settings, "filter",
         temperature=0,
         reasoning=False,
         num_ctx=BRIEF_NUM_CTX,
@@ -744,6 +743,12 @@ def _enrich_selection(db_path: Path, pipeline: dict, llm, load_corpus) -> dict:
                 response = llm.invoke([HumanMessage(content=BRIEF_PROMPT.format(
                     title=row["title"], source=row["source"],
                     text=text[:MAX_BRIEF_INPUT_CHARS]))])
+            except ClaudeAnswerError as e:
+                # Claude refused THIS article: no brief for it (the synthesis then gets its
+                # summary marked "not read"), the next articles are still briefed
+                stats["brief_errors"] += 1
+                stats["last_error"] = str(e)[:200]
+                continue
             except Exception as e:
                 # Ollama unavailable: no point insisting on the following ones
                 stats["brief_errors"] += 1

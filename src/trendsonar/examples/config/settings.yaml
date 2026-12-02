@@ -17,6 +17,22 @@ ollama:
   # card. It must hold the prompt (~3K), the thinking (~5K) and the answer (~1K).
   num_ctx_synthesize: 32768
 
+# Which model answers the pipeline's LLM calls (trendsonar/llm.py). Per run:
+# `trendsonar run --llm ollama | claude | claude:<model>`.
+#   ollama       — the local models above (default).
+#   claude_code  — ONE Claude model for every call (filter, briefs, summaries, writing),
+#                  through headless Claude Code (`claude -p`) logged in with your own
+#                  Claude subscription: nothing billed per call, it counts against the
+#                  plan's usage limits. The embeddings (model_embed) stay on Ollama.
+#                  Claude Code's terms: subscription login is for your own use; digests
+#                  sent to others need the API instead.
+llm:
+  backend: ollama
+  claude_model: "claude-haiku-5-5"   # or claude-opus-5-5, or an alias (haiku, opus)
+  claude_effort: high                # --effort of each call
+  claude_bin: ""                     # full path when `claude` is not on the PATH (systemd)
+  timeout_s: 600                     # per call
+
 # How the digest reaches its reader.
 #   smtp — an email, through any SMTP server. Credentials come from the environment
 #          (EMAIL_SENDER, EMAIL_PASSWORD in .env — template: .env.example), the recipient from each

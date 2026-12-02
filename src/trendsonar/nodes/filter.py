@@ -4,8 +4,9 @@ import re
 import sqlite3
 from pathlib import Path
 
-from langchain_ollama import ChatOllama
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
+
+from trendsonar.llm import ClaudeAnswerError, chat_model, model_name as llm_model_name
 
 from trendsonar.state import Article
 from trendsonar.paths import profile_paths
@@ -231,7 +232,7 @@ def make_filter_node(profile: dict):
     settings = profile["settings"]
     filter_cfg = profile["prompts"]["filter"]
     db_path = profile_paths(profile).db(profile['name'])  # same DB as dedup
-    model_name = settings["ollama"]["model_filter"]
+    model_name = llm_model_name(settings, "filter")
     embed_model = settings["ollama"].get("model_embed", "bge-m3")
 
     llm = make_filter_llm(settings)
@@ -376,11 +377,13 @@ def make_filter_node(profile: dict):
     return filter_articles
 
 
-def make_filter_llm(settings: dict) -> ChatOllama:
-    """The filter model as the node, the backfill and the family sync use it."""
-    return ChatOllama(
-        model=settings["ollama"]["model_filter"],
-        base_url=settings["ollama"]["base_url"],
+def make_filter_llm(settings: dict):
+    """
+    The filter model as the node, the backfill and the family sync use it. The options
+    below are Ollama's; with the claude_code backend only format="json" matters (llm.py).
+    """
+    return chat_model(
+        settings, "filter",
         temperature=0,    # deterministic: stable scores, no creativity
         reasoning=False,  # no thinking: with it, scoring generated thousands of reasoning
                           # tokens per call for a one-line JSON answer
@@ -482,7 +485,7 @@ def _assess_all(llm, registry: ThemeRegistry, articles: list[Article], prompt_te
     return stats
 
 
-def _invoke(llm: ChatOllama, prompt: str):
+def _invoke(llm, prompt: str):
     """
     LLM call converting any exception into LLMUnavailableError.
     Before: the exception was swallowed (except: pass) → doomed fallback calls, 0 scores,
@@ -491,11 +494,16 @@ def _invoke(llm: ChatOllama, prompt: str):
     """
     try:
         return llm.invoke([HumanMessage(content=prompt)])
+    except ClaudeAnswerError:
+        # Claude refused or cut THIS answer: an empty answer, so the article goes through the
+        # usual "unusable answer" path (plain-score fallback, then unscored) instead of
+        # stopping the scoring of every article
+        return AIMessage(content="")
     except Exception as e:
         raise LLMUnavailableError(str(e)) from e
 
 
-def _score(llm: ChatOllama, article: Article, prompt_template: str) -> float | None:
+def _score(llm, article: Article, prompt_template: str) -> float | None:
     """
     Plain score of an article with the profile's own filter prompt — the fallback when the
     assessment JSON is unusable. The article is then kept without theme.

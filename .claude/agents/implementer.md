@@ -12,7 +12,7 @@ criterion.
 Rules:
 
 - Read `CLAUDE.md` before coding. The doctrine, the resilience contract (try/except per node,
-  nothing marked "seen" outside `send`), the rule "never a cloud model outside the audit node" and
+  nothing marked "seen" outside `send`), the rule "no cloud model outside the audit node and the opt-in Claude backend" and
   the Language section (everything in English except the digest text) all apply.
 - Stay within the listed files. If the batch requires touching another one, or if a decision is
   not settled by the plan, **stop and report**: you cannot ask the maintainer a question, and guessing

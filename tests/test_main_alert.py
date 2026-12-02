@@ -205,3 +205,16 @@ def test_run_does_not_exit_with_error_if_marking_failed(monkeypatch):
     monkeypatch.setattr(main, "check_models", lambda p: [])
     monkeypatch.setattr(main, "build_graph", lambda p: FakeGraph())
     main.run("security")  # does not raise
+
+
+def test_send_alert_names_claude_when_the_backend_is_claude(monkeypatch):
+    """With llm.backend claude_code the missing piece is Claude Code, not an Ollama model."""
+    sent = []
+    monkeypatch.setattr(main, "_save_report", lambda *a, **k: None)
+    monkeypatch.setattr(main, "make_send_node",
+                        lambda profile: lambda state: sent.append(state["digest_html"]) or {})
+    profile = {"settings": {"llm": {"backend": "claude_code"}},
+               "email": {"subject": "x", "recipient": "x"}}
+    main.send_alert(profile, "local-ai", "2026-12-02", ["`claude` not found"])
+    assert "Claude Code not available" in sent[0]
+    assert "ollama pull" not in sent[0]

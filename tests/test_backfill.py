@@ -117,7 +117,7 @@ def test_draft_families_is_never_written_live(tmp_path, monkeypatch):
     profile = _profile(tmp_path)
     bf.backfill_themes(profile, log=lambda *a: None)
     draft = ScriptedLLM(lambda p: {"families": [{"label": "Drafted", "description": "x"}]})
-    monkeypatch.setattr(bf, "ChatOllama", lambda **kw: draft)
+    monkeypatch.setattr(bf, "chat_model", lambda *a, **kw: draft)
     folder = profile["paths"].profile_dir("p")
     assert bf.draft_families(profile, log=lambda *a: None) == folder / "families.draft.yaml"
     assert "Theme of Title a (1)" in draft.prompts[0]
@@ -134,7 +134,7 @@ def test_invalid_draft_writes_nothing(tmp_path, monkeypatch):
     folder = profile["paths"].profile_dir("p")
     for reply in ({"families": []}, {"families": [{"label": "A"}, {"label": "a"}]},
                   {"nothing": 1}):
-        monkeypatch.setattr(bf, "ChatOllama", lambda **kw: ScriptedLLM(lambda p: reply))
+        monkeypatch.setattr(bf, "chat_model", lambda *a, **kw: ScriptedLLM(lambda p: reply))
         assert bf.draft_families(profile, log=lambda *a: None) is None
     assert not (folder / "families.draft.yaml").exists()
 

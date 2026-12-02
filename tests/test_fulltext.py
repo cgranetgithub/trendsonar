@@ -456,3 +456,27 @@ class TestPublicUrlCheck:
         assert rows["i"]["fetch_status"] == "refused" and stats["legacy_counts"]["refused"] == 1
         assert requested == ["https://news.example/a"]
         assert "refused" not in ft.FINAL_STATUSES
+
+
+def test_claude_refusal_on_one_brief_does_not_stop_the_others(tmp_path):
+    """
+    ClaudeAnswerError (refusal of THIS article) skips one brief; a plain exception (server
+    down) still stops briefing, as before.
+    """
+    from trendsonar.llm import ClaudeAnswerError
+    from trendsonar.nodes.filter import _save_to_corpus
+    db = tmp_path / "p.db"
+    _init_corpus_db(db)
+    _save_to_corpus([{"id": i, "url": f"https://x/{i}", "title": f"T{i}", "source": f"S{i}",
+                      "summary": "s", "published": "2026-11-28", "score": 8.0,
+                      "full_text": LONG_TEXT} for i in ("a", "b")], db)
+    calls = []
+
+    class RefusesFirst:
+        def invoke(self, messages):
+            calls.append(1)
+            if len(calls) == 1:
+                raise ClaudeAnswerError("refusal")
+            return FakeLLM().invoke(messages)
+    stats = ft._enrich_selection(db, PIPELINE, RefusesFirst(), _load_real)
+    assert len(calls) == 2 and stats["brief_errors"] == 1 and stats["briefed"] == 1
