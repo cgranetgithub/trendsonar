@@ -93,11 +93,15 @@ Code's terms: subscription login is for your own use — digests sent to others 
 
 **Each Claude model has its own data.** A Claude run reads and writes
 `<data>/db/<profile>--<model>.db` and `<data>/reports/<profile>--<model>/`, never the
-profile's own history. On first use they are seeded from the local database and archive,
-with everything a model produced wiped (scores, themes, families, briefs, summaries, model
-mentions, audits); articles, texts and the seen state are kept. Run `trendsonar
-backfill-themes --profile <p> --llm claude:<model>` first, so the model scores and tags the
-history itself. Use the same model name every time (`claude:opus` and `claude:claude-opus-5-5`
+profile's own history. On first use the database is seeded from the local one, with
+everything a model produced wiped (scores, themes, families, briefs, summaries, model
+mentions, audits); the corpus articles and their texts are kept. The archive is not copied:
+the digest memory of a Claude model starts empty. Run `trendsonar backfill-themes --profile
+<p> --llm claude:<model>` first, so the model scores and tags the history itself; until
+then the corpus has no score and the writer gets nothing. One limit cannot be removed: the
+local corpus only holds what the local filter KEPT — its rejects were never stored. The seen
+state is trimmed to the corpus articles, so a reject a feed still carries comes back and
+Claude judges it. Use the same model name every time (`claude:opus` and `claude:claude-opus-5-5`
 are two different data sets).
 
 ### `delivery`

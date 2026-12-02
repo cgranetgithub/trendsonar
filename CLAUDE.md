@@ -109,7 +109,11 @@ on 2026-12-02; until then the rule was absolute with the audit as its single exc
   history**: it reads and writes its own database and archive, `<profile>--<model>`
   (`Paths.data_suffix`), seeded on first use from the local database with everything a
   model produced wiped (scores, themes, families, briefs, summaries, rankings, audits) —
-  then `backfill-themes --llm claude:<model>` redoes the history. Origin: the review of
+  then `backfill-themes --llm claude:<model>` redoes the history. The seed is built in a
+  temp file and renamed (a half-wiped copy must never pass for a finished one); the archive
+  is not copied (local headings would become Claude's memory); the seen state keeps only
+  corpus articles. Known limit: the corpus holds only what the LOCAL filter kept. Unscored
+  rows (`score IS NULL`: not reached by the backfill, or refused) never reach the writer. Origin: the review of
   2026-12-02 — every LLM output is cached and reused by later runs, so a Claude dry-run on
   the shared database would have left local digests built on Claude briefs and audits of
   Claude digests in the local quality history. A refusal on one article (`ClaudeAnswerError`)

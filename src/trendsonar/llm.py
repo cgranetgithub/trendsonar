@@ -132,9 +132,16 @@ def chat_model(settings: dict, role: str, **ollama_options):
 # (independent review, 2026-12-02). So a Claude run gets its own database and archive,
 # "<profile>--<model>": the local history is never touched, each model has its own course.
 #
-# On first use that data is SEEDED from the local database: articles, texts, read verdicts
-# and seen state are copied (what no model produced), and everything a model produced is
-# wiped. The model then redoes the history with `backfill-themes --llm claude:<model>`.
+# On first use that data is SEEDED from the local database: the corpus articles with their
+# texts and read verdicts are copied, everything a model produced is wiped, and the model
+# redoes the history with `backfill-themes --llm claude:<model>`. Two limits, stated rather
+# than hidden (review 2026-12-02):
+#   - the corpus only holds the articles the LOCAL filter kept: those it rejected were never
+#     stored and cannot be offered to Claude. To soften it, the seen state keeps only the
+#     corpus articles: a rejected article that a feed still carries comes back and Claude
+#     scores it itself.
+#   - the archived digests are NOT copied: their headings would feed the local model's
+#     readings into Claude's memory ("already flagged on…"). Claude's memory starts empty.
 
 # What a model produced, wiped from the seed. Columns of articles_corpus, then whole tables.
 MODEL_COLUMNS = ("score", "press_release", "brief", "digest_summary", "themes_assessed_at")
@@ -170,10 +177,6 @@ def use_model_data(profile: dict) -> str:
     if not source.exists():
         return f"new data for {suffix[2:]}: {target} (no local database to seed it from)"
     seed_model_db(source, target)
-    # The archived digests are the memory of the next ones (_continuity_block): the model
-    # starts with the local history of what was already reported, then writes its own.
-    if base.reports(name).is_dir() and not paths.reports(name).exists():
-        shutil.copytree(base.reports(name), paths.reports(name))
     return (f"new data for {suffix[2:]}: {target}, seeded from {source} without anything a "
             f"model produced — run `trendsonar backfill-themes --profile {name} --llm "
             f"claude:{llm_settings(profile['settings'])['claude_model']}` first, or the "
@@ -181,10 +184,25 @@ def use_model_data(profile: dict) -> str:
 
 
 def seed_model_db(source, target) -> None:
-    """Consistent copy (SQLite backup API, safe while another process reads) then wipe."""
-    with sqlite3.connect(source) as src, sqlite3.connect(target) as dst:
-        src.backup(dst)
-    with sqlite3.connect(target) as conn:
+    """
+    Consistent copy (SQLite backup API, safe while another process reads), wipe, then an
+    atomic rename. Built in a temporary file: a wipe that fails halfway (locked database,
+    full disk) must not leave a target full of local outputs that the next run would take
+    for a finished seed and never redo.
+    """
+    tmp = target.with_name(target.name + f".seeding-{os.getpid()}")
+    tmp.unlink(missing_ok=True)
+    try:
+        with sqlite3.connect(source) as src, sqlite3.connect(tmp) as dst:
+            src.backup(dst)
+        _wipe_model_outputs(tmp)
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _wipe_model_outputs(db) -> None:
+    with sqlite3.connect(db) as conn:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(articles_corpus)")}
         wiped = [c for c in MODEL_COLUMNS if c in cols]
         if wiped:
@@ -193,6 +211,12 @@ def seed_model_db(source, target) -> None:
         for table in MODEL_TABLES:
             if table in tables:
                 conn.execute(f"DELETE FROM {table}")
+        # Seen state: only the corpus articles (see the block comment above)
+        if {"seen_articles", "articles_corpus"} <= tables:
+            conn.execute("DELETE FROM seen_articles WHERE id NOT IN "
+                         "(SELECT id FROM articles_corpus)")
+    # sqlite3's context manager commits but does not close: closed before the rename
+    conn.close()
 
 
 def claude_available(settings: dict) -> str:

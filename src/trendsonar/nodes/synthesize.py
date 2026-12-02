@@ -157,6 +157,10 @@ def _load_corpus(db_path: Path, window_days: int, max_articles: int,
             FROM articles_corpus
             WHERE collected_at >= datetime('now', ?)
               AND fetch_status = 'ok' AND length(full_text) >= ?
+              -- An article the filter never scored was never vetted: not for the writer.
+              -- Happens in the data of a Claude model (llm.py seeds it without scores)
+              -- for rows the backfill does not reach, or an article Claude refused.
+              AND score IS NOT NULL
             ORDER BY score DESC, collected_at DESC
             """,
             (f"-{window_days} days", min_chars),
@@ -592,7 +596,8 @@ def _format_articles(articles: list) -> str:
             content = f"Feed summary (article NOT read): {(a.get('summary') or '')[:400]}"
         parts.append(
             f"[{i}] {a['title']}\n"
-            f"Source: {a['source']} | Score: {a['score']:.1f}{date_note}\n"
+            f"Source: {a['source']} | Score: "
+            f"{'?' if a.get('score') is None else format(a['score'], '.1f')}{date_note}\n"
             f"URL: {a['url']}\n"
             f"{content}\n"
         )

@@ -119,7 +119,8 @@ def _seed_db(path):
         c.execute("CREATE TABLE themes (id INT, label TEXT)")
         c.execute("INSERT INTO themes VALUES (1, 'x')")
         c.execute("CREATE TABLE seen_articles (id TEXT)")
-        c.execute("INSERT INTO seen_articles VALUES ('a')")
+        # 'a' is in the corpus; 'rejected' was scored under the threshold by the local filter
+        c.execute("INSERT INTO seen_articles VALUES ('a'), ('rejected')")
 
 
 def test_claude_run_gets_its_own_seeded_data(tmp_path):
@@ -145,11 +146,47 @@ def test_claude_run_gets_its_own_seeded_data(tmp_path):
         assert c.execute("SELECT count(*) FROM seen_articles").fetchone() == (1,)
     with sqlite3.connect(paths.db("local-ai")) as c:   # the local history is untouched
         assert c.execute("SELECT score, brief FROM articles_corpus").fetchone() == (9, "b")
-    assert (profile["paths"].reports("local-ai") / "2026-11-29.md").exists()
+        assert c.execute("SELECT count(*) FROM seen_articles").fetchone() == (2,)
+    # The local digests are not copied: their headings would become Claude's memory
+    assert not profile["paths"].reports("local-ai").exists()
+    assert not list((tmp_path / "data" / "db").glob("*.seeding-*"))
 
     # Second run: the model's data is reused as it is, no new seed
     profile["paths"] = paths
     assert llm.use_model_data(profile) == ""
+
+
+def test_a_seed_that_fails_halfway_leaves_no_target(tmp_path, monkeypatch):
+    """A half-wiped copy must never be taken for a finished seed by the next run."""
+    src, target = tmp_path / "local.db", tmp_path / "local--m.db"
+    _seed_db(src)
+
+    def boom(db):
+        raise llm.sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(llm, "_wipe_model_outputs", boom)
+    with pytest.raises(llm.sqlite3.OperationalError):
+        llm.seed_model_db(src, target)
+    assert not target.exists() and not list(tmp_path.glob("*.seeding-*"))
+
+
+def test_unscored_rows_never_reach_the_writer(tmp_path):
+    """Rows of a seeded Claude database that the backfill did not score stay out."""
+    from trendsonar.nodes.filter import _init_corpus_db
+    from trendsonar.nodes import synthesize as syn
+    db = tmp_path / "p.db"
+    _init_corpus_db(db)
+    from trendsonar.nodes.fulltext import init_fulltext_columns
+    init_fulltext_columns(db)
+    with llm.sqlite3.connect(db) as c:
+        for i, score in (("a", 8.0), ("b", None)):
+            c.execute("INSERT INTO articles_corpus (id, url, title, source, summary, published, "
+                      "score, collected_at, full_text, fetch_status) VALUES "
+                      "(?, ?, 'T', ?, 's', date('now'), ?, datetime('now'), ?, 'ok')",
+                      (i, f"https://x/{i}", f"S{i}", score, "word " * 400))
+    corpus = syn._load_corpus(db, 14, 50, 5, 42, 1500)
+    assert [a["id"] for a in corpus] == ["a"]
+    # and the formatter itself no longer crashes on a missing score
+    assert "Score: ?" in syn._format_articles([{**corpus[0], "score": None}])
 
 
 def test_ollama_keeps_the_profile_data():

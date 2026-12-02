@@ -204,12 +204,20 @@ def run(profile_name: str, force: bool = False, dry_run: bool = False,
     except (ConfigError, ValueError) as e:
         print(f"[{profile_name}] ❌ {e}", file=sys.stderr)
         sys.exit(2)
-    select_model_data(profile)
+    run_date = date.today().isoformat()
+    try:
+        select_model_data(profile)
+    except Exception as e:
+        # Seeding the model's data (llm.py) runs before the graph: an error here (disk full,
+        # locked database) must still send the "run interrupted" email
+        import traceback
+        print(f"[{profile_name}] ❌ model data not ready: {e}")
+        send_failure(profile, profile_name, run_date, e, traceback.format_exc())
+        sys.exit(1)
     profile["no_collect"] = no_collect
     # --dry-run implies --force: a test does not consume the dedup, and marks nothing as seen
     profile["force"] = force or dry_run  # passed to the dedup and send nodes via the profile dict
     profile["dry_run"] = dry_run         # send does not send; archives always "-force-"
-    run_date = date.today().isoformat()
 
     # Preflight check: does Ollama answer, and do the configured models exist?
     missing = check_models(profile)

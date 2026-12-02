@@ -142,7 +142,10 @@ def _load_rows(db_path, min_chars: int) -> dict:
         return {r["id"]: dict(r) for r in conn.execute(
             "SELECT id, url, title, source, summary, published, collected_at, score, "
             "full_text, digest_summary FROM articles_corpus "
-            "WHERE fetch_status = 'ok' AND length(full_text) >= ?", (min_chars,))}
+            # Never-scored rows (Claude data seeded without scores, a refused article) were
+            # never vetted by the filter: not given to the writer, as in synthesize
+            "WHERE fetch_status = 'ok' AND length(full_text) >= ? AND score IS NOT NULL",
+            (min_chars,))}
 
 
 def select_articles(signal: dict, rows: dict, min_chars: int, recent_days: int,
