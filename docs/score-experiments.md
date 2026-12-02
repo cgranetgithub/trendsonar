@@ -172,3 +172,56 @@ Overall sum 8 (baseline best 10): **reverted** by the rule. Criteria mean 5.4 (b
   cannot know which articles were already covered), out-of-window articles (a 2022 post in
   local-ai), the business corpus lacks regulatory and PE sources (Loi Résilience/NIS2 missed in
   every business audit), and the filter scores 37/50 business articles 9.0.
+
+## Memory experiment (2026-12-02) — does the "already reported" memory hurt the digest?
+
+**Question (maintainer).** Both audits of the first Claude-backend comparison (Haiku 6/10,
+Opus 7/10 on `local-ai`) said the digest memory makes the writer mark whole subjects
+"Déjà signalé" ("already reported") and skip what is new in them. Would the digest improve
+without it, or with a finer memory?
+
+**Protocol.** Hybrid trend digest (`trend_digest`), every LLM call on Claude Haiku 5.5
+(`--llm claude:haiku`), `local-ai`, `run --dry-run --no-collect` on a copy of the same
+database: same 192-article history, same counted signal (one rise, "llama.cpp release feature
+updates"), same 12 summarised articles, same summaries (cached after the first run). Three
+variants of the memory block, selected by a temporary `digest.memory` setting, **two runs
+each**, each audited by Opus 5.5 as usual:
+
+- `headings` — the current block: `## ` headings of the last 4 sent digests, with the rule
+  "a trend already developed gets one line, only what is new".
+- `none` — no memory section at all (the rigor rules stay).
+- `citations` — instead of headings, the articles cited by the last 4 sent digests
+  (the `href` URLs of their HTML archives) are marked "Already cited on <date>" in the
+  article list, with the rule "develop only what such an article adds".
+
+| Variant | Overall | G | O | R | D | N | Words | "Déjà signalé" | Articles cited |
+|---|---|---|---|---|---|---|---|---|---|
+| headings, run 1 | 6 | 6 | 8 | 5 | 6 | 8 | 887 | 3 | 12 |
+| headings, run 2 | 6 | 7 | 8 | 5 | 6 | 8 | 788 | 4 | 11 |
+| none, run 1 | 5 | 6 | 5 | 6 | 6 | 7 | 1,374 | 0 | 12 |
+| none, run 2 | 6 | 7 | 7 | 5 | 6 | 7 | 1,042 | 0 | 12 |
+| citations, run 1 | 6 | 7 | 9 | 4 | 4 | 8 | 528 | 1 | 12 |
+| citations, run 2 | 6 | 7 | 5 | 6 | 5 | 8 | 797 | 3 | 7 |
+
+**Result: no variant beats the current memory; kept as it is.** The experiment code
+(branch `claude/memory-experiment`) was not merged.
+
+- **Without memory** the digest grows by 40 % and overreach gets worse (8, 8 → 5, 7): the
+  writer fills the room with recommendations the sources do not support (one audit: a Bonsai
+  recommendation contradicted by its own source). This is the risk the memory was added for
+  (security put "the AI agent" at the top five times in a row, 2026-10-07).
+- **Marking cited articles** gives no net gain and the widest spread (overreach 9 then 5):
+  most of the 12 articles had already been cited by earlier digests, so little material is
+  left to develop — the digest gets shorter, not better.
+- The facts the first audits said the memory was hiding (Bonsai's Q2_0 format) appear in
+  **no** variant: the memory was not what suppressed them.
+- Two runs per variant: the run-to-run spread is as large as the spread between variants.
+  No difference here is significant.
+
+**What every audit blamed instead, whatever the memory.** Errors born in the per-article
+summaries (`digest_summary`, written by the filter model — here Haiku): the MoE expert cache
+described the wrong way round in 3 audits out of 6, a pooling condition lost, caveats
+dropped. A cached summary is reused by every later run, so one wrong summary repeats in
+every digest. And a thin corpus (12 summarised articles behind one signal) caps
+representativeness at 4-6 whatever the writer does. The next lever is the fidelity of the
+summaries, not the memory.
