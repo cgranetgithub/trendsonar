@@ -679,14 +679,17 @@ to build on (thesis headings, analysis, may decline "one event, several outlets"
 article as a summary by the filter model (cached in `digest_summary`; v2 since 2026-12-03:
 700-1,000 characters of prose under rules against merged figures, paraphrased mechanisms
 and invented caveats, plus 3-6 passages kept only if found word for word, the prose's
-figures checked against the article — see docs/score-experiments.md), the prompt fitted to leave 12K tokens free (the business mock-up
+figures checked against the article; since the same day an optional `summary.focus` per
+profile tells the summariser what the reader looks for, a priority among details after the
+article's own main point, never a filter — see docs/score-experiments.md), the prompt fitted to leave 12K tokens free (the business mock-up
 overflowed 32K and came back empty), the counts in a Python box above the text. Same
 output contract, so grounding, audit and send are unchanged. Do not go back to per-signal
 sections or raw full texts in the writer's prompt.
 
 **Profile settings** (`prompts.yaml`, optional): `themes.domain` (what the watch is about)
 and `themes.too_broad` (the whole-domain themes the model must not create — without it,
-local-ai's top "theme" was "local inference on consumer hardware", i.e. the whole profile).
+local-ai's top "theme" was "local inference on consumer hardware", i.e. the whole profile);
+`summary.focus` (what the reader looks for, read by the trend digest's summariser).
 
 ## Full-text reading of articles (read and brief nodes, always active)
 

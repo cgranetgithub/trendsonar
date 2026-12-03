@@ -31,10 +31,13 @@ class FakeLLM:
         return type("R", (), {"content": self.reply})()
 
 
-def _profile(tmp_path, features=(), num_ctx=32_768):
+def _profile(tmp_path, features=(), num_ctx=32_768, focus=None):
+    prompts = {"synthesize": {"prompt": SYNTH}}
+    if focus is not None:
+        prompts["summary"] = {"focus": focus}
     return {"name": "p", "display_name": "P", "language": "fr", "features": list(features),
             "paths": Paths(tmp_path / "c", tmp_path / "d"),
-            "prompts": {"synthesize": {"prompt": SYNTH}},
+            "prompts": prompts,
             "settings": {"ollama": {"model_synthesize": "s", "model_filter": "f",
                                     "base_url": "u", "num_ctx_synthesize": num_ctx},
                          "pipeline": {"max_articles_for_synthesis": 50}, "digest": {}}}
@@ -321,6 +324,61 @@ def test_a_v1_summary_in_the_cache_is_written_again(tmp_path, monkeypatch):
     assert "OLD V1" not in out["corpus"][0]["brief"]
     assert any(p.startswith("Summarise this article") for p in llm.prompts)
 
+
+
+# --- Summary focus (2026-12-03): what the profile's reader looks for ----------------------
+
+def test_summary_tag_depends_on_the_focus():
+    assert td.summary_tag("") == td.SUMMARY_TAG
+    a, b = td.summary_tag("VRAM and tok/s"), td.summary_tag("licences")
+    assert a != b and a != td.SUMMARY_TAG and a == td.summary_tag("VRAM and tok/s")
+
+
+def test_the_focus_reaches_the_summariser_as_a_priority_not_a_filter(tmp_path, monkeypatch):
+    db = _one_article(tmp_path)
+    out, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}],
+                    llm=ScriptedLLM([f"SUMMARY: {PROSE}\nPASSAGES:\n"]),
+                    focus="runtimes, formats, VRAM")
+    prompt = [p for p in llm.prompts if p.startswith("Summarise this article")][0]
+    assert "What this reader looks for: runtimes, formats, VRAM" in prompt
+    assert "whatever its subject" in prompt              # the article's main point first
+    with sqlite3.connect(db) as conn:
+        cached = conn.execute("SELECT digest_summary FROM articles_corpus").fetchone()[0]
+    assert cached.startswith(td.summary_tag("runtimes, formats, VRAM"))
+
+
+def test_no_focus_leaves_the_prompt_without_the_block(tmp_path, monkeypatch):
+    _one_article(tmp_path)
+    _, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}],
+                  llm=ScriptedLLM([f"SUMMARY: {PROSE}\nPASSAGES:\n"]))
+    prompt = [p for p in llm.prompts if p.startswith("Summarise this article")][0]
+    assert "What this reader looks for" not in prompt and "{focus}" not in prompt
+    # exactly the v2 prompt: the rules run straight into the passages
+    assert "- Use only figures that appear in the article.\n\nPASSAGES: 3 to 6" in prompt
+
+
+def test_changing_the_focus_writes_the_summaries_again(tmp_path, monkeypatch):
+    db = _one_article(tmp_path)
+    td.init_summary_column(db)
+    with sqlite3.connect(db) as conn:      # a summary cached without focus
+        conn.execute("UPDATE articles_corpus SET digest_summary = ?",
+                     (td.SUMMARY_TAG + "UNFOCUSED " + "x" * 300,))
+    out, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}],
+                    llm=ScriptedLLM([f"SUMMARY: {PROSE}\nPASSAGES:\n"]), focus="VRAM")
+    assert "UNFOCUSED" not in out["corpus"][0]["brief"]
+    assert any(p.startswith("Summarise this article") for p in llm.prompts)
+
+
+def test_removing_the_focus_writes_the_summaries_again(tmp_path, monkeypatch):
+    db = _one_article(tmp_path)
+    td.init_summary_column(db)
+    with sqlite3.connect(db) as conn:      # a summary cached with a focus
+        conn.execute("UPDATE articles_corpus SET digest_summary = ?",
+                     (td.summary_tag("VRAM") + "FOCUSED " + "x" * 300,))
+    out, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}],
+                    llm=ScriptedLLM([f"SUMMARY: {PROSE}\nPASSAGES:\n"]))
+    assert "FOCUSED" not in out["corpus"][0]["brief"]
+    assert any(p.startswith("Summarise this article") for p in llm.prompts)
 
 
 def test_a_failed_retry_falls_back_without_caching(tmp_path, monkeypatch):

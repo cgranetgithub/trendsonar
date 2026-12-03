@@ -218,6 +218,14 @@ def validate_profile_files(profile_yaml: dict, sources: dict, prompts: dict,
                 if value is not None and (not isinstance(value, str) or not value.strip()):
                     problems.append(f"{pr_yaml}: `themes.{key}` must be a non-empty string, "
                                     f"got {value!r}")
+    # Optional `summary.focus`: what the reader looks for, given to the article summariser
+    # of trend_digest as a priority among details (nodes/trend_digest.py)
+    summary = prompts.get("summary")
+    if summary is not None:
+        focus = summary.get("focus") if isinstance(summary, dict) else None
+        if not isinstance(summary, dict) or not isinstance(focus, str) or not focus.strip():
+            problems.append(f"{pr_yaml}: `summary` must be a mapping with a non-empty "
+                            f"`focus` string")
     for legacy in ("email", "language"):
         if legacy in prompts:
             problems.append(f"{pr_yaml}: `{legacy}` now lives in profile.yaml")
@@ -258,7 +266,11 @@ def feature_warnings(profile: dict) -> list[str]:
     folder = profile["paths"].profile_dir(profile["name"])
     return [f"{folder / FEATURES[f]}: missing, required by feature `{f}`"
             for f in profile["features"] if FEATURES.get(f) and not (folder / FEATURES[f]).is_file()] \
-        + [f"{p} — families disabled until fixed" for p in profile.get("families_problems", [])]
+        + [f"{p} — families disabled until fixed" for p in profile.get("families_problems", [])] \
+        + ([f"{folder / 'prompts.yaml'}: `summary.focus` is set but has no effect without the "
+            "`trends` feature (it steers the trend digest's summaries)"]
+           if (profile.get("prompts") or {}).get("summary") and "trends" not in profile["features"]
+           else [])
 
 
 def validate_families(families, where: Path) -> list[str]:

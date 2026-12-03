@@ -988,6 +988,13 @@ class TestReviewFixes:
                          "at most 3 articles per source", "30 days", "under 4"):
             assert expected in d
 
+    def test_the_judge_is_told_the_summary_focus(self):
+        """Otherwise it blames the summariser for a detail the focus ranked lower (2026-12-03)."""
+        from trendsonar.nodes.audit import pipeline_description
+        d = pipeline_description({}, trends_mode=True, summary_focus="VRAM and formats")
+        assert '"VRAM and formats"' in d and "main point dropped is a defect" in d
+        assert "reader looks for" not in pipeline_description({}, trends_mode=True)
+
     def test_pipeline_description_states_deliberate_leniency(self):
         """Without it the reviewer proposed per-paragraph counting, which CLAUDE.md rejects."""
         from trendsonar.nodes.audit import pipeline_description
