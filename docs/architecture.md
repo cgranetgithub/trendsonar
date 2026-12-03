@@ -272,7 +272,10 @@ the same evening, after a mock-up he preferred to both.
   for a new reader, citations kept, no meta talk. The dossier (`dossier_md`) lists each
   claim's articles and confidence and what was set aside; it is rendered under the letter
   in a grey block with the count box and `DOSSIER_SLOT`, where grounding puts its boxes.
-  A weak week develops the strongest fact as the fact of the week, without trend words.
+  A weak week (no signal counted at `min_sources_per_trend`) develops the fact of the
+  week, without trend words: chosen by the program as the theme with the most independent
+  outlets over 14 days outside the signals (`context.fact_of_the_week`), its articles named
+  in the prompt and placed first among the other articles.
 - **Background (context step, since 2026-12-03).** Before writing, `context.gather_background`
   finds pages that place the subjects for a new reader: for the strongest signals (at most
   `context.max_subjects`, 3), plus the best-scored recent article when no signal reaches

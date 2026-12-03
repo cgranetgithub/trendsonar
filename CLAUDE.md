@@ -67,7 +67,12 @@ infinitely better than a rich digest that embroiders.
 **A week without a trend is a legitimate result, not a failure.** It is the most frequent
 case in reality. Since 2026-12-03 (maintainer's choice) such a week still gets a letter: the
 strongest fact of the period, told as **the fact of the week**, with its context and why it
-matters — and without any trend vocabulary. What stays forbidden is calling it a trend. Only
+matters — and without any trend vocabulary. **The program chooses it**
+(`context.fact_of_the_week`): no signal counted at `min_sources_per_trend` → the theme with
+the most independent outlets over 14 days outside the signals (press releases excluded),
+its articles named to the writer. Left to choose, the writer developed a subject the
+background had not been searched for; the best-rated single article picked a model tested
+on other hardware while another was covered by four outlets. What stays forbidden is calling it a trend. Only
 when no article was read in full in 14 days does the email say "nothing salient".
 
 What is forbidden:
