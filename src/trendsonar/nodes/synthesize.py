@@ -150,7 +150,8 @@ def _continuity_block(previous: list[tuple[str, str]]) -> str:
             "reported\" or refer to a previous issue in the letter. A subject that comes back "
             "is told again in full, with its context, for a new reader; bring forward what is "
             "new, and tell it from another angle rather than repeating the previous heading. "
-            "That it keeps coming back is part of why it is a trend — say it naturally. If "
+            "These past letters are NOT evidence: a subject is a trend because independent "
+            "ARTICLES below come back to it, never because a previous letter covered it. If "
             "your reading of a subject changes, explain why in the dossier.")
     else:
         lines.append("No previous digest archived for this profile.")
@@ -166,8 +167,9 @@ def _continuity_block(previous: list[tuple[str, str]]) -> str:
         "- An appointment, a statement or a political reaction is a REACTION, not evidence "
         "of the trend: do not count it among its sources.",
         "- Several media outlets commenting on the same announcement count as ONE source.",
-        "- The period stated in a title is read from the publication dates of the cited "
-        "articles, never from the text of an article.",
+        "- The period over which a subject came back (in the letter's prose or the dossier) "
+        "is read from the publication dates of the cited articles, never from the text of "
+        "an article.",
         "- Every figure you write (model size, score, price, percentage, delay, date) must "
         "appear in the article you cite. Otherwise, do not write it: an estimate of yours "
         "presented as a fact is an error, even if it looks plausible.",

@@ -21,12 +21,15 @@ History, all measured on 2026-12-01:
        - each article is given as a SUMMARY written by the filter model from its full text
          (cached in `articles_corpus.digest_summary`), so the writer works on digested
          material; the audit sees the summary AND the full text;
-       - Python writes the numbers once, in a short box above the text.
+       - Python writes the numbers once, in a short box;
+       - since 2026-12-03 the answer is a LETTER for a new reader, then a DOSSIER after
+         reader.DOSSIER_MARKER (claims → articles, confidence, set aside). The letter alone
+         is checked and audited; the dossier, the count box and the check boxes go under it.
      The prompt is fitted to the context: articles are dropped (other articles first, then
      the last of the largest signal group) until the estimate leaves room for the thinking
      and the answer. The business-profile mock-up exceeded 32K and came back empty before.
 
-The output (digest_md, digest_html, corpus, prompt_context, synthesis_instructions,
+The output (digest_md, dossier_md, digest_html, corpus, prompt_context, synthesis_instructions,
 report_path) is what grounding, accounts, audit and send read.
 """
 
@@ -170,8 +173,9 @@ printed in the dossier, under your text.
 {signals}
 
 How to use them:
-- The subjects your letter develops are THESE signals (strongest first). Do not develop a
-  trend that is not in this list; you may merge two signals that are the same story, and you
+- The subjects your letter develops are THESE signals (strongest first). With no signal, or
+  none resting on enough independent sources, follow the rule for a weak week: ONE fact of
+  the week, taken from the other articles. Do not develop a trend that is not in this list; you may merge two signals that are the same story, and you
   may decline one that the articles show is a single event covered by several outlets — say
   why in the dossier, not in the letter.
 - Never restate the counts, percentages or the number of sources in the letter: they belong
@@ -191,7 +195,9 @@ How to use them:
 
 
 # The writer's marker line, tolerant of what a model adds around it ("**=== DOSSIER ===**")
-_DOSSIER_LINE = re.compile(r"^[\W_]*=+\s*DOSSIER\s*=+[\W_]*$", re.MULTILINE | re.IGNORECASE)
+# or a bare "DOSSIER" line with markup ("### Dossier", "**DOSSIER**"); never spans two lines
+_DOSSIER_LINE = re.compile(r"^[^\w\n]*(?:=+[^\S\n]*)?DOSSIER(?:[^\S\n]*=+)?[^\w\n]*$",
+                           re.MULTILINE | re.IGNORECASE)
 
 
 def split_letter(answer: str) -> tuple[str, str]:
@@ -205,6 +211,10 @@ def split_letter(answer: str) -> tuple[str, str]:
     letter = parts[0].strip()
     dossier = parts[1].strip() if len(parts) > 1 else ""
     dossier = re.sub(r"^#{1,2} ", "### ", dossier, flags=re.MULTILINE)
+    if not letter and dossier:
+        # a model that opened with the marker: what follows is all we have, shown as the
+        # letter rather than an empty email
+        return re.sub(r"^### ", "## ", dossier, flags=re.MULTILINE), ""
     return letter, dossier
 
 

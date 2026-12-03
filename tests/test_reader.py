@@ -56,7 +56,7 @@ def test_synthesis_template_fills_every_placeholder():
     assert "  - enterprise pricing news" in prompt
     assert "concrete implication for this reader: does it run in Q4_K_M" in prompt
     # two parts: the letter, then the dossier after the marker line
-    assert f"exactly {reader.DOSSIER_MARKER} then THE DOSSIER" in prompt
+    assert f"exactly {reader.DOSSIER_MARKER} (in English" in prompt
     # angles: suggestions, each a level-2 heading
     assert "ANGLE SUGGESTIONS" in prompt and "## 🔭 To watch" in prompt
 

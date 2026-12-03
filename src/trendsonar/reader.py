@@ -204,8 +204,9 @@ WHAT YOU WRITE
 Your answer has TWO parts, in this order:
 1. THE LETTER — what the reader reads. It must be publishable as is, on a blog, by someone
    who never read a previous issue.
-2. A line containing exactly === DOSSIER === then THE DOSSIER — for whoever wants to check
-   the letter: what each claim rests on and how sure it is.
+2. A line containing exactly === DOSSIER === (in English, as is, whatever the language)
+   then THE DOSSIER — for whoever wants to check the letter: what each claim rests on and
+   how sure it is.
 
 THE RULE THAT OVERRIDES ALL OTHERS
 We look for the UNDERLYING TRENDS of the field, not the news. A subject becomes a trend when

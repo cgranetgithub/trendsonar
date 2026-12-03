@@ -390,5 +390,7 @@ def test_grounding_boxes_go_in_the_dossier(tmp_path, monkeypatch):
     llm = FakeLLM(reply="## Une tendance\n\nUne tendance de fond se dessine [1].")
     out, profile = _digest(tmp_path, monkeypatch, "fr", llm=llm)
     html = make_grounding_node(profile)({**out, "run_log": [], "errors": []})["digest_html"]
-    box = html.index("insuffisamment") if "insuffisamment" in html else html.index("AFFIRMATION")
+    box = html.rindex(CHROME_FR["gr_title"])        # the box (the mark's tooltip comes first)
     assert html.index("LES COULISSES") < box < html.index(DOSSIER_SLOT)
+    # the letter heading of the flagged section carries a discreet mark
+    assert "<h2>Une tendance <span" in html and "⚠️</span></h2>" in html

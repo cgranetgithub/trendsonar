@@ -23,7 +23,7 @@ from trendsonar.nodes.grounding import (
     make_grounding_node,
     render_grounding,
 )
-from trendsonar.nodes.synthesize import AUDIT_SLOT
+from trendsonar.nodes.synthesize import AUDIT_SLOT, DOSSIER_SLOT
 
 # Minimal corpus: only the source matters for the count
 CORPUS = [
@@ -320,14 +320,14 @@ class TestArchiving:
 
         with patch("smtplib.SMTP"):
             make_send_node(profile)({
-                "digest_html": f"<p>D</p>ALERT_BOX{AUDIT_SLOT}",
+                "digest_html": f"<p>D</p>ALERT_BOX{AUDIT_SLOT}<div>{DOSSIER_SLOT}</div>",
                 "run_date": "2026-09-06", "report_path": str(target),
                 "articles_scored": [], "errors": [], "run_log": [],
             })
 
         archive = target.read_text()
         assert "ALERT_BOX" in archive
-        assert AUDIT_SLOT not in archive
+        assert AUDIT_SLOT not in archive and DOSSIER_SLOT not in archive
         assert len(list(target.parent.glob("*.html"))) == 1   # no duplicate file
 
     def test_a_forced_run_does_not_overwrite_the_digest_of_the_day(self, tmp_path, monkeypatch):
@@ -531,3 +531,13 @@ def test_figures_not_in_accepts_truncated_versions_and_short_year_ranges():
     article = "Ollama v0.12.3 shipped. Revenue for FY2025-26 rose. It ran at 41.3 tok/s."
     assert figures_not_in("Ollama 0.12 runs it at 41.3 tok/s in FY2025-26.", article) == []
     assert figures_not_in("Ollama 0.13 runs it.", article) == ["0.13"]
+
+
+def test_plain_words_trend_claims_are_checked():
+    """The letter says why a subject is a trend without counting sources (2026-12-03)."""
+    corpus = [{"source": "A", "title": "t", "url": "u"}]
+    for text in ("## Les labos misent sur X\n\nDepuis l'automne, plusieurs laboratoires "
+                 "reviennent à X [1].",
+                 "## Labs bet on X\n\nSince the autumn, several labs keep coming back to X [1]."):
+        assert check_grounding(text, corpus, 3), text
+

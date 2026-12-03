@@ -473,3 +473,19 @@ def test_the_dossier_is_kept_out_of_the_checked_letter(tmp_path, monkeypatch):
     md = (tmp_path / "d" / "reports" / "p").glob("*.md")
     text = next(md).read_text()
     assert "=== DOSSIER ===" in text and "### La thèse" in text
+
+
+def test_split_letter_tolerates_a_bare_heading_and_a_leading_marker():
+    assert td.split_letter("## A\n\nx [1].\n\n### Dossier\n\n- y") == ("## A\n\nx [1].", "- y")
+    assert td.split_letter("=== DOSSIER ===\n## A\n\nx [1].") == ("## A\n\nx [1].", "")
+    # a line merely mentioning the word is not the marker
+    assert td.split_letter("## A\n\nThe dossier of the case [1].")[1] == ""
+
+
+def test_the_digest_memory_reads_only_the_letter_headings(tmp_path, monkeypatch):
+    from trendsonar.nodes.synthesize import _previous_trends
+    _corpus(tmp_path, [("a", "S1", "2026-11-29")])
+    reply = "## La thèse\n\nAnalyse [1].\n\n=== DOSSIER ===\n\n## Mis de côté\n- rien"
+    _run(tmp_path, monkeypatch, [SPIKE], llm=FakeLLM(reply=reply))
+    trends = _previous_trends("p", "2026-12-09", reports_dir=tmp_path / "d" / "reports" / "p")
+    assert trends == [("2026-12-01", "La thèse")]
