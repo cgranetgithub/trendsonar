@@ -133,6 +133,8 @@ CHROME_EN = {
     # Full audit report at the bottom (audit._render_audit_report)
     "au_report_title": "🔍 FULL AUDIT REPORT",
     "au_explained": "Each rating explained",
+    # the colon after a label: French puts a (no-break) space before it
+    "colon": ":",
     "au_why": "Why",
     "au_good": "What is right",
     "au_missing": "What is wrong or missing",
@@ -270,6 +272,7 @@ CHROME_FR = {
     "crit_neutrality": "Neutralité",
     "au_report_title": "🔍 RAPPORT D'AUDIT COMPLET",
     "au_explained": "Chaque note expliquée",
+    "colon": "\u00a0:",
     "au_why": "Pourquoi",
     "au_good": "Ce qui est juste",
     "au_missing": "Ce qui est faux ou manque",

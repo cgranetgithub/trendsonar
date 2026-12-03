@@ -373,3 +373,12 @@ def test_grounding_does_not_check_the_count_box(tmp_path, monkeypatch):
     state = {**out, "run_log": [], "errors": []}
     flagged = make_grounding_node(profile)(state)["grounding"]
     assert not any("comptage" in f["excerpt"] for f in flagged)
+
+
+
+def test_french_labels_take_a_space_before_the_colon():
+    result = {"criteria": {"grounding": {"why": "w"}},
+              "diagnosis": [{"symptom": "s", "stage": "filter", "expected_effect": "e"}]}
+    fr = _render_audit_report(result, CHROME_FR)
+    assert "Pourquoi\u00a0:" in fr and "Effet\u00a0:" in fr and "Pourquoi:" not in fr
+    assert "Why:" in _render_audit_report(result, CHROME_EN)
