@@ -250,8 +250,9 @@ the same evening, after a mock-up he preferred to both.
   claimed, by whom, each figure attached to one subject, the date, only the caveats the
   article states, vendor claim vs measurement), then 3-6 passages copied from the article and
   kept only if found word for word (`verified_sentences`). A figure of the prose absent from
-  the article (`grounding.figures_not_in`) gets the summary asked once more, then reduced to
-  its verified passages. Cached in `articles_corpus.digest_summary` with a `[summary v2]` tag
+  the article (`grounding.figures_not_in`) gets the summary asked once more, then loses the
+  sentences that still hold one (`keep_checked_sentences`; until 2026-12-03 the whole prose,
+  which left passages naming no model — such cached summaries are written again). Cached in `articles_corpus.digest_summary` with a `[summary v2]` tag
   (an untagged v1 summary is written again). The writer may quote only those passages.
   The summariser is told what the reader looks for (`focus` in reader.yaml), to choose among
   details after the article's own main point; the cache tag carries a hash of the focus.

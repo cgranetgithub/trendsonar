@@ -337,7 +337,8 @@ def test_twice_an_unknown_figure_keeps_only_the_passages(tmp_path, monkeypatch):
                "Raon-1 mini reached 122 tok/s on the same card.\n"
                "The new GPU cache keeps host-memory MoE experts in an LRU cache when pooling "
                "is enabled.")
-    bad = f"SUMMARY: The 27B models ran at 78-122 tok/s. {'p' * 200}\nPASSAGES:\n{passage}"
+    # one sentence, holding the unknown figure: nothing of the prose survives
+    bad = f"SUMMARY: The 27B models ran at 78-122 tok/s {'p' * 200}\nPASSAGES:\n{passage}"
     out, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}],
                     llm=ScriptedLLM([bad, bad]))
     brief = out["corpus"][0]["brief"]
@@ -433,7 +434,7 @@ def test_a_failed_retry_falls_back_without_caching(tmp_path, monkeypatch):
 
 def test_too_short_passages_fall_back_without_caching(tmp_path, monkeypatch):
     db = _one_article(tmp_path)
-    bad = (f"SUMMARY: The models ran at 78-125 tok/s. {'p' * 200}\nPASSAGES:\n"
+    bad = (f"SUMMARY: The models ran at 78-125 tok/s {'p' * 200}\nPASSAGES:\n"
            "Raon-1 mini reached 122 tok/s on the same card.")
     out, _ = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}],
                   llm=ScriptedLLM([bad, bad]))
@@ -547,3 +548,26 @@ def test_a_signal_counted_under_the_threshold_still_gets_a_fact_of_the_week(tmp_
     assert "FACT OF THE WEEK" in synth
     out, llm = _run(tmp_path, monkeypatch, [SPIKE])               # observed 3: strong
     assert "FACT OF THE WEEK" not in [p for p in llm.prompts if p.startswith("You write")][0]
+
+
+def test_only_the_sentences_with_an_unknown_figure_are_dropped():
+    from trendsonar.nodes.trend_digest import keep_checked_sentences
+    source = "Inkling 2 Mini runs at 52 tokens per second on an RTX 3090 with a 4-bit quant."
+    prose = ("Inkling 2 Mini, an open-weight model, was tested on an RTX 3090 by an independent "
+             "reviewer who measured 52 tokens per second. It reportedly reaches 300 tokens per "
+             "second with custom builds. The test used a 4-bit quantisation.")
+    kept = keep_checked_sentences(prose, source)
+    assert "Inkling 2 Mini" in kept and "52 tokens" in kept and "300" not in kept
+    assert keep_checked_sentences("It reaches 300 tokens per second.", source) == ""
+
+
+def test_a_cached_summary_reduced_to_passages_is_written_again(tmp_path, monkeypatch):
+    db = _one_article(tmp_path)
+    td.init_summary_column(db)
+    tag = td.summary_tag("")
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE articles_corpus SET digest_summary = ?",
+                     (tag + td.PASSAGES_HEADER + '\n"79 tok/s"' + " x" * 150,))
+    out, _ = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}],
+                  llm=ScriptedLLM([f"SUMMARY: {PROSE}\nPASSAGES:\n"]))
+    assert not out["corpus"][0]["brief"].startswith(td.PASSAGES_HEADER)

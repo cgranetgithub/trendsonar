@@ -860,7 +860,8 @@ characters and 5–10% had no text. Hence:
 
 1. **`read`** (between dedup and filter), on **every** new article, RSS and search alike:
    download of the page and extraction of the main text by **trafilatura** — local Python, no
-   LLM, no external service — then `clean_extracted` removes page chrome (GitHub session
+   LLM, no external service; an exponent right after a number (`2<sup>10400</sup>`) is kept
+   as `2^10400` before extraction, trafilatura dropping `<sup>` — then `clean_extracted` removes page chrome (GitHub session
    banners, the Nature JavaScript box, a French cookie banner, The Decoder subscription box
    — the latter only when it starts in the last 800 characters, being a trailing box) and
    returns nothing for an explicit teaser (« Continue reading with », « Réservé aux

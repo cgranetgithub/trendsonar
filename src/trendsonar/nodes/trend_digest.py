@@ -160,6 +160,21 @@ def split_summary(answer: str) -> tuple[str, str]:
     return prose.strip(), passages.strip()
 
 
+def keep_checked_sentences(prose: str, source: str, min_chars: int = 120) -> str:
+    """
+    The prose without the sentences holding a figure `source` does not contain; "" when
+    what is left is too short to say anything. Pure function.
+
+    Until 2026-12-03 a second unknown figure dropped the WHOLE prose and left the verbatim
+    passages alone: three local-ai summaries became lists of figures with no model name, and
+    the writer could not tell which model a measurement belonged to (audits of 2026-12-03,
+    "observed" every time). One wrong sentence now costs that sentence only.
+    """
+    sentences = re.split(r"(?<=[.!?])\s+", (prose or "").strip())
+    kept = " ".join(s for s in sentences if s and not figures_not_in(s, source))
+    return kept if len(kept) >= min_chars else ""
+
+
 def compose_summary(prose: str, passages: list[str]) -> str:
     """What the writer reads for one article: the prose, then the verified passages."""
     parts = [prose] if prose else []
@@ -368,7 +383,9 @@ def make_trend_digest_node(profile: dict):
     def summarise(article: dict) -> str:
         """The cached v2 summary, or a new one (stored). Falls back on the article's start."""
         cached = article.get("digest_summary") or ""
-        if cached.startswith(tag):
+        # A cached summary reduced to its passages (before 2026-12-03 a second unknown figure
+        # dropped the whole prose) is written again: passages alone name no model
+        if cached.startswith(tag) and not cached[len(tag):].startswith(PASSAGES_HEADER):
             return cached[len(tag):]
         full_text = (article["full_text"] or "")[:SUMMARY_INPUT_CHARS]
         source = f"{article['title']}\n{full_text}"
@@ -389,9 +406,9 @@ def make_trend_digest_node(profile: dict):
                 passages = list(dict.fromkeys(
                     passages + verified_sentences(raw_passages, full_text)))[:8]
                 if figures_not_in(prose, source):
-                    # Twice a figure the article does not hold: keep only what is checked
-                    # word for word, which cannot invent anything
-                    prose = ""
+                    # Twice a figure the article does not hold: drop the sentences holding
+                    # one, keep the rest (it names what the passages are about)
+                    prose = keep_checked_sentences(prose, source)
         except Exception as e:
             # One failed summary must not cost the week its digest (review 2026-12-01):
             # the article's start stands in, not cached, and the error is reported

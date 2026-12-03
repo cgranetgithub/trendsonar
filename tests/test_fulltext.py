@@ -273,3 +273,11 @@ class TestPublicUrlCheck:
         assert "refused" not in ft.FINAL_STATUSES
 
 
+
+
+def test_an_exponent_after_a_number_survives_extraction():
+    from trendsonar.nodes.fulltext import SUPERSCRIPT
+    assert SUPERSCRIPT.sub(r"\1^\2", "a space of 2<sup>10400</sup> dimensions") == \
+        "a space of 2^10400 dimensions"
+    # a footnote marker after a word is left alone
+    assert SUPERSCRIPT.sub(r"\1^\2", "as shown<sup>3</sup>") == "as shown<sup>3</sup>"
