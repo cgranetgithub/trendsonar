@@ -184,9 +184,23 @@ MESSAGES_EN = {
                       "old one is kept as reader.yaml.bak). Continue? (y/N)",
     "recipient": "Email address the digest is sent to:",
     "saved": "Saved: {path}",
+    "sources_intro": "Now the sources: I propose outlets, check that each one has a working "
+                     "feed, and show you its latest titles. You keep or drop each one.",
+    "sources_searching": "Looking for sources…",
+    "sources_checked": "{ok} sources with a working feed out of {total} proposed.",
+    "sources_accept": "Keep this source? [Y/n]",
+    "sources_more": "More proposals? (y/N)",
+    "sources_own": "A site you already read? Paste its address (Enter to finish).",
+    "sources_failed": "No usable feed found at {url} ({error}).",
+    "sources_none": "No source kept: sources.yaml was not written.",
+    "sources_few": "Only {count} sources: a trend needs at least {min} independent sources, "
+                   "add more (`trendsonar configure --profile <name> --sources`).",
+    "sources_add": "Add sources to this profile? (y/N)",
     "next_sources": "Next step: the sources. Add the RSS feeds of this watch to {path} "
                     "(see docs/writing-a-profile.md), then run `trendsonar check --profile "
                     "{name}`.",
+    "next_check": "Then run `trendsonar check --profile {name}`, and a first digest with "
+                  "`trendsonar run --profile {name}`.",
     "cancelled": "Nothing was saved.",
     "model_error": "The model did not answer usably ({error}). Let's try again.",
 }
@@ -230,9 +244,25 @@ MESSAGES_FR = {
                       "(l'ancienne est gardée dans reader.yaml.bak). Continuer ? (o/N)",
     "recipient": "Adresse email à laquelle envoyer le digest :",
     "saved": "Enregistré : {path}",
+    "sources_intro": "Passons aux sources : je te propose des médias, je vérifie que chacun "
+                     "a un flux qui marche et je te montre ses derniers titres. Tu gardes ou "
+                     "tu écartes chacun.",
+    "sources_searching": "Je cherche des sources…",
+    "sources_checked": "{ok} sources avec un flux qui marche sur {total} proposées.",
+    "sources_accept": "Garder cette source ? [O/n]",
+    "sources_more": "D'autres propositions ? (o/N)",
+    "sources_own": "Un site que tu lis déjà ? Colle son adresse (Entrée pour finir).",
+    "sources_failed": "Pas de flux utilisable trouvé à {url} ({error}).",
+    "sources_none": "Aucune source gardée : sources.yaml n'a pas été écrit.",
+    "sources_few": "Seulement {count} sources : une tendance demande au moins {min} sources "
+                   "indépendantes, ajoutes-en (`trendsonar configure --profile <nom> "
+                   "--sources`).",
+    "sources_add": "Ajouter des sources à ce profil ? (o/N)",
     "next_sources": "Étape suivante : les sources. Ajoute les flux RSS de cette veille dans "
                     "{path} (voir docs/writing-a-profile.md), puis lance `trendsonar check "
                     "--profile {name}`.",
+    "next_check": "Ensuite, lance `trendsonar check --profile {name}`, puis un premier digest "
+                  "avec `trendsonar run --profile {name}`.",
     "cancelled": "Rien n'a été enregistré.",
     "model_error": "Le modèle n'a pas répondu de façon exploitable ({error}). On réessaie.",
 }
@@ -651,18 +681,19 @@ def write_profile(profile_dir: Path, draft: dict, language: str,
 
 
 def configure(paths: Paths, profile_name: str | None = None, llm_spec: str | None = None,
-              io=None, llm=None) -> int:
+              io=None, llm=None, sources_only: bool = False, checker=None) -> int:
     """`trendsonar configure`. Exit code 0 when a profile was saved, 1 otherwise."""
     io = io or ConsoleIO()
     try:
-        return _configure(paths, profile_name, llm_spec, io, llm)
+        return _configure(paths, profile_name, llm_spec, io, llm, sources_only, checker)
     except (EOFError, KeyboardInterrupt):
         io.say("")
         io.say("Cancelled — nothing was saved.")
         return 1
 
 
-def _configure(paths: Paths, profile_name: str | None, llm_spec: str | None, io, llm) -> int:
+def _configure(paths: Paths, profile_name: str | None, llm_spec: str | None, io, llm,
+               sources_only: bool = False, checker=None) -> int:
     try:
         settings = _read_settings(paths)
         if llm_spec:
@@ -684,6 +715,15 @@ def _configure(paths: Paths, profile_name: str | None, llm_spec: str | None, io,
         reader_file = paths.profile_dir(profile_name) / READER_FILE
         if reader_file.is_file():
             existing = yaml.safe_load(reader_file.read_text(encoding="utf-8")) or None
+
+    # `--sources`: straight to the sources step of an existing profile
+    if sources_only:
+        if not existing:
+            io.say(f"❌ --sources needs an existing profile with a {READER_FILE} "
+                   f"(--profile NAME)")
+            return 1
+        return _sources_step(llm, io, msgs, existing, language, settings,
+                             paths.profile_dir(profile_name), profile_name, checker)
 
     interview = Interview(llm=llm, io=io, language=language, msgs=msgs)
     try:
@@ -718,7 +758,26 @@ def _configure(paths: Paths, profile_name: str | None, llm_spec: str | None, io,
         return 1
     for path in written:
         io.say(msgs["saved"].format(path=path))
-    if not (profile_dir / "sources.yaml").is_file():
+
+    # 4. The sources: proposed for a new profile, offered for one that has some already
+    has_sources = (profile_dir / "sources.yaml").is_file()
+    if has_sources and not io.ask(msgs["sources_add"]).lower().startswith(msgs["yes"].lower()):
+        io.say(msgs["next_check"].format(name=profile_name))
+        return 0
+    return _sources_step(llm, io, msgs, clean_brief(draft), language, settings, profile_dir,
+                         profile_name, checker)
+
+
+def _sources_step(llm, io, msgs, brief, language, settings, profile_dir, profile_name,
+                  checker) -> int:
+    """Runs choose_sources (trendsonar/sources.py) and says what to do next."""
+    from trendsonar.sources import check_all, choose_sources
+    min_sources = (settings.get("pipeline") or {}).get("min_sources_per_trend", 3)
+    choose_sources(llm, io, msgs, brief, language_name(language), profile_dir,
+                   min_sources=min_sources, checker=checker or check_all)
+    if (profile_dir / "sources.yaml").is_file():
+        io.say(msgs["next_check"].format(name=profile_name))
+    else:
         io.say(msgs["next_sources"].format(path=profile_dir / "sources.yaml",
                                            name=profile_name))
     return 0

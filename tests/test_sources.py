@@ -1,0 +1,226 @@
+"""
+The sources step of `trendsonar configure` (trendsonar/sources.py): feed discovery and
+verification on mocked HTTP, the model's proposals, sources.yaml merging, and the
+accept/refuse flow.
+"""
+
+import json
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+import httpx
+import pytest
+import yaml
+
+from trendsonar import configure as cf
+from trendsonar import sources as src
+from trendsonar.nodes.fulltext import check_public_url
+
+TODAY = datetime(2026, 12, 3, tzinfo=timezone.utc)
+
+
+def rss(*items):
+    """An RSS feed with (title, RFC 822 date) items."""
+    body = "".join(f"<item><title>{t}</title><link>https://x.example/{i}</link>"
+                   f"<pubDate>{d}</pubDate></item>" for i, (t, d) in enumerate(items))
+    return (f'<?xml version="1.0"?><rss version="2.0"><channel><title>X</title>{body}'
+            f"</channel></rss>").encode()
+
+
+FRESH = rss(("Newest", "Tue, 01 Dec 2026 10:00:00 GMT"), ("Older", "Mon, 23 Nov 2026 10:00:00 GMT"))
+STALE = rss(("Old news", "Mon, 01 Jun 2026 10:00:00 GMT"))
+
+
+def client_for(routes: dict) -> httpx.Client:
+    """A client answering from {url: (status, body, content type)}; anything else 404."""
+    def handler(request):
+        status, body, ctype = routes.get(str(request.url), (404, b"not found", "text/html"))
+        return httpx.Response(status, content=body, headers={"content-type": ctype})
+    return httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True)
+
+
+# ── discovery ────────────────────────────────────────────────────────────────
+
+def test_feed_links_reads_alternate_links_in_any_attribute_order():
+    html = ('<head><link href="/feed.xml" type="application/rss+xml" rel="alternate">'
+            "<link rel='stylesheet' href='/s.css'>"
+            '<link rel="alternate" type="application/atom+xml" href="https://b.example/atom">'
+            '<link rel="alternate" type="text/html" href="/fr/"></head>')
+    assert src.feed_links(html, "https://a.example/news/") == [
+        "https://a.example/feed.xml", "https://b.example/atom"]
+
+
+def test_a_feed_url_is_verified_directly():
+    client = client_for({"https://a.example/feed": (200, FRESH, "application/rss+xml")})
+    check = src.check_source(client, "A", "https://a.example/feed", "why", today=TODAY)
+    assert check.ok and check.feed_url == "https://a.example/feed"
+    assert check.titles == [("2026-12-01", "Newest"), ("2026-11-23", "Older")]
+    assert check.newest == "2026-12-01" and check.why == "why"
+
+
+def test_a_home_page_announcing_its_feed():
+    page = b'<html><head><link rel="alternate" type="application/rss+xml" href="/rss/all"></head></html>'
+    client = client_for({"https://a.example/": (200, page, "text/html"),
+                         "https://a.example/rss/all": (200, FRESH, "application/xml")})
+    assert src.check_source(client, "A", "https://a.example/", today=TODAY).feed_url \
+        == "https://a.example/rss/all"
+
+
+def test_a_page_without_link_falls_back_to_common_paths():
+    client = client_for({"https://a.example/blog/": (200, b"<html>no link</html>", "text/html"),
+                         "https://a.example/index.xml": (200, FRESH, "application/xml")})
+    assert src.check_source(client, "A", "https://a.example/blog/", today=TODAY).feed_url \
+        == "https://a.example/index.xml"
+
+
+def test_dropped_sources_say_why():
+    client = client_for({"https://a.example/": (200, b"<html></html>", "text/html"),
+                         "https://old.example/feed": (200, STALE, "application/xml")})
+    assert src.check_source(client, "A", "https://a.example/", today=TODAY).error \
+        == "no feed found"
+    stale = src.check_source(client, "Old", "https://old.example/feed", today=TODAY)
+    assert not stale.ok and stale.error == "silent since 2026-06-01"
+    gone = src.check_source(client, "Gone", "https://gone.example/", today=TODAY)
+    assert not gone.ok and gone.error.startswith("unreachable")
+
+
+def test_a_private_address_is_refused_by_the_guard():
+    def guard(request):
+        check_public_url(str(request.url), resolve=lambda host: ["127.0.0.1"])
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200)),
+                          event_hooks={"request": [guard]})
+    check = src.check_source(client, "Local", "http://router.example/", today=TODAY)
+    assert not check.ok and check.error.startswith("refused")
+
+
+# ── proposals and sources.yaml ───────────────────────────────────────────────
+
+class FakeLLM:
+    def __init__(self, *answers):
+        self.answers, self.prompts = list(answers), []
+
+    def invoke(self, prompt):
+        self.prompts.append(prompt)
+        return SimpleNamespace(content=self.answers.pop(0))
+
+
+def test_propose_keeps_usable_outlets_only_and_shows_exclusions():
+    llm = FakeLLM(json.dumps({"outlets": [
+        {"name": "Good", "url": "https://good.example", "why": "w"},
+        {"name": "", "url": "https://noname.example"},
+        {"name": "Bad url", "url": "good.example"},
+        "not a dict"],
+        "search_queries": ["q1", "", "q2", "q3", "q4", "q5", "q6"]}))
+    got = src.propose(llm, {"reader": "r"}, "French", ["Already"])
+    assert got["outlets"] == [{"name": "Good", "url": "https://good.example", "why": "w"}]
+    assert got["search_queries"] == ["q1", "q2", "q3", "q4", "q5"]
+    assert "Already" in llm.prompts[0] and "in French" in llm.prompts[0]
+    with pytest.raises(ValueError):
+        src.propose(FakeLLM("[1]"), {}, "English", [])
+
+
+def test_merge_sources_keeps_the_existing_file_and_never_duplicates(tmp_path):
+    path = tmp_path / "sources.yaml"
+    path.write_text(yaml.safe_dump({"feeds": [{"name": "A", "url": "https://a/feed",
+                                               "ignore_summary": True}],
+                                    "search_queries": ["old"]}))
+    merged = src.merge_sources(path, [{"name": "A2", "url": "https://a/feed"},
+                                      {"name": "B", "url": "https://b/feed"}], ["old", "new"])
+    assert merged["feeds"] == [{"name": "A", "url": "https://a/feed", "ignore_summary": True},
+                               {"name": "B", "url": "https://b/feed"}]
+    assert merged["search_queries"] == ["old", "new"]
+    assert "search_queries" not in src.merge_sources(tmp_path / "none.yaml", [], [])
+
+
+# ── the interactive step ─────────────────────────────────────────────────────
+
+class ScriptedIO:
+    def __init__(self, *answers):
+        self.answers, self.asked, self.said = list(answers), [], []
+
+    def say(self, text=""):
+        self.said.append(text)
+
+    def ask(self, prompt):
+        self.asked.append(prompt)
+        if not self.answers:
+            raise EOFError
+        return self.answers.pop(0)
+
+
+def checker_from(results: dict):
+    """A checker answering from {name or url: SourceCheck}."""
+    def check(outlets):
+        return [results.get(o["name"]) or results.get(o["url"])
+                or src.SourceCheck(o["name"], o["url"], error="no feed found") for o in outlets]
+    return check
+
+
+def ok(name, feed):
+    return src.SourceCheck(name, feed, why="reason", feed_url=feed,
+                           titles=[("2026-12-01", f"{name} title")], newest="2026-12-01")
+
+
+def test_choose_sources_writes_what_the_user_kept(tmp_path):
+    llm = FakeLLM(json.dumps({"outlets": [{"name": "A", "url": "https://a.example"},
+                                          {"name": "B", "url": "https://b.example"},
+                                          {"name": "C", "url": "https://c.example"}],
+                              "search_queries": ["query one"]}))
+    checker = checker_from({"A": ok("A", "https://a.example/feed"),
+                            "B": ok("B", "https://b.example/rss"),
+                            "https://mine.example": ok("mine.example",
+                                                       "https://mine.example/feed")})
+    # keep A (Enter), drop B, no more proposals, add my own site, keep it, finish
+    io = ScriptedIO("", "n", "", "mine.example", "", "")
+    kept = src.choose_sources(llm, io, cf.MESSAGES_EN, {"reader": "r"}, "English", tmp_path,
+                              min_sources=3, checker=checker)
+    assert kept == 2
+    content = yaml.safe_load((tmp_path / "sources.yaml").read_text())
+    assert content == {"feeds": [{"name": "A", "url": "https://a.example/feed"},
+                                 {"name": "mine.example", "url": "https://mine.example/feed"}],
+                       "search_queries": ["query one"]}
+    # C failed verification: never shown; the preview titles are shown
+    assert not any("── C" in line for line in io.said)
+    assert any("A title" in line for line in io.said)
+    assert any("2 sources with a working feed out of 3" in line for line in io.said)
+    # two feeds under the trend minimum: the user is warned
+    assert any("Only 2 sources" in line for line in io.said)
+
+
+def test_more_proposals_exclude_what_was_already_proposed(tmp_path):
+    first = json.dumps({"outlets": [{"name": "A", "url": "https://a.example"}],
+                        "search_queries": []})
+    second = json.dumps({"outlets": [{"name": "A", "url": "https://a.example"},
+                                     {"name": "B", "url": "https://b.example"}],
+                         "search_queries": []})
+    llm = FakeLLM(first, second)
+    checker = checker_from({"A": ok("A", "https://a/f"), "B": ok("B", "https://b/f")})
+    io = ScriptedIO("", "y", "", "", "")     # keep A, more, keep B, no more, no own site
+    assert src.choose_sources(llm, io, cf.MESSAGES_EN, {}, "English", tmp_path,
+                              checker=checker) == 2
+    assert "A" in llm.prompts[1].split("already considered:")[1]
+    assert sum(line.startswith("── A") for line in io.said) == 1   # A not offered twice
+
+
+def test_nothing_kept_writes_nothing(tmp_path):
+    llm = FakeLLM(json.dumps({"outlets": [], "search_queries": ["q"]}))
+    io = ScriptedIO("", "")
+    assert src.choose_sources(llm, io, cf.MESSAGES_EN, {}, "English", tmp_path,
+                              checker=checker_from({})) == 0
+    assert not (tmp_path / "sources.yaml").exists()
+
+
+def test_a_model_failure_still_lets_the_user_add_their_own_sites(tmp_path):
+    llm = FakeLLM("garbage")
+    checker = checker_from({"https://mine.example": ok("mine", "https://mine.example/feed")})
+    io = ScriptedIO("", "https://mine.example", "", "")
+    assert src.choose_sources(llm, io, cf.MESSAGES_EN, {}, "English", tmp_path,
+                              checker=checker) == 1
+    assert any("did not answer usably" in line for line in io.said)
+
+
+def test_the_source_messages_exist_in_both_catalogs():
+    assert cf._valid_translation(cf.MESSAGES_EN, cf.MESSAGES_FR)
+    for key in ("sources_intro", "sources_accept", "sources_more", "sources_own",
+                "sources_few", "next_check"):
+        assert cf.MESSAGES_EN[key] and cf.MESSAGES_FR[key]

@@ -73,6 +73,9 @@ def assessment(scores, brief=None, questions=None, narrow=False, widen=""):
     })
 
 
+NO_SOURCES = json.dumps({"outlets": [], "search_queries": []})
+
+
 def _home(tmp_path, settings=None):
     config = tmp_path / "config"
     config.mkdir()
@@ -236,9 +239,10 @@ def test_an_unusable_model_answer_is_retried_once_then_fails():
 
 def test_configure_writes_a_valid_profile(tmp_path):
     paths = _home(tmp_path)
-    llm = FakeLLM(assessment(8))
-    io = ScriptedIO("fr", "santé numérique, j'investis", "", "", "")
-    assert cf.configure(paths, io=io, llm=llm) == 0
+    llm = FakeLLM(assessment(8), NO_SOURCES)
+    # language, subject, finish, accept, folder name; sources: no more, no own site
+    io = ScriptedIO("fr", "santé numérique, j'investis", "", "", "", "", "")
+    assert cf.configure(paths, io=io, llm=llm, checker=lambda outlets: []) == 0
     folder = paths.profile_dir("digital-health")
     brief = yaml.safe_load((folder / "reader.yaml").read_text())
     assert validate_reader(brief, folder / "reader.yaml") == []
@@ -247,7 +251,9 @@ def test_configure_writes_a_valid_profile(tmp_path):
     assert profile["email"]["subject"] == "Digital health — {date}"
     # the interview was in French, and the assessment prompt asked for French
     assert cf.MESSAGES_FR["ask_subject"] in io.asked and "in French" in llm.prompts[0]
+    # no source kept: the user is told to add the feeds by hand
     assert any("sources.yaml" in line for line in io.said)
+    assert not (folder / "sources.yaml").exists()
 
 
 def test_configure_refines_an_existing_brief_and_keeps_a_backup(tmp_path):
@@ -257,8 +263,9 @@ def test_configure_refines_an_existing_brief_and_keeps_a_backup(tmp_path):
     old = cf.clean_brief(FULL_BRIEF)
     (folder / "reader.yaml").write_text(yaml.safe_dump(old))
     (folder / "profile.yaml").write_text("display_name: Health\n")
+    (folder / "sources.yaml").write_text("feeds: [{name: A, url: 'https://a.example/feed'}]\n")
     llm = FakeLLM(assessment(8, brief={**FULL_BRIEF, "focus": "new focus"}))
-    io = ScriptedIO("", "", "")
+    io = ScriptedIO("", "", "", "")       # language, finish, accept, no more sources
     assert cf.configure(paths, profile_name="health", io=io, llm=llm) == 0
     assert "consumer wellness apps" in llm.prompts[0]          # the old brief was shown
     assert yaml.safe_load((folder / "reader.yaml").read_text())["focus"] == "new focus"
@@ -268,8 +275,9 @@ def test_configure_refines_an_existing_brief_and_keeps_a_backup(tmp_path):
 
 def test_configure_asks_the_recipient_with_smtp(tmp_path):
     paths = _home(tmp_path, {"delivery": {"method": "smtp"}})
-    io = ScriptedIO("", "subject", "", "", "my-watch", "me@example.org")
-    assert cf.configure(paths, io=io, llm=FakeLLM(assessment(8))) == 0
+    io = ScriptedIO("", "subject", "", "", "my-watch", "me@example.org", "", "")
+    assert cf.configure(paths, io=io, llm=FakeLLM(assessment(8), NO_SOURCES),
+                        checker=lambda outlets: []) == 0
     profile = yaml.safe_load((paths.profile_dir("my-watch") / "profile.yaml").read_text())
     assert profile["email"]["recipient"] == "me@example.org"
 
@@ -313,3 +321,17 @@ def test_every_dimension_has_labels_and_a_fallback_question_in_both_catalogs():
     for msgs in (cf.MESSAGES_EN, cf.MESSAGES_FR):
         for dim in cf.DIMENSIONS:
             assert msgs["dim_" + dim] and msgs["q_" + dim]
+
+
+def test_sources_only_needs_an_existing_brief(tmp_path):
+    paths = _home(tmp_path)
+    io = ScriptedIO("")
+    assert cf.configure(paths, profile_name="nope", io=io, llm=FakeLLM(),
+                        sources_only=True) == 1
+    assert any("--sources needs an existing profile" in line for line in io.said)
+
+
+def test_the_cli_knows_configure_sources():
+    from trendsonar.main import build_parser
+    args = build_parser().parse_args(["configure", "--profile", "x", "--sources"])
+    assert args.sources is True
