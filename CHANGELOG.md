@@ -32,7 +32,11 @@ a minor version may change the configuration format; such changes are listed her
   A sources step follows: outlets named by the model and found by the local search engine,
   each feed autodiscovered, fetched through the public-address check and shown with its
   latest titles; the user keeps or refuses each one, and `sources.yaml` gets the kept feeds
-  and generated search queries. `--sources` runs that step alone.
+  and generated search queries. `--sources` runs that step alone. Then a check on real
+  articles: about 30 recent articles of the feeds, read in full and scored by the filter
+  prompt; the user names the kept and rejected ones the filter got wrong, the interview
+  rewrites the brief from those disagreements, and the disputed articles are scored again.
+  Nothing is written to the database. `--validate` runs that check alone.
 
 - **Claude backend for every LLM call** (`trendsonar/llm.py`, `settings.yaml > llm`):
   `backend: claude_code` sends the filter, brief, summary, writing, rankings and family

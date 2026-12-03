@@ -32,6 +32,17 @@ alone. Most candidates fail — measured on 2026-12-03, 7 working feeds out of 4
 rather than inventing addresses. Check what it wrote against step 2 below; the outlets that
 matter most to you are often the ones you name yourself.
 
+Last, the interview offers to **check the description on real articles**. It fetches the
+latest articles of your feeds (about 30, taken feed by feed), reads them in full and scores
+them with the filter's own prompt, as a weekly run would. It then shows up to ten articles
+the filter would keep and ten it would reject, and you give the numbers of those it got
+wrong, with a sentence on why. Your disagreements go back into the interview, which
+rewrites the description; once you accept it, the disputed articles are scored again and you
+see whether the change took (`✅ 4 → 6`). When few articles pass at all, the step says that
+the sources, not the description, are off. Nothing is recorded: no corpus, no theme, nothing
+marked seen. `trendsonar configure --profile NAME --validate` runs this check alone; a few
+minutes on the reference card (~3 s an article).
+
 This tutorial builds a profile by hand, and explains what each key does — read it to edit
 what `configure` wrote. Every key is described in [configuration.md](configuration.md).
 

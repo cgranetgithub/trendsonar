@@ -217,6 +217,7 @@ src/trendsonar/     # The package (`trendsonar` command, `python -m trendsonar`)
   reader.py        # The reader brief (reader.yaml) and every prompt built from it
   configure.py     # `trendsonar configure`: interview that writes the reader brief
   sources.py       # Its sources step: proposals, search, feed discovery, sources.yaml
+  validate.py      # Its check on real articles: filter scores, user disagreements
   paths.py         # Where config, data and .env live: --home > TRENDSONAR_HOME > checkout > XDG
   graph.py         # Builds the LangGraph pipeline (StateGraph)
   state.py         # TypedDicts: Article, LogEntry, WatchState
@@ -423,6 +424,21 @@ when the file has none (each run used to append 3-5 new wordings); an existing f
 kept as `sources.yaml.bak` and not rewritten when nothing changed; an unreadable one is
 left alone; Ctrl-D keeps the sources already chosen; `http_client()` is tested with its
 own guard (a redirect to 127.0.0.1 is refused).
+
+**Check on real articles** (`src/trendsonar/validate.py`, offered after the sources, alone
+with `--validate`). ~30 recent articles, interleaved feed by feed, read by `read_articles`
+(same gate as the pipeline) and scored by `filter.ASSESS_PROMPT` with an empty theme
+shortlist — the filter's own prompt, so the check measures what the weekly run will do.
+Up to 10 kept and 10 rejected are shown (spread over the score range); the user's
+disagreements and reason become one interview turn (`Interview.run(extra_turns=…)`), the
+rewritten brief is saved, and `recheck` scores the disputed articles again (`✅ 4 → 6`).
+**Nothing is written to the database** (no corpus, theme or seen row): a profile being
+configured must not leave history behind; the first real run scores these articles again.
+Under 20 % kept, the step says the sources are off. First real check (2026-12-03,
+industrial-heat brief, 10 feeds found by the sources step): 21 of 30 read in full, 1 kept
+— general energy feeds (PV, batteries, EVs) were the problem, not the brief. Known: the
+interview model sometimes writes exclusions into `too_broad` (which only names the
+whole-domain themes); the prompt says not to.
 
 ## Optional features: accounts and regulatory
 
@@ -1034,6 +1050,7 @@ uv run trendsonar init                               # create ~/.config/trendson
 uv run trendsonar configure                          # interview → a new profile's reader.yaml
 uv run trendsonar configure --profile local-ai --llm claude:haiku   # refine a brief
 uv run trendsonar configure --profile local-ai --sources            # sources step only
+uv run trendsonar configure --profile local-ai --validate           # check on real articles
 uv run trendsonar check                              # validate config, Ollama, credentials
 uv run trendsonar run --profile security
 uv run trendsonar run --profile local-ai --force    # bypass dedup
