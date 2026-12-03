@@ -785,3 +785,37 @@ letter: the strongest fact, as the fact of the week, never called a trend.
 - The audit judges the letter alone (lot 3 of the same plan gives it the dossier and the
   context sources).
 - A weak week is never empty any more, which also lets every run exercise the tool.
+
+## 27. The letter's context comes from pages found by search, never from the model's memory
+
+**Context.** The letter must place each subject for a new reader: what the object is, who
+makes it, what happened before. The writer only saw the week's articles, so it either gave
+no context or would have taken it from memory — a local 27B model writing about models
+released after its own training, exactly where it invents. The maintainer: "always real
+facts, searched on the Internet, not inventions".
+
+**Decision.** A context step inside `trend_digest` (`trendsonar/context.py`): for the likely
+subjects, the filter model writes background queries, SearXNG (category `general`, no time
+range) returns reference pages, the read node's code reads them, and the filter model writes
+notes with passages kept only if found word for word. The documents join the corpus as
+`background`, citable like articles, cached per subject for 28 days.
+
+**Why.**
+
+- Reference pages (the maker's site, encyclopedias, explainers) carry the context; the week's
+  news rarely does. "General" results were rejected for the news search in 2026-10 (SEO
+  pages, undated); for background they are what is wanted, and the read gate plus notes
+  drawn only from the page keep the noise out of the letter.
+- **Never evidence**: a search for background finds pages about any subject, so counting them
+  would fabricate "independent sources" — the false-multiple problem of the news search, in
+  worse. Grounding skips them; the writer and the audit are told.
+- Cached per subject: a recurring theme keeps its background for weeks, so the cost (one
+  queries call, a few page reads and notes per subject, about a minute on the reference card)
+  is paid once a month, not every week.
+
+**Consequences.**
+
+- The letter can say "Qwen is Alibaba's open-weight family, first released in 2023 [14]" and
+  the figure check can verify it.
+- Without search (`search.enabled: false`, the shipped default) the step is silent and the
+  letter takes its context from the articles only.

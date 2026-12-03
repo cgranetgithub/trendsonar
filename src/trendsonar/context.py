@@ -91,8 +91,23 @@ Published: {published}
 
 
 def settings_of(settings: dict) -> dict:
-    """The `context:` settings with their defaults. Pure function."""
-    return {**DEFAULTS, **((settings or {}).get("context") or {})}
+    """
+    The `context:` settings with their defaults; a wrong type falls back on the default
+    (`context: true` once gave a TypeError that cost the letter). Pure function.
+    """
+    raw = (settings or {}).get("context")
+    raw = raw if isinstance(raw, dict) else {}
+    out = dict(DEFAULTS)
+    for key, default in DEFAULTS.items():
+        value = raw.get(key, default)
+        if isinstance(default, bool):
+            out[key] = value if isinstance(value, bool) else default
+        else:
+            try:
+                out[key] = max(0, int(value))
+            except (TypeError, ValueError):
+                out[key] = default
+    return out
 
 
 def subject_key(label: str) -> str:
@@ -107,12 +122,18 @@ def pick_subjects(signals: list, groups: list, extra: list, min_sources: int,
     strongest first, and — when none rests on `min_sources` independent sources — the
     best-scored recent article, which the letter will tell as the fact of the week. Pure.
     """
-    subjects = [(s["label"], g) for s, g in zip(signals, groups) if g][:max_subjects]
+    subjects = [(str(s.get("label") or ""), g)
+                for s, g in zip(signals, groups) if g and s.get("label")][:int(max_subjects)]
     strong = any(len({a.get("source") for a in g}) >= min_sources for _, g in subjects)
-    if not strong and extra and len(subjects) < max_subjects + 1:
-        best = max(extra, key=lambda a: a.get("score") or 0)
-        subjects.append((best["title"], [best]))
-    return subjects
+    if strong:
+        return subjects
+    # A weak week: the letter develops ONE subject, the fact of the week, and must leave
+    # the weak signals out — their background would invite it to fill them (review)
+    titled = [a for a in extra if a.get("title")]
+    if not titled:
+        return []
+    best = max(titled, key=lambda a: a.get("score") or 0)
+    return [(str(best["title"]), [best])]
 
 
 def parse_queries(answer: str, n: int) -> list[str]:
@@ -144,14 +165,19 @@ def search_pages(cfg: dict, queries: list[str], skip_urls: set, per_query: int,
     (candidates, errors). Social networks, video and the profile's excluded domains are
     skipped, and so are URLs already in the corpus.
     """
+    import time
     from trendsonar.nodes.search import canonical_url, source_identity
     own = client is None
     client = client or httpx.Client(timeout=float(cfg.get("timeout_s", 20)))
-    excluded = tuple(cfg.get("exclude_domains") or ()) + SKIP_HOSTS
+    excluded = tuple(str(d).lower() for d in cfg.get("exclude_domains") or ()) + SKIP_HOSTS
+    # press releases are not background either: a vendor announcement is not context
+    patterns = [str(p).lower() for p in cfg.get("exclude_url_patterns") or ()]
     seen = {canonical_url(u) for u in skip_urls}
     found, errors = [], []
     try:
-        for query in queries:
+        for i, query in enumerate(queries):
+            if i:
+                time.sleep(float(cfg.get("pause_s", 2)))   # engines suspend bursts
             try:
                 resp = client.get(f"{cfg.get('base_url', '').rstrip('/')}/search",
                                   params={"q": query, "format": "json",
@@ -168,6 +194,8 @@ def search_pages(cfg: dict, queries: list[str], skip_urls: set, per_query: int,
                     continue
                 host = _host(url)
                 if any(host == h or host.endswith("." + h) for h in excluded):
+                    continue
+                if any(p in url.lower() for p in patterns):
                     continue
                 canon = canonical_url(url)
                 if canon in seen:
@@ -269,7 +297,13 @@ def gather_background(settings: dict, db_path, today: str, subjects: list, corpu
         except Exception:
             cached = None
         if cached is not None:
-            docs = [d for d in cached if d.get("url") not in taken]
+            from trendsonar.nodes.search import canonical_url
+            known = {canonical_url(u) for u in taken}
+            # a hand-edited or older row: only well-formed documents are used
+            docs = [d for d in cached if isinstance(d, dict)
+                    and all(isinstance(d.get(k), str) and d.get(k)
+                            for k in ("url", "title", "brief", "full_text"))
+                    and canonical_url(d["url"]) not in known]
             stats["cached"] += len(docs)
         else:
             docs = []
@@ -296,9 +330,12 @@ def gather_background(settings: dict, db_path, today: str, subjects: list, corpu
                                      "source": page["source"],
                                      "published": page.get("published") or "",
                                      "full_text": page["full_text"], "brief": notes})
-                save_cache(db_path, label, today, docs)
+                if docs:
+                    # an empty result is never cached: SearXNG down or every page refused
+                    # would otherwise leave the subject without background for 28 days
+                    save_cache(db_path, label, today, docs)
             except Exception as e:
-                errors.append(f"context: background of '{label[:50]}' failed — {e}")
+                errors.append(f"context: background of '{str(label)[:50]}' failed — {e}")
         for d in docs:
             taken.add(d["url"])
             docs_all.append({**d, "background": True, "subject": label,

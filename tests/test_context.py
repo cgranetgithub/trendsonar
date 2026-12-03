@@ -48,7 +48,7 @@ def _read(pages, min_chars):
     return {"kept": [{**p, "full_text": PAGE} for p in pages if "short" not in p["url"]]}
 
 
-SETTINGS = {"search": {"enabled": True, "base_url": "http://searx"},
+SETTINGS = {"search": {"enabled": True, "base_url": "http://searx", "pause_s": 0},
             "context": {"docs_per_subject": 2}}
 RESULTS = [{"url": "https://en.wikipedia.org/wiki/Qwen", "title": "Qwen - Wikipedia"},
            {"url": "https://www.youtube.com/watch?v=x", "title": "video"},
@@ -57,16 +57,23 @@ RESULTS = [{"url": "https://en.wikipedia.org/wiki/Qwen", "title": "Qwen - Wikipe
            {"url": "https://qwenlm.github.io/blog/", "title": "Qwen blog"}]
 
 
-def test_pick_subjects_adds_the_fact_of_the_week_on_a_weak_week():
+def test_pick_subjects_takes_only_the_fact_of_the_week_on_a_weak_week():
     weak = [{"label": "Open-weight landscape"}]
     group = [{"source": "A", "title": "a"}, {"source": "B", "title": "b"}]
     extra = [{"title": "Inkling 2 Mini", "score": 9.0}, {"title": "other", "score": 6.0}]
-    assert [s for s, _ in ctx.pick_subjects(weak, [group], extra, 3, 3)] == \
-        ["Open-weight landscape", "Inkling 2 Mini"]
+    # the weak signal must not be developed: no background for it
+    assert [s for s, _ in ctx.pick_subjects(weak, [group], extra, 3, 3)] == ["Inkling 2 Mini"]
     strong = group + [{"source": "C", "title": "c"}]
     assert [s for s, _ in ctx.pick_subjects(weak, [strong], extra, 3, 3)] == \
         ["Open-weight landscape"]
     assert [s for s, _ in ctx.pick_subjects([], [], extra, 3, 3)] == ["Inkling 2 Mini"]
+    assert ctx.pick_subjects([], [], [], 3, 3) == []
+
+
+def test_bad_context_settings_fall_back_on_defaults():
+    assert ctx.settings_of({"context": True}) == ctx.DEFAULTS
+    assert ctx.settings_of({"context": {"max_subjects": "2", "enabled": "no"}}) == \
+        {**ctx.DEFAULTS, "max_subjects": 2}
 
 
 def test_parse_queries_is_lenient_and_bounded():
@@ -76,7 +83,7 @@ def test_parse_queries_is_lenient_and_bounded():
 
 
 def test_search_pages_skips_social_and_known_urls():
-    found, errors = ctx.search_pages({"base_url": "http://searx"}, ["q"],
+    found, errors = ctx.search_pages({"base_url": "http://searx", "pause_s": 0}, ["q"],
                                      {"https://already.example/a"}, 5, client=_searx(RESULTS))
     assert [f["url"] for f in found] == ["https://en.wikipedia.org/wiki/Qwen",
                                          "https://short.example/q",
@@ -137,3 +144,42 @@ def test_background_pages_never_count_as_trend_sources():
               {"source": "qwenlm.github.io", "title": "q", "url": "u3", "background": True}]
     text = "## X\n\nUne tendance de fond [1][2][3]."
     assert check_grounding(text, corpus, 2)[0]["n_sources"] == 1
+
+
+def test_press_releases_are_not_background():
+    results = [{"url": "https://www.prnewswire.com/news/x", "title": "pr"},
+               {"url": "https://Example.org/a", "title": "ok"}]
+    found, _ = ctx.search_pages({"base_url": "http://searx", "pause_s": 0,
+                                 "exclude_url_patterns": ["prnewswire."],
+                                 "exclude_domains": ["EXAMPLE.net"]}, ["q"], set(), 5,
+                                client=_searx(results))
+    assert [f["title"] for f in found] == ["ok"]
+
+
+def test_a_failed_search_is_not_cached(tmp_path):
+    def down(request):
+        return httpx.Response(503)
+    db = tmp_path / "p.db"
+    subjects = [("Qwen", [{"title": "t"}])]
+    docs, _, errors = ctx.gather_background(SETTINGS, db, "2026-12-03", subjects, set(), 1500,
+                                            FakeLLM(), read=_read,
+                                            client=httpx.Client(transport=httpx.MockTransport(down)))
+    assert docs == [] and errors
+    llm = FakeLLM()
+    docs, _, _ = ctx.gather_background(SETTINGS, db, "2026-12-10", subjects, set(), 1500, llm,
+                                       read=_read, client=_searx(RESULTS))
+    assert docs and llm.calls                     # searched again, not "nothing" from cache
+
+
+def test_a_corrupt_cache_row_is_ignored(tmp_path):
+    db = tmp_path / "p.db"
+    ctx.init_cache(db)
+    ctx.save_cache(db, "Qwen", "2026-12-03", ["not a dict", {"title": "no url"}])
+    docs, stats, errors = ctx.gather_background(SETTINGS, db, "2026-12-04", [("Qwen", [])],
+                                                set(), 1500, FakeLLM())
+    assert docs == [] and stats["cached"] == 0 and errors == []
+
+
+def test_a_claude_run_does_not_inherit_background_notes(tmp_path):
+    from trendsonar.llm import MODEL_TABLES
+    assert "background_docs" in MODEL_TABLES

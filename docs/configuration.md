@@ -172,6 +172,22 @@ Results from domains already covered by your feeds, the same story relayed by se
 and duplicate URLs are also dropped. Instance unreachable: a ⚠️ line in the run log, and the run
 continues.
 
+### `context` (background of the letter's subjects, optional)
+
+Works only when `search.enabled` is true: before writing, the subjects the letter is likely
+to develop get background pages from SearXNG (category `general`, no time range), read in
+full and turned into notes the writer may cite for context — never as evidence of a trend.
+See docs/architecture.md, « The trend digest ».
+
+| Key | Type | Shipped | Code default | Effect |
+|---|---|---|---|---|
+| `enabled` | boolean | `true` | `true` | `false` turns the step off; the letter then takes context from the week's articles only. |
+| `max_subjects` | integer | `3` | `3` | Subjects searched: the strongest signals, plus the fact of the week on a weak week. |
+| `queries_per_subject` | integer | `2` | `2` | Background queries the filter model writes per subject. |
+| `results_per_query` | integer | `5` | `5` | Results looked at per query. |
+| `docs_per_subject` | integer | `3` | `3` | Documents kept per subject, at most. |
+| `refresh_days` | integer | `28` | `28` | A subject's documents are reused for this many days (table `background_docs`). |
+
 ### `audit` (optional)
 
 The only part of trendsonar that uses a cloud model; it rereads the digest and cannot change or

@@ -146,7 +146,9 @@ def chat_model(settings: dict, role: str, **ollama_options):
 # What a model produced, wiped from the seed. Columns of articles_corpus, then whole tables.
 MODEL_COLUMNS = ("score", "press_release", "brief", "digest_summary", "themes_assessed_at")
 MODEL_TABLES = ("article_themes", "themes", "theme_family", "registry_meta",
-                "model_rankings", "digest_audits")
+                "model_rankings", "digest_audits",
+                # background notes and the queries behind them were written by a model
+                "background_docs")
 
 
 def data_suffix(settings: dict) -> str:
