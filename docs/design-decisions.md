@@ -660,6 +660,10 @@ with the maintainer, who chose to rewrite his own profiles rather than migrate t
 - An improvement to the prompts reaches every profile with an upgrade.
 - The brief is short and written in the reader's terms, which makes it something a tool can
   ask for: `trendsonar configure` (decision 23) interviews the user to write it.
+- Removed with the `brief` node: the transition that read corpus rows collected before
+  2026-11-30 and the re-cleaning of cached texts on every run. Rows never read in full are
+  simply never given to the writer.
+- Regression check: see docs/score-experiments.md (2026-12-03, reader brief).
 
 ## 23. The configurator scores precision per dimension and lets the code decide
 
@@ -687,7 +691,7 @@ translated once by the model, checked for lost placeholders and cached.
   9/10 to a detailed first answer without asking anything; "be demanding" anchors were added.
 - The draft holds what the user said or accepted. The model still tends to propose an
   implication the user never stated; it is shown in the draft before saving.
-- Removed with the `brief` node: the transition that read corpus rows collected before
-  2026-11-30 and the re-cleaning of cached texts on every run. Rows never read in full are
-  simply never given to the writer.
-- Regression check: see docs/score-experiments.md (2026-12-03, reader brief).
+- Refining a brief keeps the keys the interview does not ask about (`threshold`, `angles`,
+  `coverage`, `tone`); the previous file is kept as `reader.yaml.bak` (only the last one).
+- A model that stops answering mid-interview does not lose the answers: the last draft is
+  shown for review.

@@ -17,13 +17,19 @@ from trendsonar.reader import validate_reader
 # ── helpers ──────────────────────────────────────────────────────────────────
 
 class FakeLLM:
-    """Answers each invoke with the next scripted text; records the prompts."""
+    """
+    Answers each invoke with the next scripted text; records the prompts. Like
+    ClaudeCodeChat, it takes a LIST of messages: a bare string reached the Claude backend
+    split into characters (review, 2026-12-03).
+    """
 
     def __init__(self, *answers):
         self.answers = list(answers)
         self.prompts = []
 
-    def invoke(self, prompt):
+    def invoke(self, messages):
+        assert isinstance(messages, list), "the model must be given a list of messages"
+        prompt = messages[0].content
         self.prompts.append(prompt)
         if not self.answers:
             raise AssertionError("the model was called more often than scripted")
@@ -313,3 +319,107 @@ def test_every_dimension_has_labels_and_a_fallback_question_in_both_catalogs():
     for msgs in (cf.MESSAGES_EN, cf.MESSAGES_FR):
         for dim in cf.DIMENSIONS:
             assert msgs["dim_" + dim] and msgs["q_" + dim]
+
+
+# ── review fixes, 2026-12-03 ─────────────────────────────────────────────────
+
+def test_a_string_verdict_is_read_as_a_boolean():
+    assert cf.parse_assessment('{"too_narrow": {"verdict": "false"}}')["too_narrow"] is False
+    assert cf.parse_assessment('{"too_narrow": {"verdict": "true"}}')["too_narrow"] is True
+    assert cf.parse_assessment('{"too_narrow": true}')["too_narrow"] is True
+    assert cf.parse_assessment('{"too_narrow": "no"}')["too_narrow"] is False
+
+
+def test_refining_keeps_the_keys_the_interview_does_not_ask_about(tmp_path):
+    paths = _home(tmp_path)
+    folder = paths.profile_dir("health")
+    folder.mkdir(parents=True)
+    old = {**cf.clean_brief(FULL_BRIEF), "threshold": 7, "coverage": "the FDA decisions",
+           "tone": "dry", "angles": [{"title": "Regulation", "description": "approvals"}]}
+    (folder / "reader.yaml").write_text(yaml.safe_dump(old))
+    (folder / "sources.yaml").write_text("feeds: [{name: A, url: 'https://a.example/f'}]\n")
+    io = ScriptedIO("", "", "", "")
+    assert cf.configure(paths, profile_name="health", io=io, llm=FakeLLM(assessment(8))) == 0
+    new = yaml.safe_load((folder / "reader.yaml").read_text())
+    for key in ("threshold", "coverage", "tone", "angles"):
+        assert new[key] == old[key]
+    assert validate_reader(new, folder / "reader.yaml") == []
+    assert list(new)[:2] == ["reader", "domain"]       # written in the documented order
+
+
+def test_a_model_that_gives_up_mid_interview_keeps_the_answers():
+    class GivesUp(FakeLLM):
+        def invoke(self, messages):
+            if not self.answers:
+                raise TimeoutError("ollama timed out")
+            return super().invoke(messages)
+    llm = GivesUp(assessment(4))
+    io = ScriptedIO("a subject", "an answer", "")
+    draft = _interview(llm, io).run()
+    assert draft is not None and draft["reader"] == FULL_BRIEF["reader"]
+    assert any("not answering any more" in line for line in io.said)
+
+
+def test_a_taken_profile_name_is_asked_again(tmp_path):
+    paths = _home(tmp_path)
+    taken = paths.profile_dir("taken")
+    taken.mkdir(parents=True)
+    (taken / "reader.yaml").write_text("reader: someone else\n")
+    # language, subject, finish, accept, name "taken", refuse to replace, name "free"
+    io = ScriptedIO("", "subject", "", "", "taken", "", "free")
+    assert cf.configure(paths, io=io, llm=FakeLLM(assessment(8))) == 0
+    assert (taken / "reader.yaml").read_text() == "reader: someone else\n"
+    assert (paths.profile_dir("free") / "reader.yaml").is_file()
+
+
+def test_a_translation_with_a_stray_brace_is_refused(tmp_path):
+    bad = dict(cf.MESSAGES_EN, precision="Precision: {score}/10 }")
+    assert not cf._valid_translation(cf.MESSAGES_EN, bad)
+    assert cf.catalog("de", FakeLLM(json.dumps(bad)), tmp_path) is cf.MESSAGES_EN
+
+
+def test_non_ascii_language_names_get_separate_caches():
+    assert cf._cache_name("Русский") != cf._cache_name("Ελληνικά")
+
+
+def test_yes_accepts_prefixes_both_ways_and_english():
+    de = dict(cf.MESSAGES_EN, yes="ja")
+    assert cf.is_yes("j", de) and cf.is_yes("JA", de) and cf.is_yes("y", de)
+    assert cf.is_yes("oui", cf.MESSAGES_FR) and not cf.is_yes("n", cf.MESSAGES_FR)
+    assert not cf.is_yes("", cf.MESSAGES_EN)
+
+
+def test_smtp_recipient_is_asked_until_it_is_an_address(tmp_path):
+    paths = _home(tmp_path, {"delivery": {"method": "smtp"}})
+    io = ScriptedIO("", "subject", "", "", "w", "", "nope", "me@example.org")
+    assert cf.configure(paths, io=io, llm=FakeLLM(assessment(8))) == 0
+    profile = yaml.safe_load((paths.profile_dir("w") / "profile.yaml").read_text())
+    assert profile["email"]["recipient"] == "me@example.org"
+
+
+def test_braces_in_the_title_do_not_break_the_subject_template(tmp_path):
+    cf.write_profile(tmp_path / "p", {**FULL_BRIEF, "title": "A {b}"}, "en", None)
+    subject = yaml.safe_load((tmp_path / "p" / "profile.yaml").read_text())["email"]["subject"]
+    assert subject.format(date="2026-12-03") == "A {b} — 2026-12-03"
+
+
+def test_a_refined_profile_defaults_to_its_own_language(tmp_path):
+    paths = _home(tmp_path)          # settings: English
+    folder = paths.profile_dir("p")
+    folder.mkdir(parents=True)
+    (folder / "profile.yaml").write_text("language: fr\n")
+    (folder / "reader.yaml").write_text(yaml.safe_dump(cf.clean_brief(FULL_BRIEF)))
+    (folder / "sources.yaml").write_text("feeds: [{name: A, url: 'https://a.example/f'}]\n")
+    io = ScriptedIO("", "", "", "")
+    assert cf.configure(paths, profile_name="p", io=io, llm=FakeLLM(assessment(8))) == 0
+    assert io.asked[0].endswith("[fr]:") and cf.MESSAGES_FR["accept"] in io.asked
+
+
+def test_an_unreadable_brief_is_reported_not_a_traceback(tmp_path):
+    paths = _home(tmp_path)
+    folder = paths.profile_dir("p")
+    folder.mkdir(parents=True)
+    (folder / "reader.yaml").write_text("reader: [unclosed\n")
+    io = ScriptedIO("")
+    assert cf.configure(paths, profile_name="p", io=io, llm=FakeLLM()) == 1
+    assert any("cannot be read" in line for line in io.said)

@@ -390,7 +390,13 @@ digests, so the tool must challenge the description until it is precise ("3/10, 
 - **Writes only a valid brief** (`validate_reader`), keeps the previous one as
   `reader.yaml.bak`, never touches an existing `profile.yaml`. Ctrl-D cancels.
 - qwen3.8:27b returns some sentence fields as lists (`focus`, `too_broad`): `clean_brief`
-  joins them.
+  joins them; a string `"false"` verdict is read as false (`_true`).
+- **Prompts go as a message list** (`ask_model`): ClaudeCodeChat joins its messages, and a
+  bare string reached `--llm claude:*` split into characters (review, 2026-12-03). The test
+  fake refuses a bare string.
+- Refining keeps the keys the interview never asks about (`CARRIED_KEYS`: threshold, angles,
+  coverage, tone); a model that stops answering mid-interview falls back to reviewing the
+  last draft instead of losing the answers; a taken profile name is asked again.
 
 ## Optional features: accounts and regulatory
 

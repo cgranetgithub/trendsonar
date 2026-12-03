@@ -37,12 +37,15 @@ injected (`Interview(llm, io, ...)`), and the scoring, language and catalog help
 pure functions.
 """
 
+import hashlib
 import json
 import re
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
+from langchain_core.messages import HumanMessage
 
 from trendsonar.llm import apply_llm_override, chat_model, clean_json
 from trendsonar.paths import Paths
@@ -71,6 +74,26 @@ DIMENSIONS = {
 READY_PRECISION = 7.0   # weighted mean of the dimensions needed to finish without asking
 READY_FLOOR = 5         # and no dimension under this
 MAX_ROUNDS = 12         # questions before the tool proposes to stop anyway
+
+
+def ask_model(llm, prompt: str) -> str:
+    """
+    One model call, the text of the answer. The prompt goes as a message LIST, like every
+    call site of the pipeline: ChatOllama accepts a bare string, but ClaudeCodeChat joins
+    its messages and would split a string into characters (independent review,
+    2026-12-03 — `--llm claude:haiku` sent "H\n\ni\n\n…").
+    """
+    return llm.invoke([HumanMessage(content=prompt)]).content
+
+
+def is_yes(answer: str, msgs: dict) -> bool:
+    """
+    The answer means yes: a prefix of the catalog's "yes" or the reverse ("j" and "ja",
+    "o" and "oui"), or the English y/yes, which every user may type.
+    """
+    a = (answer or "").strip().lower()
+    y = str(msgs.get("yes") or "y").strip().lower()
+    return bool(a) and (y.startswith(a) or a.startswith(y) or a in ("y", "yes"))
 
 
 def precision(scores: dict) -> float:
@@ -189,6 +212,8 @@ MESSAGES_EN = {
                     "{name}`.",
     "cancelled": "Nothing was saved.",
     "model_error": "The model did not answer usably ({error}). Let's try again.",
+    "model_gave_up": "The model is not answering any more: here is the last description, "
+                     "built from your answers so far.",
 }
 
 MESSAGES_FR = {
@@ -235,6 +260,8 @@ MESSAGES_FR = {
                     "--profile {name}`.",
     "cancelled": "Rien n'a été enregistré.",
     "model_error": "Le modèle n'a pas répondu de façon exploitable ({error}). On réessaie.",
+    "model_gave_up": "Le modèle ne répond plus : voici la dernière description, construite à "
+                     "partir de tes réponses jusqu'ici.",
 }
 
 BUILTIN_MESSAGES = {"en": MESSAGES_EN, "fr": MESSAGES_FR}
@@ -250,13 +277,37 @@ answer meaning "yes" in {language}. Return the JSON object only.
 _PLACEHOLDER = re.compile(r"\{(\w+)\}")
 
 
+def _formats(message: str, names: set) -> bool:
+    """The message formats with its placeholders (a stray brace raises in str.format)."""
+    try:
+        message.format(**{n: "x" for n in names})
+        return True
+    except (ValueError, KeyError, IndexError):
+        return False
+
+
 def _valid_translation(reference: dict, translated) -> bool:
-    """Same keys, non-empty strings, and the same placeholders in every message."""
+    """
+    Same keys, non-empty strings, the same placeholders in every message, and every message
+    formats: "Precision: {score}/10 }" keeps its placeholder but crashes str.format
+    (independent review, 2026-12-03).
+    """
     if not isinstance(translated, dict) or set(translated) != set(reference):
         return False
-    return all(isinstance(translated[k], str) and translated[k].strip()
-               and set(_PLACEHOLDER.findall(translated[k])) == set(_PLACEHOLDER.findall(v))
-               for k, v in reference.items())
+    for k, v in reference.items():
+        t = translated[k]
+        names = set(_PLACEHOLDER.findall(v))
+        if not (isinstance(t, str) and t.strip() and set(_PLACEHOLDER.findall(t)) == names
+                and _formats(t, names)):
+            return False
+    return True
+
+
+def _cache_name(code: str) -> str:
+    """A cache file name per language; a hash keeps non-ASCII names apart (Русский, Ελληνικά)."""
+    ascii_part = re.sub(r"[^a-z0-9]+", "-", code.lower()).strip("-")
+    digest = hashlib.sha1(code.lower().encode("utf-8")).hexdigest()[:8]
+    return f"configure-{ascii_part or 'lang'}-{digest}.json"
 
 
 def catalog(code: str, llm=None, cache_dir: Path | None = None) -> dict:
@@ -268,8 +319,7 @@ def catalog(code: str, llm=None, cache_dir: Path | None = None) -> dict:
     """
     if code in BUILTIN_MESSAGES:
         return BUILTIN_MESSAGES[code]
-    cache = cache_dir / f"configure-{re.sub(r'[^a-z0-9]+', '-', code.lower())}.json" \
-        if cache_dir else None
+    cache = cache_dir / _cache_name(code) if cache_dir else None
     if cache and cache.is_file():
         try:
             cached = json.loads(cache.read_text(encoding="utf-8"))
@@ -283,7 +333,7 @@ def catalog(code: str, llm=None, cache_dir: Path | None = None) -> dict:
         prompt = TRANSLATE_PROMPT.format(language=language_name(code),
                                          messages=json.dumps(MESSAGES_EN, ensure_ascii=False,
                                                              indent=1))
-        translated = json.loads(clean_json(llm.invoke(prompt).content))
+        translated = json.loads(clean_json(ask_model(llm, prompt)))
     except Exception:
         return MESSAGES_EN
     if not _valid_translation(MESSAGES_EN, translated):
@@ -383,7 +433,9 @@ def parse_assessment(text: str) -> dict:
     if not isinstance(data, dict):
         raise ValueError("the answer is not a JSON object")
     brief = data.get("brief") if isinstance(data.get("brief"), dict) else {}
-    narrow = data.get("too_narrow") if isinstance(data.get("too_narrow"), dict) else {}
+    narrow = data.get("too_narrow")
+    if not isinstance(narrow, dict):          # a bare true/false instead of the object
+        narrow = {"verdict": narrow}
     questions = data.get("questions") if isinstance(data.get("questions"), dict) else {}
     scores = data.get("scores") if isinstance(data.get("scores"), dict) else {}
     return {
@@ -392,11 +444,33 @@ def parse_assessment(text: str) -> dict:
                        "why": str((scores.get(d) or {}).get("why", "")
                                   if isinstance(scores.get(d), dict) else "")}
                    for d in DIMENSIONS},
-        "too_narrow": bool(narrow.get("verdict")),
+        "too_narrow": _true(narrow.get("verdict")),
         "narrow_why": str(narrow.get("why") or ""),
         "questions": {d: str(q) for d, q in questions.items() if isinstance(q, str) and q.strip()},
         "widen_question": str(data.get("widen_question") or ""),
     }
+
+
+def _true(value) -> bool:
+    """A JSON boolean, or its string spelling: bool("false") is True in Python."""
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "yes", "1")
+    return value is True
+
+
+# Brief keys the interview never asks about: kept from an existing brief when it is refined,
+# or a hand-written threshold, sections and audit context would vanish (review, 2026-12-03)
+CARRIED_KEYS = ("threshold", "angles", "coverage", "tone")
+
+
+def ordered_brief(brief: dict) -> dict:
+    """The brief with its keys in FIELDS order, as reader.yaml is written."""
+    return {k: brief[k] for k in FIELDS if k in brief}
+
+
+def brief_of(draft: dict) -> dict:
+    """The reader.yaml part of an accepted draft (without the `title` and `slug` helpers)."""
+    return ordered_brief({k: v for k, v in draft.items() if k in FIELDS})
 
 
 def clean_brief(draft: dict) -> dict:
@@ -459,6 +533,7 @@ class Interview:
     msgs: dict
     turns: list = field(default_factory=list)      # (question, answer) pairs
     last: dict = field(default_factory=dict)       # last parsed assessment
+    carry: dict = field(default_factory=dict)      # CARRIED_KEYS of a refined brief
 
     # ── model ─────────────────────────────────────────────────────────────────
 
@@ -470,12 +545,27 @@ class Interview:
         error = None
         for _ in range(2):
             try:
-                self.last = parse_assessment(self.llm.invoke(prompt).content)
+                self.last = parse_assessment(ask_model(self.llm, prompt))
                 return self.last
             except Exception as e:   # unusable JSON, a model error: say it, try once more
                 error = e
                 self.io.say(self.msgs["model_error"].format(error=str(e)[:120]))
         raise RuntimeError(f"no usable assessment after two attempts: {error}")
+
+    def try_assess(self) -> bool:
+        """
+        assess(), but a model that gives up after answers were given does not lose them:
+        False means the previous draft stands (and is still shown for review). Without
+        any previous draft, the failure propagates.
+        """
+        try:
+            self.assess()
+            return True
+        except RuntimeError:
+            if not self.last:
+                raise
+            self.io.say(self.msgs["model_gave_up"])
+            return False
 
     # ── display ───────────────────────────────────────────────────────────────
 
@@ -513,6 +603,7 @@ class Interview:
         """
         self.io.say(self.msgs["intro"])
         if existing:
+            self.carry = {k: existing[k] for k in CARRIED_KEYS if k in existing}
             self.io.say(self.msgs["existing"].format(name=profile_name))
             self.turns.append(("Current description of this reader (YAML)",
                                render_brief(existing)))
@@ -526,7 +617,9 @@ class Interview:
         rounds = 0
         while True:
             self.io.say(self.msgs["thinking"])
-            result = self.assess()
+            if not self.try_assess():
+                break              # the model gave up: review the last draft
+            result = self.last
             self.show_precision(result)
             if is_ready(result["scores"], result["too_narrow"]):
                 answer = self.io.ask(self.msgs["ready"])
@@ -557,14 +650,14 @@ class Interview:
                 return answer
             score = round(precision(result["scores"]))
             confirm = self.io.ask(self.msgs["stop_early"].format(score=score))
-            if confirm.lower().startswith(self.msgs["yes"].lower()):
+            if is_yes(confirm, self.msgs):
                 return None
 
     def review(self) -> dict | None:
         """Shows the draft until the user accepts it; asks for what a valid brief lacks."""
         while True:
             draft = self.last.get("brief") or {}
-            brief = clean_brief(draft)
+            brief = ordered_brief({**self.carry, **clean_brief(draft)})
             problems = validate_reader(brief, Path(READER_FILE))
             if problems:
                 missing = [k for k, (_, required, _) in FIELDS.items()
@@ -579,7 +672,9 @@ class Interview:
                     self.io.say(self.msgs["cancelled"])
                     return None
                 self.turns.append((question, answer))
-                self.assess()
+                if not self.try_assess():
+                    self.io.say(self.msgs["cancelled"])
+                    return None    # still invalid and the model is gone: nothing to save
                 continue
             self.io.say("")
             self.io.say(self.msgs["draft"])
@@ -589,7 +684,7 @@ class Interview:
                 return {**brief, "title": str(draft.get("title") or "").strip(),
                         "slug": slugify(str(draft.get("slug") or draft.get("title") or ""))}
             self.turns.append((self.msgs["accept"], answer))
-            self.assess()
+            self.try_assess()      # on failure the same draft is shown again
 
 
 # required brief key -> the dimension whose label names it to the user
@@ -626,22 +721,28 @@ def write_profile(profile_dir: Path, draft: dict, language: str,
     Writes reader.yaml (validated, the previous one kept as reader.yaml.bak) and, for a new
     profile, profile.yaml. Returns the files written.
     """
-    brief = clean_brief(draft)
+    brief = brief_of(draft)
     problems = validate_reader(brief, profile_dir / READER_FILE)
     if problems:   # never write a brief the next run would refuse
         raise ValueError("; ".join(problems))
     profile_dir.mkdir(parents=True, exist_ok=True)
     written = []
     reader_file = profile_dir / READER_FILE
+    # the new brief is written beside the old one and renamed over it: a failed write
+    # (disk full) leaves the old reader.yaml in place, never a profile without one
+    tmp = profile_dir / f".{READER_FILE}.tmp"
+    tmp.write_text(render_brief(brief) + "\n", encoding="utf-8")
     if reader_file.is_file():
-        reader_file.replace(profile_dir / f"{READER_FILE}.bak")
-    reader_file.write_text(render_brief(brief) + "\n", encoding="utf-8")
+        shutil.copy2(reader_file, profile_dir / f"{READER_FILE}.bak")
+    tmp.replace(reader_file)
     written.append(reader_file)
     profile_file = profile_dir / "profile.yaml"
     if not profile_file.is_file():
         title = draft.get("title") or profile_dir.name
+        # the subject is a format template ({date}): a brace in the title is escaped
+        subject = title.replace("{", "{{").replace("}", "}}") + " — {date}"
         profile = {"display_name": title, "language": language, "features": [],
-                   "email": {"subject": f"{title} — {{date}}"}}
+                   "email": {"subject": subject}}
         if recipient:
             profile["email"]["recipient"] = recipient
         profile_file.write_text(yaml.safe_dump(profile, allow_unicode=True, sort_keys=False),
@@ -672,8 +773,16 @@ def _configure(paths: Paths, profile_name: str | None, llm_spec: str | None, io,
         return 1
     llm = llm or interview_model(settings)
 
-    # 1. The language, asked in both built-in languages: nothing is known about the user yet
+    # 1. The language, asked in both built-in languages: nothing is known about the user
+    # yet. A refined profile defaults to its own language, then to the settings'.
     default = str((settings.get("digest") or {}).get("language") or "en")
+    profile_file = paths.profile_dir(profile_name) / "profile.yaml" if profile_name else None
+    if profile_file and profile_file.is_file():
+        try:
+            default = str((yaml.safe_load(profile_file.read_text(encoding="utf-8")) or {})
+                          .get("language") or default)
+        except (OSError, yaml.YAMLError, AttributeError):
+            pass
     language = parse_language(
         io.ask(f"Digest language / Langue du digest [{default}]:"), default)
     msgs = catalog(language, llm, paths.data_dir / "i18n")
@@ -683,7 +792,14 @@ def _configure(paths: Paths, profile_name: str | None, llm_spec: str | None, io,
     if profile_name:
         reader_file = paths.profile_dir(profile_name) / READER_FILE
         if reader_file.is_file():
-            existing = yaml.safe_load(reader_file.read_text(encoding="utf-8")) or None
+            try:
+                existing = yaml.safe_load(reader_file.read_text(encoding="utf-8")) or None
+            except yaml.YAMLError as e:
+                io.say(f"❌ {reader_file}: cannot be read ({e}). Fix it, or move it away to "
+                       f"start this profile's brief from scratch.")
+                return 1
+            if not isinstance(existing, dict):
+                existing = None
 
     interview = Interview(llm=llm, io=io, language=language, msgs=msgs)
     try:
@@ -695,20 +811,22 @@ def _configure(paths: Paths, profile_name: str | None, llm_spec: str | None, io,
     if draft is None:
         return 1
 
-    # 3. Where to save it
-    if not profile_name:
-        profile_name = slugify(io.ask(msgs["profile_name"].format(default=draft["slug"]))
-                               or draft["slug"])
+    # 3. Where to save it. A name already taken is asked again, never a cancelled
+    # interview: the answers are worth more than the name (review, 2026-12-03)
+    while not profile_name:
+        name = slugify(io.ask(msgs["profile_name"].format(default=draft["slug"]))
+                       or draft["slug"])
+        if (paths.profile_dir(name) / READER_FILE).is_file() and not is_yes(
+                io.ask(msgs["profile_exists"].format(name=name)), msgs):
+            continue
+        profile_name = name
     profile_dir = paths.profile_dir(profile_name)
-    if (profile_dir / READER_FILE).is_file() and existing is None:
-        if not io.ask(msgs["profile_exists"].format(name=profile_name)).lower().startswith(
-                msgs["yes"].lower()):
-            io.say(msgs["cancelled"])
-            return 1
     recipient = None
     smtp = (settings.get("delivery") or {}).get("method") == "smtp"
     if smtp and not (profile_dir / "profile.yaml").is_file():
-        recipient = io.ask(msgs["recipient"]) or None
+        # required by load_profile with smtp: asked until it looks like an address
+        while "@" not in (recipient or ""):
+            recipient = io.ask(msgs["recipient"]).strip()
 
     try:
         written = write_profile(profile_dir, draft, language, recipient)
