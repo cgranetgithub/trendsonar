@@ -246,6 +246,7 @@ def _checkable(raw: str) -> bool:
 
 
 ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+SHORT_YEAR_RANGE = re.compile(r"\b\d{4}[-–/]\d{2}\b")          # "FY2025-26", "2025/26"
 RANGE_DASH = re.compile(r"(?<![\w.])(\d+(?:[.,]\d+)?)\s*[-–]\s*(?=\d)")
 
 
@@ -254,16 +255,31 @@ def figures_not_in(text: str, source: str) -> list[str]:
     The checkable numbers of `text` (same rules as the digest check: no dates, years or
     small integers) that cannot be found in `source`, under any of its writings. Used on the
     per-article summaries of the trend digest (2026-12-03): a figure the summariser wrote
-    that the article does not contain is invented or merged from several measurements.
+    that the article does not contain was invented, rounded or computed.
     Pure function.
+
+    What it does NOT catch: figures that all exist in the article but were merged across
+    subjects ("78-122 tok/s for the 27B models" when 78 and 122 are two models' own
+    measurements). Only the summary prompt guards against that. Known false positives
+    (cost: one more summary call): numbers written in words in the article ("twelve"),
+    scaled units ("1.5 million" for "1,500,000"), a model version only present as a slug
+    ("opus-4-5").
     """
     known = _article_values(source)
-    cleaned = DATE_IN_WORDS.sub(" ", ISO_DATE.sub(" ", text or ""))
-    # Unlike the digest check, a range is checked: "78-122 tok/s" merged from two models'
-    # measurements is the very defect this is for (DIGEST_NUMBER skips "78-" and "-122")
+    cleaned = DATE_IN_WORDS.sub(" ", SHORT_YEAR_RANGE.sub(" ", ISO_DATE.sub(" ", text or "")))
+    # Unlike the digest check, both ends of a range are checked: DIGEST_NUMBER skips "78-"
+    # and "-122", so a range end the article does not hold would pass unseen
     cleaned = RANGE_DASH.sub(r"\1 to ", cleaned)
     numbers = [m.group(1) for m in DIGEST_NUMBER.finditer(cleaned) if _checkable(m.group(1))]
-    return list(dict.fromkeys(raw for raw in numbers if not (_values(raw) & known)))
+
+    def found(raw: str) -> bool:
+        if _values(raw) & known:
+            return True
+        # "Ollama 0.12" for "v0.12.3": the article side reads "0.12.3" as 123
+        return bool(re.fullmatch(r"\d+\.\d+", raw)
+                    and re.search(rf"(?<![\d.]){re.escape(raw)}\.\d", source or ""))
+
+    return list(dict.fromkeys(raw for raw in numbers if not found(raw)))
 
 
 def check_figures(digest_md: str, corpus: list,

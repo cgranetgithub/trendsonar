@@ -523,3 +523,11 @@ def test_figures_not_in_flags_merged_ranges_and_ignores_years():
     assert figures_not_in("The models ran at 78-125 tok/s.", article) == ["125"]
     assert figures_not_in("Qwen3.8-27B, measured on 2026-11-30.", article) == []
     assert figures_not_in("Released in 2027 with 3 variants.", article) == []
+
+
+
+def test_figures_not_in_accepts_truncated_versions_and_short_year_ranges():
+    from trendsonar.nodes.grounding import figures_not_in
+    article = "Ollama v0.12.3 shipped. Revenue for FY2025-26 rose. It ran at 41.3 tok/s."
+    assert figures_not_in("Ollama 0.12 runs it at 41.3 tok/s in FY2025-26.", article) == []
+    assert figures_not_in("Ollama 0.13 runs it.", article) == ["0.13"]

@@ -288,16 +288,19 @@ def make_trend_digest_node(profile: dict):
         try:
             prose, raw_passages = split_summary(
                 summariser.invoke([HumanMessage(content=prompt)]).content)
+            passages = verified_sentences(raw_passages, full_text)
             unknown = figures_not_in(prose, source)
             if unknown:
                 summary_stats["retried"] += 1
                 retry = prompt + SUMMARY_RETRY.format(figures=", ".join(unknown))
                 prose, raw_passages = split_summary(
                     summariser.invoke([HumanMessage(content=retry)]).content)
+                # Both answers' verified passages count: they are checked word for word
+                passages = list(dict.fromkeys(
+                    passages + verified_sentences(raw_passages, full_text)))[:8]
                 if figures_not_in(prose, source):
                     # Twice a figure the article does not hold: keep only what is checked
                     # word for word, which cannot invent anything
-                    summary_stats["passages_only"] += 1
                     prose = ""
         except Exception as e:
             # One failed summary must not cost the week its digest (review 2026-12-01):
@@ -305,11 +308,12 @@ def make_trend_digest_node(profile: dict):
             summary_errors.append(f"trend_digest: summary of '{article['title'][:60]}' "
                                   f"failed — {e}")
             return (article["full_text"] or "")[:1_200]
-        passages = verified_sentences(raw_passages, full_text)
         summary = compose_summary(prose, passages)
         if len(summary) < 200:               # unusable answer: never an empty article
             return (article["full_text"] or "")[:1_200]
         summary_stats["written"] += 1
+        if not prose:
+            summary_stats["passages_only"] += 1
         with sqlite3.connect(db_path) as conn:
             conn.execute("UPDATE articles_corpus SET digest_summary = ? WHERE id = ?",
                          (SUMMARY_TAG + summary, article["id"]))

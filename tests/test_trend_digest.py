@@ -320,3 +320,35 @@ def test_a_v1_summary_in_the_cache_is_written_again(tmp_path, monkeypatch):
                     llm=ScriptedLLM([f"SUMMARY: {PROSE}\nPASSAGES:\n"]))
     assert "OLD V1" not in out["corpus"][0]["brief"]
     assert any(p.startswith("Summarise this article") for p in llm.prompts)
+
+
+
+def test_a_failed_retry_falls_back_without_caching(tmp_path, monkeypatch):
+    db = _one_article(tmp_path)
+
+    class FailingRetry(ScriptedLLM):
+        def invoke(self, messages):
+            if "NOT in the article" in messages[0].content:
+                raise ConnectionError("down")
+            return super().invoke(messages)
+
+    bad = f"SUMMARY: The 27B models ran at 78-125 tok/s. {'p' * 200}\nPASSAGES:\n"
+    out, _ = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}],
+                  llm=FailingRetry([bad]))
+    assert out["corpus"][0]["brief"] == ARTICLE[:1_200] and out["digest_md"]
+    assert any("summary of 'Title a' failed" in e for e in out["errors"])
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT digest_summary FROM articles_corpus").fetchone()[0] is None
+
+
+def test_too_short_passages_fall_back_without_caching(tmp_path, monkeypatch):
+    db = _one_article(tmp_path)
+    bad = (f"SUMMARY: The models ran at 78-125 tok/s. {'p' * 200}\nPASSAGES:\n"
+           "Raon-1 mini reached 122 tok/s on the same card.")
+    out, _ = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}],
+                  llm=ScriptedLLM([bad, bad]))
+    assert out["corpus"][0]["brief"] == ARTICLE[:1_200]
+    assert not any("reduced to verbatim" in e["summary"] and "1 reduced" in e["summary"]
+                   for e in out["run_log"])
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT digest_summary FROM articles_corpus").fetchone()[0] is None
