@@ -1040,7 +1040,8 @@ def test_the_judge_reads_the_dossier_and_rates_clarity():
     assert "The writer's dossier, shown to the reader under the review" in p
     assert "claim → [1], probable" in p and '"clarity": 0' in p
     assert "six criteria" in p and "`clarity` is not part of it" in p
-    assert "dossier" not in _build_audit_prompt("d", CORPUS).split("## How this review")[0]
+    head = _build_audit_prompt("d", CORPUS).split("## How this review")[0]
+    assert "<dossier>" not in head and "produced no dossier" in head
 
 
 def test_clarity_is_stored_and_old_tables_are_migrated(tmp_path):
@@ -1056,3 +1057,31 @@ def test_clarity_is_stored_and_old_tables_are_migrated(tmp_path):
     save_audit(db, "2026-12-03", "p", "m", {**VERDICT, "clarity": 8}, 1, 1, 0.0)
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT clarity FROM digest_audits").fetchone()[0] == 8
+
+
+def test_the_node_passes_the_dossier_to_the_judge(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TRENDSONAR_HOME", str(tmp_path))
+    seen = {}
+
+    def spy(system, prompt, cfg):
+        seen["prompt"] = prompt
+        return _response(VERDICT), 1, 1, 0
+
+    state = {**_state(), "dossier_md": "### Sujet\n- claim → [1], probable"}
+    make_audit_node(_profile(tmp_path), run_audit=spy)(state)
+    assert "claim → [1], probable" in seen["prompt"]
+    make_audit_node(_profile(tmp_path), run_audit=spy)(_state())
+    assert "produced no dossier" in seen["prompt"]
+
+
+def test_a_reply_rating_only_clarity_is_unusable():
+    from trendsonar.nodes.audit import _parse_audit
+    assert _parse_audit('```json\n{"clarity": 7}\n```') is None
+    parsed = _parse_audit(_response(VERDICT, after='\n{"clarity": 7}'))
+    assert parsed is not None and parsed["overall"] == VERDICT["overall"]
+
+
+def test_clarity_is_said_to_be_outside_the_overall_rating():
+    h = _render_audit({**VERDICT, "clarity": 8}, {})
+    assert "not in the overall rating" in h

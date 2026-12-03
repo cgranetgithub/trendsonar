@@ -97,7 +97,8 @@ You have two missions.
 
 1. Judge whether the review can be trusted. Not whether it is pleasant to read. Be precise \
 and demanding; quote verbatim the passages you challenge. A high score must be earned: if \
-everything is correct but bland, say so. If a claim cannot be verified in the corpus \
+everything is correct but bland, say so. (Clarity for a new reader is rated separately, \
+as its own criterion, and never counts in how far the review can be trusted.) If a claim cannot be verified in the corpus \
 provided, it is a grounding defect, even if it happens to be true. Articles marked "read in \
 full" come with their text (long ones are truncated, which is stated); articles marked "NOT \
 read in full" were only available to the review through their RSS summary, so the review may \
@@ -189,7 +190,7 @@ def _trend_steps(filter_model: str, writer_model: str, summary_focus: str = "") 
   It answers with a LETTER for a new reader (fact, context, why it is a trend, why it
   matters; deliberately no source counts or "single source" notes in the prose) and a
   DOSSIER the reader sees under it (claims → articles, confidence, set aside), given to you
-  after the review.
+  after the review when the writer produced one.
   The corpus below shows, per article, that summary and the full text: judge whether a
   defect comes from the summary or from the writing.
 - Context: before writing, background pages are searched for the likely subjects (SearXNG,
@@ -333,7 +334,8 @@ def _build_audit_prompt(digest_md: str, corpus: list, context: str = "",
         f"on and whether its confidence is honest; a caveat that changes how far a fact goes "
         f"is still missing from the letter if it is only here, but say so as such, not as "
         f"\"removed\".\n\n<dossier>\n{dossier.strip()}\n</dossier>\n"
-        if dossier.strip() else "")
+        if dossier.strip() else
+        "\n(The writer produced no dossier for this review: judge the letter alone.)\n")
     language_rule = (
         f"\nWrite every text value of the JSON in {language}, the language of the review "
         f"you are reading. Keep the JSON keys and the enumerated values (severity, stage, "
@@ -422,6 +424,9 @@ that did not flag it), "hypothesis" otherwise.
 # ═══════════════════════════════════════════════════════════════════════════════
 
 _SCORE_KEYS = [key for key, _, _ in CRITERIA] + ["overall"]
+# What makes an answer usable: a rating of TRUST. A reply rating only clarity (or a stray
+# {"clarity": n} after the main block) says nothing on whether the digest can be trusted.
+_TRUST_KEYS = [k for k in _SCORE_KEYS if k != "clarity"]
 
 
 def _last_json_object(text: str) -> dict | None:
@@ -447,7 +452,7 @@ def _last_json_object(text: str) -> dict | None:
         # A NUMERIC rating is required, not just the presence of the key: the
         # `justifications` block carries exactly the same keys, with sentences as values.
         # Without this guard, it would pass for the verdict, since it comes after it.
-        if isinstance(obj, dict) and any(_is_rating(obj.get(c)) for c in _SCORE_KEYS):
+        if isinstance(obj, dict) and any(_is_rating(obj.get(c)) for c in _TRUST_KEYS):
             found = obj
     return found
 
@@ -481,8 +486,8 @@ def _parse_audit(content: str | None) -> dict | None:
         return max(0.0, min(10.0, float(v))) if _is_rating(v) else None
 
     scores = {key: rating(key) for key in _SCORE_KEYS}
-    if all(v is None for v in scores.values()):
-        return None  # no readable rating: the response is worthless
+    if all(scores[k] is None for k in _TRUST_KEYS):
+        return None  # no readable rating of trust: the response is worthless
 
     def text(v) -> str:
         # A model that answers an item as an object instead of a string: join its values
@@ -757,8 +762,13 @@ def _render_audit(result: dict, meta: dict, t: dict | None = None) -> str:
         rating = result.get(key)
         background = "background:#faf7f0;" if i % 2 else ""
         why = (criteria.get(key) or {}).get("why") or (result.get("justifications") or {}).get(key, "")
+        label = _label(t, 'crit_' + key)
+        if key == "clarity":
+            # not part of the overall rating above: said, or 8/10 next to 4/10 reads as a
+            # contradiction
+            label += f" <span style='color:#888'>({_label(t, 'au_not_in_overall')})</span>"
         rows.append(
-            f"<tr><td style='{td};{background}'>{_label(t, 'crit_' + key)}</td>"
+            f"<tr><td style='{td};{background}'>{label}</td>"
             f"<td style='{td_rating};{background}'>{'—' if rating is None else f'{rating:.0f}'} "
             f"<span style='color:{_AMBER_TITLE}'>{_bar(rating, 10)}</span></td>"
             f"<td style='{td};{background}color:#666'>{_esc(why)}</td></tr>"

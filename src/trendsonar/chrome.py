@@ -120,6 +120,7 @@ CHROME_EN = {
     "au_read_first": "To read first",
     "au_criterion": "Criterion",
     "au_rating": "Rating",
+    "au_not_in_overall": "not in the overall rating",
     "au_why_rating": "Why this rating",
     "au_pointer": "Full audit report — strengths, defects, biases, diagnosis of the "
                   "pipeline — at the bottom of this email.",
@@ -264,6 +265,7 @@ CHROME_FR = {
     "au_read_first": "À lire en premier",
     "au_criterion": "Critère",
     "au_rating": "Note",
+    "au_not_in_overall": "hors note globale",
     "au_why_rating": "Pourquoi cette note",
     "au_pointer": "Rapport d'audit complet — points forts, défauts, biais, diagnostic du "
                   "pipeline — en bas de ce message.",

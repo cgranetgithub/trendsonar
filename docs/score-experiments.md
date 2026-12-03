@@ -16,7 +16,7 @@ digests with their audit, keep what raises the scores, revert what does not, and
   measured twice on unchanged code, same day, same corpus: `business` went from 5 to 4 overall
   with no change at all. One point is noise.
 - **Decision rule.** A change is kept when the sum of the two overall scores beats the best
-  baseline sum (10) **and** the mean of the five criteria over both profiles does not drop
+  baseline sum (10) **and** the mean of the five trust criteria (clarity, added on 2026-12-03, excluded) over both profiles does not drop
   below the baseline mean (5.3). Anything else is reverted.
 - **Caches.** Briefs and full texts are cached in each profile's database. A change to the
   brief clears the briefs of both profiles before the run; a reverted change restores the

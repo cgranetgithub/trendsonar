@@ -131,13 +131,18 @@ def format_profile(profile: str, audits: list[dict], details: bool = False) -> s
     if covered:
         cost_text += f" · covered by the Claude subscription (API list price): ${covered:.2f}"
     lines.append(f"overall trend: {trend(audits)} · {cost_text}")
+    # Trust criteria only: clarity (a style score) must not rank ahead of trust defects in
+    # the report /audit-review starts from; it gets its own line
     weakest = sorted(
-        ((k, _mean([a.get(k) for a in audits])) for k in keys),
+        ((k, _mean([a.get(k) for a in audits])) for k in keys if k != "clarity"),
         key=lambda kv: (kv[1] is None, kv[1] if kv[1] is not None else 0),
     )
     if weakest and weakest[0][1] is not None:
         lines.append("weakest criteria on average: " + ", ".join(
             f"{k} {m:.1f}" for k, m in weakest[:2] if m is not None))
+    clarity = _mean([a.get("clarity") for a in audits])
+    if clarity is not None:
+        lines.append(f"clarity for a new reader (not in overall): {clarity:.1f} on average")
 
     if details:
         for a in audits:
