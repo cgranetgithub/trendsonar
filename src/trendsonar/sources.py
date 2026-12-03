@@ -31,6 +31,7 @@ ranking sources by what they brought, retiring silent ones.
 
 import json
 import re
+import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -45,9 +46,9 @@ import yaml
 
 from trendsonar.configure import ask_model, is_yes
 from trendsonar.llm import clean_json
-from trendsonar.nodes.collect import FEED_HEADERS, _parse_date
+from trendsonar.nodes.collect import FEED_HEADERS
 from trendsonar.nodes.fulltext import UnsafeURL, _check_request
-from trendsonar.nodes.search import fetch_query, host_of, parse_results
+from trendsonar.nodes.search import MULTI_TENANT_HOSTS, fetch_query, host_of, parse_results
 
 SILENT_AFTER_DAYS = 90       # a feed with nothing newer is dead for a weekly watch
 PREVIEW_TITLES = 5
@@ -68,7 +69,7 @@ sources come back to over weeks. The reader is described below.
 READER BRIEF
 {brief}
 
-List {count} outlets that publish regularly (several times a month) on what this reader
+List up to {count} outlets that publish regularly (several times a month) on what this reader
 looks for. Mix kinds: specialist press, general press sections, specialist sites and blogs
 written by practitioners, institutions and agencies, research groups. Prefer outlets that
 do their own reporting or analysis over aggregators; prefer outlets in {language} and in
@@ -170,10 +171,30 @@ def _parse_feed(content: bytes):
     return feed if feed.entries else None
 
 
+def _entry_date(entry) -> str:
+    """
+    The entry's own publication (or update) date as YYYY-MM-DD, or "" when it has none.
+    Not collect._parse_date: that one falls back to NOW, which made an undated feed dead
+    for years look fresh and printed today's date on every title (review, 2026-12-03).
+    """
+    for key in ("published_parsed", "updated_parsed"):
+        parsed = entry.get(key)
+        if parsed:
+            try:
+                return datetime(*parsed[:3]).strftime("%Y-%m-%d")
+            except (TypeError, ValueError):
+                continue
+    return ""
+
+
 def _preview(feed) -> tuple[list, str]:
-    """The newest entries as (date, title), newest first, and the newest date."""
-    dated = sorted(((_parse_date(e)[:10], (e.get("title") or "").strip()) for e in feed.entries),
-                   reverse=True)
+    """
+    The newest DATED entries as (date, title), newest first, and the newest date ("" when
+    no entry is dated). Undated entries are left out: a feed without dates cannot show
+    that it is alive, and its articles would be counted on their collection date.
+    """
+    dated = sorted(((d, (e.get("title") or "").strip()) for e in feed.entries
+                    if (d := _entry_date(e))), reverse=True)
     titles = [(d, t) for d, t in dated if t][:PREVIEW_TITLES]
     return titles, (dated[0][0] if dated else "")
 
@@ -207,7 +228,9 @@ def check_source(client: httpx.Client, name: str, url: str, why: str = "",
                     if feed:
                         feed_url = str(r.url)
                         break
-            except httpx.HTTPError:
+            except Exception:
+                # a feed link to localhost (misconfigured WordPress), a feed:// URL, a dead
+                # old feed host: skip that candidate, keep trying the others
                 continue
         if not feed:
             result.error = ("no feed found" if response.status_code < 400
@@ -219,7 +242,8 @@ def check_source(client: httpx.Client, name: str, url: str, why: str = "",
                          if (e.get("title") or "").strip()]
         if not result.newest or (today - datetime.fromisoformat(result.newest)
                                  .replace(tzinfo=timezone.utc)).days > SILENT_AFTER_DAYS:
-            result.error = f"silent since {result.newest or 'ever'}"
+            result.error = (f"silent since {result.newest}" if result.newest
+                            else "no publication dates in the feed")
     except UnsafeURL as e:
         result.error = f"refused: {e}"
     except (httpx.HTTPError, ValueError) as e:
@@ -232,10 +256,14 @@ def check_source(client: httpx.Client, name: str, url: str, why: str = "",
     return result
 
 
-def http_client() -> httpx.Client:
-    """Feed headers, redirects followed, the public-address guard on every hop."""
+def http_client(transport: httpx.BaseTransport | None = None) -> httpx.Client:
+    """
+    Feed headers, redirects followed, the public-address guard on every hop. Every URL
+    here is third-party (model, search result, feed link): never fetch one without the
+    guard. `transport` is for tests only.
+    """
     return httpx.Client(headers=FEED_HEADERS, timeout=CHECK_TIMEOUT_S, follow_redirects=True,
-                        event_hooks={"request": [_check_request]})
+                        event_hooks={"request": [_check_request]}, transport=transport)
 
 
 def check_all(outlets: list[dict], client: httpx.Client | None = None) -> list[SourceCheck]:
@@ -350,9 +378,12 @@ def judge_relevance(llm, brief: dict, checks: list[SourceCheck], language: str) 
         if not isinstance(v, dict):
             continue
         try:
-            check = checks[int(v.get("n")) - 1]
-        except (TypeError, ValueError, IndexError):
+            n = int(v.get("n"))
+        except (TypeError, ValueError):
             continue
+        if not 1 <= n <= len(checks):          # n=0 would silently mark the LAST source
+            continue
+        check = checks[n - 1]
         relevant = v.get("relevant")
         if relevant is False or (isinstance(relevant, str)
                                  and relevant.strip().lower() in ("false", "no")):
@@ -361,15 +392,30 @@ def judge_relevance(llm, brief: dict, checks: list[SourceCheck], language: str) 
 
 # ── sources.yaml ─────────────────────────────────────────────────────────────
 
-def merge_sources(path: Path, feeds: list[dict], queries: list[str]) -> dict:
+def load_sources(path: Path) -> dict:
     """
-    The content of sources.yaml after adding `feeds` and `queries`: an existing file keeps
-    its feeds and queries, a feed URL already there is not added twice. Pure apart from
-    reading `path`.
+    The current sources.yaml as a dict ({} when absent). Raises ValueError when the file is
+    not readable YAML or not a mapping: the step then changes nothing.
     """
-    current = {}
-    if path.is_file():
+    if not path.is_file():
+        return {}
+    try:
         current = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (yaml.YAMLError, OSError) as e:
+        raise ValueError(str(e).splitlines()[0]) from e
+    if not isinstance(current, dict) or not isinstance(current.get("feeds") or [], list):
+        raise ValueError("expected a mapping with a `feeds` list")
+    return current
+
+
+def merge_sources(current: dict, feeds: list[dict], queries: list[str]) -> dict:
+    """
+    The content of sources.yaml after adding `feeds` and `queries` to `current` (pure): its
+    feeds and keys are kept, a feed URL already there is not added twice. Queries are added
+    only when the file has none — the user's own queries are not diluted by a model's new
+    wording on every run (review, 2026-12-03; CLAUDE.md asks for 3 to 5).
+    """
+    current = dict(current)
     existing = list(current.get("feeds") or [])
     urls = {f.get("url") for f in existing if isinstance(f, dict)}
     for f in feeds:
@@ -377,24 +423,40 @@ def merge_sources(path: Path, feeds: list[dict], queries: list[str]) -> dict:
             existing.append({"name": f["name"], "url": f["url"]})
             urls.add(f["url"])
     current["feeds"] = existing
-    old_queries = list(current.get("search_queries") or [])
-    current["search_queries"] = old_queries + [q for q in queries if q not in old_queries]
-    if not current["search_queries"]:
-        del current["search_queries"]
+    if not current.get("search_queries") and queries:
+        current["search_queries"] = list(dict.fromkeys(queries))
     return current
 
 
 def write_sources(path: Path, content: dict) -> None:
+    """
+    Writes sources.yaml atomically. An existing file is kept first as sources.yaml.bak:
+    the YAML dump drops its comments, which a hand-curated file is full of.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump(content, allow_unicode=True, sort_keys=False, width=100),
-                    encoding="utf-8")
+    if path.is_file():
+        shutil.copy2(path, path.with_name(path.name + ".bak"))
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(yaml.safe_dump(content, allow_unicode=True, sort_keys=False, width=100),
+                   encoding="utf-8")
+    tmp.replace(path)
 
 
 # ── the interactive step ─────────────────────────────────────────────────────
 
 def _site_name(url: str) -> str:
-    host = urlsplit(url).hostname or url
-    return host.removeprefix("www.")
+    return host_of(url) or url
+
+
+def _shared_host(host: str) -> bool:
+    """A host many outlets publish on (Substack, Medium…): never a duplicate by host alone."""
+    return any(host == t or host.endswith("." + t) for t in MULTI_TENANT_HOSTS)
+
+
+def _as_url(answer: str) -> str:
+    """What the user pasted as a URL: "example.com:8080/feed" gets its https:// too."""
+    answer = answer.strip()
+    return answer if re.match(r"^https?://", answer, re.I) else "https://" + answer
 
 
 def choose_sources(llm, io, msgs: dict, brief: dict, language: str, profile_dir: Path,
@@ -404,19 +466,51 @@ def choose_sources(llm, io, msgs: dict, brief: dict, language: str, profile_dir:
     Runs the sources step and writes sources.yaml. Returns the number of feeds accepted.
     `checker(outlets) -> [SourceCheck]` and `searcher` are injected for tests; search is
     used only when `search_cfg` is given with `enabled: true`.
+
+    Ctrl-D (or Ctrl-C) during the step ends it like an empty answer: the sources already
+    kept are written — it is a natural way to finish, and the brief is already saved.
     """
     path = profile_dir / "sources.yaml"
-    seen: list[str] = []
-    if path.is_file():
-        current = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        seen = [f.get("name", "") for f in current.get("feeds") or [] if isinstance(f, dict)]
-    seen_hosts = {host_of(f.get("url", "")) for f in
-                  (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("feeds") or []
-                  if isinstance(f, dict)} if path.is_file() else set()
+    try:
+        current = load_sources(path)
+    except ValueError as e:
+        io.say(msgs["sources_unreadable"].format(path=path, error=e))
+        return 0
+    feeds_now = [f for f in current.get("feeds") or [] if isinstance(f, dict)]
+    seen: list[str] = [str(f.get("name", "")) for f in feeds_now]
+    seen_hosts = {h for f in feeds_now
+                  if (h := host_of(str(f.get("url", "")))) and not _shared_host(h)}
     accepted: list[dict] = []
     queries: list[str] = []
-    round_no = 0
+    try:
+        queries = _choose(llm, io, msgs, brief, language, checker, search_cfg, searcher,
+                          seen, seen_hosts, accepted)
+    except (EOFError, KeyboardInterrupt):
+        io.say("")
 
+    if not accepted and not current:
+        io.say(msgs["sources_none"])
+        return 0
+    content = merge_sources(current, accepted, queries)
+    if content != current:
+        write_sources(path, content)
+        io.say(msgs["saved"].format(path=path))
+        if content.get("search_queries") != current.get("search_queries"):
+            io.say(msgs["sources_queries"].format(
+                queries=" · ".join(content["search_queries"])))
+    if len(content["feeds"]) < min_sources:
+        io.say(msgs["sources_few"].format(count=len(content["feeds"]), min=min_sources))
+    return len(accepted)
+
+
+def _choose(llm, io, msgs, brief, language, checker, search_cfg, searcher,
+            seen: list, seen_hosts: set, accepted: list) -> list[str]:
+    """
+    The interactive part of choose_sources: fills `accepted` as the user keeps sources (so
+    an interruption keeps them) and returns the search queries of the first proposal.
+    """
+    queries: list[str] = []
+    round_no = 0
     io.say("")
     io.say(msgs["sources_intro"])
     while True:
@@ -445,7 +539,8 @@ def choose_sources(llm, io, msgs: dict, brief: dict, language: str, profile_dir:
             if o["name"] in seen or (host and host in seen_hosts):
                 continue
             seen.append(o["name"])
-            seen_hosts.add(host)
+            if host and not _shared_host(host):
+                seen_hosts.add(host)
             fresh.append(o)
         checks = checker(fresh) if fresh else []
         verified = [c for c in checks if c.ok]
@@ -464,27 +559,17 @@ def choose_sources(llm, io, msgs: dict, brief: dict, language: str, profile_dir:
 
     # sites the user already reads
     while True:
-        url = io.ask(msgs["sources_own"]).strip()
-        if not url:
+        answer = io.ask(msgs["sources_own"]).strip()
+        if not answer:
             break
-        if not urlsplit(url).scheme:
-            url = "https://" + url
+        url = _as_url(answer)
         check = checker([{"name": _site_name(url), "url": url, "why": ""}])[0]
         if not check.ok:
             io.say(msgs["sources_failed"].format(url=url, error=check.error))
             continue
         if _offer(io, msgs, check):
             accepted.append({"name": check.name, "url": check.feed_url})
-
-    if not accepted and not path.is_file():
-        io.say(msgs["sources_none"])
-        return 0
-    content = merge_sources(path, accepted, queries)
-    write_sources(path, content)
-    io.say(msgs["saved"].format(path=path))
-    if len(content["feeds"]) < min_sources:
-        io.say(msgs["sources_few"].format(count=len(content["feeds"]), min=min_sources))
-    return len(accepted)
+    return queries
 
 
 def _offer(io, msgs: dict, check: SourceCheck) -> bool:

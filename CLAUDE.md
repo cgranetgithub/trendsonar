@@ -415,7 +415,14 @@ technical centre) — 7 working feeds out of 40. A first relevance prompt ("does
 what this reader looks for?") refused 4 of 4 real energy outlets on five titles each; the
 current one still doubts general outlets (Le Monde, Carbon Brief), hence "shown, default
 no" rather than hidden. A domain the model invents raises `socket.gaierror` inside the
-guard hook, outside httpx: `check_source` catches everything.
+guard hook, outside httpx: `check_source` catches everything, and a bad candidate link
+only skips that candidate. Review of 2026-12-03: freshness reads the entry's own dates
+(`_entry_date`), never `collect._parse_date`, which falls back to now (an undated dead feed
+passed as fresh and showed today's date on every title); search queries are written only
+when the file has none (each run used to append 3-5 new wordings); an existing file is
+kept as `sources.yaml.bak` and not rewritten when nothing changed; an unreadable one is
+left alone; Ctrl-D keeps the sources already chosen; `http_client()` is tested with its
+own guard (a redirect to 127.0.0.1 is refused).
 
 ## Optional features: accounts and regulatory
 

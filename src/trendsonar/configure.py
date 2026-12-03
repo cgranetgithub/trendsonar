@@ -222,6 +222,9 @@ MESSAGES_EN = {
     "sources_few": "Only {count} sources: a trend needs at least {min} independent sources, "
                    "add more (`trendsonar configure --profile <name> --sources`).",
     "sources_add": "Add sources to this profile? (y/N)",
+    "sources_unreadable": "{path} cannot be read ({error}). Fix it by hand; nothing was "
+                          "changed.",
+    "sources_queries": "Search queries written (used when search is on): {queries}",
     "next_sources": "Next step: the sources. Add the RSS feeds of this watch to {path} "
                     "(see docs/writing-a-profile.md), then run `trendsonar check --profile "
                     "{name}`.",
@@ -289,6 +292,10 @@ MESSAGES_FR = {
                    "indépendantes, ajoutes-en (`trendsonar configure --profile <nom> "
                    "--sources`).",
     "sources_add": "Ajouter des sources à ce profil ? (o/N)",
+    "sources_unreadable": "{path} est illisible ({error}). Corrige-le à la main ; rien n'a "
+                          "été modifié.",
+    "sources_queries": "Requêtes de recherche écrites (utilisées si la recherche est "
+                       "active) : {queries}",
     "next_sources": "Étape suivante : les sources. Ajoute les flux RSS de cette veille dans "
                     "{path} (voir docs/writing-a-profile.md), puis lance `trendsonar check "
                     "--profile {name}`.",
@@ -789,7 +796,10 @@ def write_profile(profile_dir: Path, draft: dict, language: str,
 
 def configure(paths: Paths, profile_name: str | None = None, llm_spec: str | None = None,
               io=None, llm=None, sources_only: bool = False, checker=None) -> int:
-    """`trendsonar configure`. Exit code 0 when a profile was saved, 1 otherwise."""
+    """
+    `trendsonar configure`. Exit code 0 when a profile was saved (with `--sources`: when
+    the profile has a sources.yaml), 1 otherwise.
+    """
     io = io or ConsoleIO()
     try:
         return _configure(paths, profile_name, llm_spec, io, llm, sources_only, checker)
@@ -884,17 +894,26 @@ def _configure(paths: Paths, profile_name: str | None, llm_spec: str | None, io,
         io.say(msgs["saved"].format(path=path))
 
     # 4. The sources: proposed for a new profile, offered for one that has some already
+    # The brief is saved from here on: an interruption must not say "nothing was saved"
     has_sources = (profile_dir / "sources.yaml").is_file()
-    if has_sources and not is_yes(io.ask(msgs["sources_add"]), msgs):
-        io.say(msgs["next_check"].format(name=profile_name))
+    try:
+        if has_sources and not is_yes(io.ask(msgs["sources_add"]), msgs):
+            io.say(msgs["next_check"].format(name=profile_name))
+            return 0
+    except (EOFError, KeyboardInterrupt):
+        io.say("")
         return 0
-    return _sources_step(llm, io, msgs, clean_brief(draft), language, settings, profile_dir,
-                         profile_name, checker)
+    _sources_step(llm, io, msgs, clean_brief(draft), language, settings, profile_dir,
+                  profile_name, checker)
+    return 0
 
 
 def _sources_step(llm, io, msgs, brief, language, settings, profile_dir, profile_name,
                   checker) -> int:
-    """Runs choose_sources (trendsonar/sources.py) and says what to do next."""
+    """
+    Runs choose_sources (trendsonar/sources.py) and says what to do next. Returns 0 when
+    the profile has a sources.yaml afterwards, 1 otherwise (`--sources` exit code).
+    """
     from trendsonar.sources import check_all, choose_sources
     min_sources = (settings.get("pipeline") or {}).get("min_sources_per_trend", 3)
     choose_sources(llm, io, msgs, brief, language_name(language), profile_dir,
@@ -902,7 +921,6 @@ def _sources_step(llm, io, msgs, brief, language, settings, profile_dir, profile
                    search_cfg=settings.get("search") if checker is None else None)
     if (profile_dir / "sources.yaml").is_file():
         io.say(msgs["next_check"].format(name=profile_name))
-    else:
-        io.say(msgs["next_sources"].format(path=profile_dir / "sources.yaml",
-                                           name=profile_name))
-    return 0
+        return 0
+    io.say(msgs["next_sources"].format(path=profile_dir / "sources.yaml", name=profile_name))
+    return 1

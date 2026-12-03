@@ -447,3 +447,34 @@ def test_the_cli_knows_configure_sources():
     from trendsonar.main import build_parser
     args = build_parser().parse_args(["configure", "--profile", "x", "--sources"])
     assert args.sources is True
+
+
+def test_ctrl_d_in_the_sources_step_does_not_claim_nothing_was_saved(tmp_path):
+    """The brief is written before the sources step: an interruption there keeps it."""
+    paths = _home(tmp_path)
+    io = ScriptedIO("", "subject", "", "", "w")      # then Ctrl-D in the sources step
+    assert cf.configure(paths, io=io, llm=FakeLLM(assessment(8), NO_SOURCES),
+                        checker=lambda outlets: []) == 0
+    assert (paths.profile_dir("w") / "reader.yaml").is_file()
+    assert not any("nothing was saved" in line for line in io.said)
+
+
+def test_sources_only_exit_code_says_whether_the_profile_has_sources(tmp_path):
+    paths = _home(tmp_path)
+    folder = paths.profile_dir("p")
+    folder.mkdir(parents=True)
+    (folder / "reader.yaml").write_text(yaml.safe_dump(cf.clean_brief(FULL_BRIEF)))
+    one = json.dumps({"outlets": [{"name": "A", "url": "https://a.example"}],
+                      "search_queries": []})
+    feed = __import__("trendsonar.sources", fromlist=["SourceCheck"]).SourceCheck(
+        "A", "https://a.example", feed_url="https://a.example/feed",
+        titles=[("2026-12-01", "t")], newest="2026-12-01")
+    # nothing kept, no file → 1
+    assert cf.configure(paths, profile_name="p", io=ScriptedIO("", "n", "", ""),
+                        llm=FakeLLM(one), sources_only=True,
+                        checker=lambda outlets: [feed]) == 1
+    # A kept → sources.yaml written → 0
+    assert cf.configure(paths, profile_name="p", io=ScriptedIO("", "", "", ""),
+                        llm=FakeLLM(one), sources_only=True,
+                        checker=lambda outlets: [feed]) == 0
+    assert yaml.safe_load((folder / "sources.yaml").read_text())["feeds"][0]["name"] == "A"

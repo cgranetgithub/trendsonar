@@ -21,10 +21,12 @@ search engine is on (`search.enabled`), short headline-like queries find the sit
 about the subject now. Each candidate's feed is looked for (the page's feed link, then the
 usual paths), fetched through the same public-address check as the articles, and shown with
 its five latest titles: you keep it (Enter) or refuse it. A feed silent for 90 days is not
-shown. Feeds the model doubts are on your subject come last, with its reason, and Enter
-refuses them. You can paste the address of a site you already read, and ask for more
-proposals. `sources.yaml` gets the feeds you kept and 3 to 5 search queries; refining keeps
-the feeds already there. `trendsonar configure --profile NAME --sources` runs this step
+shown, nor a feed without publication dates (its articles could not be counted by week).
+Feeds the model doubts are on your subject come last, with its reason, and Enter refuses
+them. You can paste the address of a site you already read, and ask for more proposals;
+Ctrl-D ends the step and keeps what you chose. `sources.yaml` gets the feeds you kept and,
+if it has none yet, 3 to 5 search queries (shown); an existing file keeps its feeds and its
+own queries, and is saved first as `sources.yaml.bak` — rewriting it drops its comments. `trendsonar configure --profile NAME --sources` runs this step
 alone. Most candidates fail — measured on 2026-12-03, 7 working feeds out of 40 candidates
 (invented domains, sites without a feed, home pages refused to scripts): the step says so
 rather than inventing addresses. Check what it wrote against step 2 below; the outlets that

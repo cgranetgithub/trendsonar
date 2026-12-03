@@ -153,12 +153,111 @@ def test_merge_sources_keeps_the_existing_file_and_never_duplicates(tmp_path):
     path.write_text(yaml.safe_dump({"feeds": [{"name": "A", "url": "https://a/feed",
                                                "ignore_summary": True}],
                                     "search_queries": ["old"]}))
-    merged = src.merge_sources(path, [{"name": "A2", "url": "https://a/feed"},
-                                      {"name": "B", "url": "https://b/feed"}], ["old", "new"])
+    merged = src.merge_sources(src.load_sources(path),
+                               [{"name": "A2", "url": "https://a/feed"},
+                                {"name": "B", "url": "https://b/feed"}], ["old", "new"])
     assert merged["feeds"] == [{"name": "A", "url": "https://a/feed", "ignore_summary": True},
                                {"name": "B", "url": "https://b/feed"}]
-    assert merged["search_queries"] == ["old", "new"]
-    assert "search_queries" not in src.merge_sources(tmp_path / "none.yaml", [], [])
+    # the user's queries are never diluted by a new wording of the model
+    assert merged["search_queries"] == ["old"]
+    assert src.merge_sources({}, [], ["q1", "q1", "q2"])["search_queries"] == ["q1", "q2"]
+    assert "search_queries" not in src.merge_sources(src.load_sources(tmp_path / "no"), [], [])
+
+
+@pytest.mark.parametrize("text", ["feeds: [unclosed", "- a\n- list\n", "feeds: 3\n"])
+def test_an_unreadable_sources_file_is_left_alone(tmp_path, text):
+    path = tmp_path / "sources.yaml"
+    path.write_text(text)
+    io = ScriptedIO()
+    assert src.choose_sources(FakeLLM(), io, cf.MESSAGES_EN, {}, "English", tmp_path,
+                              checker=checker_from({})) == 0
+    assert path.read_text() == text
+    assert any("cannot be read" in line for line in io.said)
+
+
+def test_rewriting_keeps_a_backup_and_an_unchanged_file_is_not_rewritten(tmp_path):
+    path = tmp_path / "sources.yaml"
+    original = "# my notes\nfeeds:\n  - {name: A, url: 'https://a.example/feed'}\n" \
+               "search_queries: [mine]\n"
+    path.write_text(original)
+    llm = FakeLLM(json.dumps({"outlets": [], "search_queries": ["model"]}))
+    src.choose_sources(llm, ScriptedIO("", ""), cf.MESSAGES_EN, {}, "English", tmp_path,
+                       checker=checker_from({}))
+    assert path.read_text() == original                    # nothing kept: untouched
+    llm = FakeLLM(json.dumps({"outlets": [{"name": "B", "url": "https://b.example"}],
+                              "search_queries": ["model"]}))
+    src.choose_sources(llm, ScriptedIO("", "", ""), cf.MESSAGES_EN, {}, "English", tmp_path,
+                       checker=checker_from({"B": ok("B", "https://b.example/feed")}))
+    assert (tmp_path / "sources.yaml.bak").read_text() == original
+    assert yaml.safe_load(path.read_text())["search_queries"] == ["mine"]
+
+
+def test_ctrl_d_during_the_step_writes_the_sources_already_kept(tmp_path):
+    llm = FakeLLM(json.dumps({"outlets": [{"name": "A", "url": "https://a.example"}],
+                              "search_queries": ["q"]}))
+    io = ScriptedIO("")                      # keep A, then Ctrl-D at "more proposals?"
+    assert src.choose_sources(llm, io, cf.MESSAGES_EN, {}, "English", tmp_path,
+                              checker=checker_from({"A": ok("A", "https://a.example/feed")})) == 1
+    feeds = yaml.safe_load((tmp_path / "sources.yaml").read_text())["feeds"]
+    assert feeds == [{"name": "A", "url": "https://a.example/feed"}]
+
+
+def test_relevance_numbers_out_of_range_mark_nothing():
+    checks = [ok("A", "https://a/feed"), ok("B", "https://b/feed")]
+    llm = FakeLLM(relevance=json.dumps({"sources": [
+        {"n": 0, "relevant": False, "why": "zero"}, {"n": 3, "relevant": False, "why": "x"},
+        {"n": "two", "relevant": False}, {"n": 2, "relevant": False, "why": "museum"}]}))
+    src.judge_relevance(llm, {}, checks, "English")
+    assert [c.off_topic for c in checks] == ["", "museum"]
+
+
+def test_an_undated_feed_is_not_taken_for_a_fresh_one():
+    undated = (b'<?xml version="1.0"?><rss version="2.0"><channel><title>T</title>'
+               b'<item><title>Ancient</title><link>https://u.example/1</link></item>'
+               b'</channel></rss>')
+    client = client_for({"https://u.example/feed": (200, undated, "application/rss+xml")})
+    check = src.check_source(client, "U", "https://u.example/feed")   # real clock
+    assert not check.ok and check.error == "no publication dates in the feed"
+    mixed = (b'<?xml version="1.0"?><rss version="2.0"><channel><title>T</title>'
+             b'<item><title>Undated</title><link>https://m.example/1</link></item>'
+             b'<item><title>Old</title><link>https://m.example/2</link>'
+             b'<pubDate>Mon, 01 Jun 2026 10:00:00 GMT</pubDate></item></channel></rss>')
+    client = client_for({"https://m.example/feed": (200, mixed, "application/rss+xml")})
+    check = src.check_source(client, "M", "https://m.example/feed", today=TODAY)
+    assert check.error == "silent since 2026-06-01" and check.titles == [("2026-06-01", "Old")]
+
+
+def test_the_real_client_refuses_a_redirect_to_a_private_address():
+    """http_client() itself must carry the guard: no test-built hook here."""
+    def handler(request):
+        if request.url.host == "93.184.216.34":
+            return httpx.Response(302, headers={"location": "http://127.0.0.1:11434/feed"})
+        return httpx.Response(200, content=FRESH, headers={"content-type": "application/rss+xml"})
+    client = src.http_client(transport=httpx.MockTransport(handler))
+    check = src.check_source(client, "R", "https://93.184.216.34/", today=TODAY)
+    assert not check.ok and check.error.startswith("refused")
+
+
+def test_a_bad_candidate_link_does_not_stop_the_other_candidates():
+    page = b'<html><head><link rel="alternate" type="application/rss+xml" ' \
+           b'href="http://localhost/feed"></head></html>'
+
+    def handler(request):
+        if request.url.host == "localhost":
+            raise AssertionError("the guard must stop this before any connection")
+        if request.url.path == "/feed":
+            return httpx.Response(200, content=FRESH,
+                                  headers={"content-type": "application/rss+xml"})
+        return httpx.Response(200, content=page, headers={"content-type": "text/html"})
+    client = src.http_client(transport=httpx.MockTransport(handler))
+    check = src.check_source(client, "W", "https://93.184.216.34/", today=TODAY)
+    assert check.ok and check.feed_url == "https://93.184.216.34/feed"
+
+
+def test_pasted_addresses_get_a_scheme():
+    assert src._as_url("example.com:8080/feed") == "https://example.com:8080/feed"
+    assert src._as_url("HTTP://a.example") == "HTTP://a.example"
+    assert src._site_name("https://[bad") == "https://[bad"
 
 
 # ── the interactive step ─────────────────────────────────────────────────────
