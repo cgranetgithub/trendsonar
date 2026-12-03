@@ -262,6 +262,9 @@ the same evening, after a mock-up he preferred to both.
   the article (`grounding.figures_not_in`) gets the summary asked once more, then reduced to
   its verified passages. Cached in `articles_corpus.digest_summary` with a `[summary v2]` tag
   (an untagged v1 summary is written again). The writer may quote only those passages.
+  With `summary.focus` in prompts.yaml the summariser is told what the reader looks for, to
+  choose among details after the article's own main point; the cache tag then carries a hash
+  of the focus.
 - **One synthesis call** with the profile's `synthesize.prompt` (tone, sections, and
   `{inventory}` / `{rankings}` when the profile has those features) and the continuity block
   of the previous digests. The articles placeholder receives a "counted signals" block first:

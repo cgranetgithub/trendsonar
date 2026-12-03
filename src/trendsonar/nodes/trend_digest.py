@@ -30,6 +30,7 @@ unchanged.
 """
 
 import datetime as dt
+import hashlib
 import re
 import sqlite3
 import time
@@ -92,7 +93,7 @@ claim, an independent measurement, an opinion or a news report. Rules:
   never one of your own, and never claim that a condition is absent.
 - Use only figures that appear in the article.
 
-PASSAGES: 3 to 6 sentences copied WORD FOR WORD from the article, one per line, in the
+{focus}PASSAGES: 3 to 6 sentences copied WORD FOR WORD from the article, one per line, in the
 article's language: first the sentences that carry measurements, then those that state a
 caveat or a condition, then the one that describes the key mechanism. Copy them exactly,
 never rephrase or translate: a passage not found word for word in the article is discarded.
@@ -105,15 +106,38 @@ Published: {published}
 
 {text}"""
 
+# Summary focus (2026-12-03). A 1,000-character summary of an article that tests five models
+# spent its budget on the article's headline and dropped what the local-ai reader looks
+# for (the model that runs under Ollama, in which format, with how much VRAM), in every
+# audited run. The profile says what its reader looks for (`summary.focus` in prompts.yaml)
+# and the summariser uses it to choose among DETAILS only: the article's own main point
+# comes first whatever its subject, so a fact nobody planned for is not dropped.
+FOCUS_BLOCK = """What this reader looks for: {focus}
+Use it only to choose among the details: first say what the article itself brings that is
+new, whatever its subject, above all when it is unexpected or outside this list; then, among
+the details, keep first those this reader looks for. An article about none of them still
+gets its main point summarised. Never list what the article does not give.
+
+"""
+
 # Asked once more when the prose holds a figure the article does not contain
 SUMMARY_RETRY = """
 
 Your previous answer wrote figures that are NOT in the article: {figures}. Write it again
 and use only figures that appear in the article, each attached to its own subject."""
 
-# Marks a v2 summary in the cache: a v1 summary (no tag) is written again on its next use
+# Marks a v2 summary in the cache: a v1 summary (no tag) is written again on its next use.
+# With a profile focus the tag carries a hash of it, so changing the focus rewrites the
+# summaries (summary_tag)
 SUMMARY_TAG = "[summary v2]\n"
 PASSAGES_HEADER = "Verbatim passages from the article:"
+
+
+def summary_tag(focus: str) -> str:
+    """Cache tag of a summary written with this focus ('' = none). Pure function."""
+    if not focus:
+        return SUMMARY_TAG
+    return f"[summary v2 focus {hashlib.sha256(focus.encode()).hexdigest()[:8]}]\n"
 
 
 def split_summary(answer: str) -> tuple[str, str]:
@@ -270,6 +294,11 @@ def make_trend_digest_node(profile: dict):
     summariser = chat_model(settings, "filter", temperature=0, reasoning=False,
                             num_ctx=16_384, num_predict=1_500)
 
+    # What the reader looks for, if the profile says it (prompts.yaml > summary.focus)
+    focus = ((profile["prompts"].get("summary") or {}).get("focus") or "").strip()
+    focus_block = FOCUS_BLOCK.format(focus=focus) if focus else ""
+    tag = summary_tag(focus)
+
     summary_errors: list = []
     # For the run log: summaries written this run, asked again for an unknown figure, and
     # reduced to their verified passages because the second answer still had one
@@ -278,12 +307,12 @@ def make_trend_digest_node(profile: dict):
     def summarise(article: dict) -> str:
         """The cached v2 summary, or a new one (stored). Falls back on the article's start."""
         cached = article.get("digest_summary") or ""
-        if cached.startswith(SUMMARY_TAG):
-            return cached[len(SUMMARY_TAG):]
+        if cached.startswith(tag):
+            return cached[len(tag):]
         full_text = (article["full_text"] or "")[:SUMMARY_INPUT_CHARS]
         source = f"{article['title']}\n{full_text}"
         prompt = SUMMARY_PROMPT.format(
-            title=article["title"], source=article["source"],
+            title=article["title"], source=article["source"], focus=focus_block,
             published=(article.get("published") or "")[:10], text=full_text)
         try:
             prose, raw_passages = split_summary(
@@ -316,7 +345,7 @@ def make_trend_digest_node(profile: dict):
             summary_stats["passages_only"] += 1
         with sqlite3.connect(db_path) as conn:
             conn.execute("UPDATE articles_corpus SET digest_summary = ? WHERE id = ?",
-                         (SUMMARY_TAG + summary, article["id"]))
+                         (tag + summary, article["id"]))
         return summary
 
     def build(signals: list, state: dict):

@@ -275,3 +275,62 @@ than on the score, which stays within noise:
 - Next lever: tell the summariser what the profile's reader looks for (a per-profile summary
   focus: runtimes, formats, VRAM, tok/s for local-ai), so a multi-topic article keeps the
   facts that matter to this reader.
+
+## Summary focus and longer summaries (2026-12-03) — what the summariser keeps
+
+**Question.** Summary v2 left one defect in every run: the summary of a five-model test kept
+the Japanese prompts and agent scores and dropped what the local-ai reader needs (Bonsai 2.5
+runs under Ollama in Q2_0, a 7.67 GB file, 12.7 GB of VRAM, the `:Q2_0` pull trap). Two
+explanations, tested side by side against the four v2 runs of the same day:
+
+- **A — summary focus.** The profile says what its reader looks for (`summary.focus`:
+  runtime, formats and file sizes, VRAM, tok/s and context, licence, practical traps), given
+  to the summariser as a priority among DETAILS: "first say what the article itself brings
+  that is new, whatever its subject, above all when it is unexpected or outside this list".
+  The maintainer's concern was that a focus list would drop a fact nobody planned for; the
+  wording puts the article's main point first, and the off-focus articles were checked.
+- **B — twice the room.** 1,400-2,000 characters of prose instead of 700-1,000, same rules.
+  Also the maintainer's question "should the writer get 64K instead of 32K": measured the
+  same day on the RTX 3090 Ti, qwen3.8:27b takes 17 GB at 32K (100% GPU, 58 tok/s), 18 GB at
+  64K (6% on the CPU, 49 tok/s on a short prompt), 20 GB at 128K (31% on the CPU) — its
+  hybrid attention keeps a KV cache on few layers. But the v2 writer prompt is ~32,000
+  characters for a 77,880-character budget at 32K: the context is not what limits the
+  summaries, their length rule is. B's prompts (~42,000 characters) still fit in 32K.
+
+Same protocol as summary v2 (Haiku 5.5 for every call, `local-ai`, copies of the same
+database, same run date, summary cache emptied), 3 runs each. "Five-model summary" = whether
+that article's summary names Q2_0 / 7.67 GB / 12.7 GB; "digest" = whether the digest says Q2_0.
+
+| Run | Overall | G | O | R | D | N | Summary-stage defects | High-severity defects | Five-model summary | Digest says Q2_0 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| v2 1-4 (baseline) | 6, 6, 5, 6 | | | | | | 2, 3, 2, 4 | 3, 2, 1, 2 | 0/4 | 0/4 |
+| A focus 1 | 6 | 6 | 8 | 7 | 7 | 8 | 2 | 2 | Q2_0, 7.67 | yes |
+| A focus 2 | 6 | 7 | 6 | 5 | 5 | 8 | 2 | 1 | Q2_0, 7.67, 12.7 | yes |
+| A focus 3 | 7 | 8 | 9 | 5 | 6 | 9 | 1 | 0 | Q2_0, 7.67, 12.7 | yes |
+| B long 1 | 6 | 6 | 7 | 4 | 5 | 8 | 3 | 2 | none | no |
+| B long 2 | 5 | 6 | 8 | 4 | 6 | 6 | 3 | 3 | none | no |
+| B long 3 | 5 | 6 | 7 | 5 | 6 | 6 | 4 | 2 | none | no |
+
+(The summary-stage counts of the v2 runs are recounted with the same script as A and B, which
+also counts diagnoses whose cause names the summary; the summary v2 section above counted
+stage `brief` only.)
+
+Means: overall v2 5.75, **A 6.33**, B 5.33; summary-stage defects v2 2.75, **A 1.67**, B 3.33;
+high-severity defects v2 2.0, **A 1.0**, B 2.33. **A kept, B dropped.**
+
+- **The focus fixes the selection, the room does not.** All three A summaries of the
+  five-model test name Bonsai's Q2_0 file under Ollama and its size, and all three digests
+  say it; no v2 or B summary does. With twice the room, the summariser spends it on more of
+  the same headline (more Japanese-prompt detail, more agent scores): what it keeps depends
+  on what it is told matters, not on how much it may write. B's audits also blame its longer
+  summaries more (3.33), and its representativeness falls (4-5): more text per article did
+  not make the writer weigh the corpus better.
+- **The main point survives off focus.** The two llama.cpp 1.0 articles (API and versioning
+  policy, nothing about VRAM or formats) keep their main point in every A run, and one of them
+  states the versioning policy that its v2 summary had left out. One side effect, fixed
+  before merging and not re-measured: A summaries wrote what the article does NOT give ("no
+  speed, memory or file-size figures"); the focus block now says not to.
+- **Remaining defects** are mostly at the writer stage (a warning in an article written as a
+  fact, scores and speeds confused) and one summary omission (DaisyRose's lineage). Not
+  confirmed on the GPU yet: per the maintainer's plan, qwen comes back once the Haiku
+  iterations reach a good level.

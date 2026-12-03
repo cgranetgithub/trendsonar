@@ -33,6 +33,12 @@ themes:
   domain: "running AI models locally (open-weight models, local inference, quantization, consumer GPUs, local coding agents)"
   too_broad: "running AI locally in general; local inference in general; open-weight models in general; local LLMs in general"
 
+summary:
+  # Optional, read by the trend digest (feature `trends`): what this reader looks for. The
+  # article summariser keeps these details first, AFTER the article's own main point, so a
+  # fact outside the list is not dropped. Changing it rewrites the cached summaries.
+  focus: "which runtime runs it (Ollama, llama.cpp, vLLM, MLX...) and whether it works there today; quantization formats and file sizes; the VRAM or RAM it needs and the hardware tested; speed (tokens per second, prompt processing) and context length; licence and availability of the weights; practical traps (wrong tag, missing support, a required flag or version)."
+
 synthesize:
   prompt: |
     You are a local inference expert who identifies the signals that matter for an

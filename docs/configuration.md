@@ -271,6 +271,7 @@ summaries; summaries are truncated to 500 characters.
 | `filter.threshold` | number 0–10 | no (default `6`; shipped `6`) | Articles scored at or above it enter the corpus. |
 | `filter.prompt` | string | yes | Scoring criteria for the filter model. |
 | `themes.domain`, `themes.too_broad` | strings | no | How the filter names themes (see "Themes"). |
+| `summary.focus` | string | no | What the reader looks for, given to the trend digest's article summariser (see "Summary focus"). |
 | `synthesize.prompt` | string | yes | Instructions for the synthesis model. |
 | `audit.context` | string | no | What good coverage means for this profile, passed to the audit reviewer. |
 
@@ -313,6 +314,21 @@ reusing an existing theme whenever it covers the subject — counting themes ove
 trends are detected. `domain` tells the model what the watch is about (default: the
 profile's `display_name`); `too_broad` lists the themes that would be the whole domain and
 must never be created (default: "<domain> in general"). Both are strings.
+
+### Summary focus (optional, feature `trends`)
+
+```yaml
+summary:
+  focus: "which runtime runs it and whether it works there today; quantization formats and
+    file sizes; the VRAM it needs; tokens per second and context length; practical traps"
+```
+
+The trend digest gives the writer each article as a ~1,000-character summary, and an article
+that covers several things cannot keep them all. `focus` tells the summariser what this
+profile's reader looks for. It is a priority among details, not a filter: the summary still
+starts with what the article itself brings that is new, whatever its subject. Write it from
+what the reader actually wants, like the filter criteria. Changing it rewrites the cached
+summaries on the next run (their cache tag carries a hash of the focus).
 
 ### Synthesis prompt placeholders
 

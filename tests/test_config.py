@@ -303,6 +303,21 @@ class TestThemeSettings:
                    for p in _problems(_home(tmp_path, prompts=prompts)))
 
 
+class TestSummaryFocus:
+    """`summary.focus` in prompts.yaml is optional, but a non-empty string (2026-12-03)."""
+
+    def test_valid_focus(self, tmp_path):
+        prompts = {**PROMPTS, "summary": {"focus": "VRAM, formats, tok/s"}}
+        profile = load_profile("p", _home(tmp_path, prompts=prompts))
+        assert profile["prompts"]["summary"]["focus"] == "VRAM, formats, tok/s"
+
+    def test_bad_values_named(self, tmp_path):
+        for i, bad in enumerate(["VRAM", {"focus": ""}, {"focus": 3}, {}]):
+            prompts = {**PROMPTS, "summary": bad}
+            assert any("`summary` must be a mapping" in p
+                       for p in _problems(_home(tmp_path / str(i), prompts=prompts))), bad
+
+
 class TestFamilies:
     """families.yaml is optional; when present it must be a usable list (2026-12-01)."""
 
