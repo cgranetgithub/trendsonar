@@ -790,7 +790,7 @@ def _render_audit_report(result: dict, t: dict | None = None) -> str:
         for field, name in (("why", "au_why"), ("good", "au_good"),
                             ("missing", "au_missing"), ("to_improve", "au_to_improve")):
             if c.get(field):
-                lines.append(f"<span style='color:#888'>{_label(t, name)}:</span> "
+                lines.append(f"<span style='color:#888'>{_label(t, name)}{t['colon']}</span> "
                              f"{_esc(c[field])}")
         blocks.append("<div style='margin:8px 0 12px;" + small + "'>" + "<br>".join(lines) + "</div>")
     if blocks:
@@ -831,7 +831,7 @@ def _render_audit_report(result: dict, t: dict | None = None) -> str:
             conf_txt = ("<br><span style='color:#888;font-size:0.9em'>"
                         + _label(t, "au_observed" if conf == "observed" else "au_hypothesis")
                         + "</span>" if conf else "")
-            effect = (f"<br><span style='color:#888'>{_label(t, 'au_effect')}:</span> "
+            effect = (f"<br><span style='color:#888'>{_label(t, 'au_effect')}{t['colon']}</span> "
                       f"{_esc(d['expected_effect'])}" if d.get("expected_effect") else "")
             rows.append(
                 f"<tr><td style='{td}'>{_esc(d.get('symptom', ''))}</td>"
