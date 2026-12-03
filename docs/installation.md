@@ -92,17 +92,20 @@ cd ~/trendsonar && uv sync --extra test && uv run trendsonar check
 trendsonar init
 ```
 
-`init` copies the examples packaged with the code (`src/trendsonar/examples/config/`) to your
-configuration folder and creates the data folder:
+`init` copies the example settings packaged with the code (`src/trendsonar/examples/config/`)
+to your configuration folder and creates the data folder:
 
 | What | Default location |
 |---|---|
-| `settings.yaml`, `profiles/`, `.env.example` | `~/.config/trendsonar/` |
+| `settings.yaml`, `.env.example` | `~/.config/trendsonar/` |
 | Databases (`db/`) and archived digests (`reports/`) | `~/.local/share/trendsonar/` |
 | Credentials | `~/.config/trendsonar/.env` (you create it, see below) |
 
-Three example profiles are copied: `security`, `general-ai` and `local-ai`. `init` never
-overwrites: if the configuration folder is not empty, it copies nothing and exits with code 1.
+No example profile is copied: a profile describes its own reader (`reader.yaml`), and one
+written for someone else gives digests tuned for someone else. Write yours in
+`~/.config/trendsonar/profiles/<name>/` — see [writing-a-profile.md](writing-a-profile.md); an
+interactive `trendsonar configure` is planned. `init` never overwrites: if the configuration
+folder is not empty, it copies nothing and exits with code 1.
 
 The locations follow `XDG_CONFIG_HOME` / `XDG_DATA_HOME` when they are set. To keep everything in
 one folder instead, pass `--home DIR` (or set `TRENDSONAR_HOME=DIR`): configuration in
@@ -166,31 +169,30 @@ The exit code is 0 when the last line is `✅ configuration ready`, 1 otherwise.
 ## First run
 
 ```bash
-trendsonar run --profile security
+trendsonar run --profile my-watch
 ```
 
 The shipped settings use `delivery.method: file`: no email is sent, and the digest is written to
 
 ```
-~/.local/share/trendsonar/reports/security/<YYYY-MM-DD>.html
+~/.local/share/trendsonar/reports/my-watch/<YYYY-MM-DD>.html
 ```
 
 with a Markdown copy (`<YYYY-MM-DD>.md`) next to it. Open the HTML file in a browser. The full
 run log is printed on the terminal at the end of the run; the digest carries its first part,
-up to `synthesize` (the later stages show up as boxes in the digest).
+up to `trend_digest` (the later stages show up as boxes in the digest).
 
-Expect a thin first digest. The synthesis works on a corpus accumulated over
-`pipeline.synthesis_window_days` (14 days): the first run has a single collection to work
-with. Below `pipeline.min_articles_for_synthesis` articles (5) no digest is written at all, and
-the report says so ("Not enough corpus to identify convergences"). A digest that says
-"nothing salient this week" is a valid result, not a failure.
+Expect a thin first digest. Trends are counted week by week over the corpus the profile
+accumulates: the first run has a single collection to work with, and nothing can rise yet
+(`trendsonar backfill-themes` tags an existing corpus to give the counts a history). A digest
+that says "nothing salient this week" is a valid result, not a failure.
 
 Two flags for testing:
 
 | Command | Effect |
 |---|---|
-| `trendsonar run --profile security --dry-run` | Whole pipeline, nothing delivered, nothing marked as seen; the digest is archived as `<date>-force-HHMM.html`. |
-| `trendsonar run --profile security --force` | Ignores the "seen" state, so already delivered articles are processed again; marks nothing as seen; written next to the day's digest (`-force-HHMM`) if one already exists. |
+| `trendsonar run --profile my-watch --dry-run` | Whole pipeline, nothing delivered, nothing marked as seen; the digest is archived as `<date>-force-HHMM.html`. |
+| `trendsonar run --profile my-watch --force` | Ignores the "seen" state, so already delivered articles are processed again; marks nothing as seen; written next to the day's digest (`-force-HHMM`) if one already exists. |
 
 ## Receive the digest by email
 

@@ -12,6 +12,8 @@ import trendsonar.backfill as bf
 import trendsonar.nodes.filter as flt
 from trendsonar.paths import Paths
 
+from tests.briefs import READER
+
 BODY = "word " * 400          # 2,000 characters: above the 1,500 minimum
 
 
@@ -30,8 +32,7 @@ def _profile(tmp_path, families=None):
     paths = Paths(tmp_path / "c", tmp_path / "d")
     paths.profile_dir("p").mkdir(parents=True, exist_ok=True)
     return {"name": "p", "display_name": "P", "paths": paths, "families": families,
-            "prompts": {"filter": {"prompt": "Rate.\nTitle: {title}\nSource: {source}\n"
-                                             "Summary: {summary}", "threshold": 6}},
+            "reader": READER,
             "settings": {"ollama": {"model_filter": "m", "model_synthesize": "s",
                                     "base_url": "u"},
                          "pipeline": {"max_articles_for_synthesis": 50}}}

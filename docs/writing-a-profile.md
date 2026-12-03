@@ -1,9 +1,12 @@
 # Writing a profile
 
 A profile is one watch theme: a folder of `<configuration>/profiles/` (by default
-`~/.config/trendsonar/profiles/`) holding `profile.yaml`, `sources.yaml` and `prompts.yaml`. This
-tutorial builds one from a copied example. Every key is described in
-[configuration.md](configuration.md).
+`~/.config/trendsonar/profiles/`) holding `profile.yaml`, `sources.yaml` and `reader.yaml`.
+`reader.yaml` describes the reader — who they are, what counts for them, what is noise — and
+the code builds every prompt from it: the rules of the digest (underlying trends, structure,
+rigor) live in the package, so they improve with it. This tutorial builds a profile by hand;
+an interactive `trendsonar configure` that interviews you is planned. Every key is described
+in [configuration.md](configuration.md).
 
 ## The rule behind every choice
 
@@ -22,24 +25,21 @@ What a profile must not push the model into:
 - confusing a vendor announcement with a result, a preprint with peer-reviewed work, a demo with
   a deployment.
 
-The pipeline enforces part of this itself: the synthesis is skipped below
-`pipeline.min_articles_for_synthesis` articles, the prompt is told how many independent sources a
-trend needs (`pipeline.min_sources_per_trend`), and the grounding check flags, in a red box right
-under the digest, any trend section citing fewer distinct sources. With the `trends` feature
-(step 6) it goes further: what is a trend is decided by counting independent sources per theme
-week by week, and the model only explains what the count found. Your profile decides the rest:
-what is collected, what passes the filter, and what the digest is asked to look for.
+The pipeline enforces this itself: what is a trend is decided by counting independent
+sources per theme week by week, the model only explains what the count found, the prompt is
+told how many independent sources a trend needs (`pipeline.min_sources_per_trend`), and the
+grounding check flags, in a red box right under the digest, any trend section citing fewer
+distinct sources. These rules are the package's, the same for every profile. Your profile
+decides the rest: what is collected, and who the reader is — which decides what passes the
+filter, what the summaries keep and what the digest concludes.
 
-## 1. Start from an example
-
-Copy the shipped profile closest to your theme:
+## 1. Create the folder
 
 ```bash
-cd ~/.config/trendsonar/profiles
-cp -r security my-watch
+mkdir -p ~/.config/trendsonar/profiles/my-watch
 ```
 
-The folder name is the profile name (`--profile my-watch`). Edit `my-watch/profile.yaml`:
+The folder name is the profile name (`--profile my-watch`). Write `my-watch/profile.yaml`:
 
 ```yaml
 display_name: "My Watch"
@@ -49,16 +49,13 @@ email:
   recipient: "you@example.com"   # only used with delivery.method: smtp
 ```
 
-Add `language: fr` (or any language) if this digest should not use `digest.language`. Then
-check the copy is valid before changing anything else:
-
-```bash
-trendsonar check --profile my-watch
-```
+Add `language: fr` (or any language) if this digest should not use `digest.language`.
+`trendsonar check --profile my-watch` validates the folder at any step and names every
+missing or invalid key.
 
 ## 2. Choose and verify the feeds
 
-`sources.yaml` is a **hand-curated** list. Nothing is generated from the prompts, and the quality
+`sources.yaml` is a **hand-curated** list. Nothing is generated from the reader brief, and the quality
 of the digest is bounded by it.
 
 ```yaml
@@ -129,93 +126,67 @@ search_queries:
   `search.max_articles` caps the contribution anyway.
 - A query in another language reaches another press.
 
-## 4. Write the filter prompt
+## 4. Describe the reader (`reader.yaml`)
 
-The filter model (`ollama.model_filter`) reads every new article in full and scores it from 0
-to 10 against `filter.prompt`, one article per call; articles at or above `filter.threshold` (6
-in the examples) enter the corpus and are tagged with one theme. The filter is an **entry gate**,
-deliberately generous: diversity of sources matters more here than severity.
+Everything the models are told about your watch comes from this file. Write it in the reader's
+terms, from what they actually want:
 
 ```yaml
-filter:
-  threshold: 6
-  prompt: |
-    Rate this <theme> news item from 0 to 10 based on relevance and substance.
-    <what the reader wants, in their terms>
-
-    Score 8-10: <material that could anchor a trend lasting several weeks>
-    Score 5-7: <relevant and substantial, the bulk of what you keep>
-    Score 0-4: <marketing, routine announcements, duplicates, empty pages>
-
-    Title: {title}
-    Source: {source}
-    Summary: {summary}
-
-    Reply with a single integer or decimal between 0 and 10. Nothing else.
+reader: >-
+  an early-stage investor in digital health, who decides which subjects to look into
+domain: "connected medical devices, diagnostic AI, hospital software"
+signals:                      # scores 8-10: what this reader looks for
+  - a regulatory clearance (FDA, CE) of a connected device or a diagnostic AI
+  - a clinical trial result with its numbers
+  - a deployment in hospitals, with its scale
+noise:                        # scores 0-4: what this reader does not want
+  - consumer wellness apps
+  - press releases with no evidence
+focus: >-                     # what the summaries keep first, after the article's main point
+  the indication, the regulatory stage, the clinical evidence, the amount raised
+implication: >-               # the question every developed trend must answer
+  what does it change for where to invest in the next year?
+# optional
+too_broad: "digital health in general; medical AI in general"
+also_relevant:                # scores 5-7
+  - an analysis of reimbursement with practical consequences
+angles:                       # possible sections, never a plan to fill
+  - title: "Regulation"
+    description: "clearances, refusals, new rules, and what they unlock"
+coverage: >-                  # for the audit reviewer, if enabled
+  the major FDA decisions of the period; vendor claims told apart from trial results
+tone: "direct, an investor talking to an investor"
+threshold: 6                  # minimum filter score to enter the corpus
 ```
 
-Keep the `Title:` / `Source:` / `Summary:` block at the end as above: the filter uses
-everything before the `Title:` line as your criteria, and adds its own instructions for the
-theme and the press-release flag (see [configuration.md](configuration.md#filter-prompt)).
+What each key drives:
 
-**Name the domain for the themes** (optional, recommended). `themes.domain` says what the watch
-is about, and `themes.too_broad` names the themes that would be the whole domain — without it,
-a profile's most frequent "theme" tends to be the profile itself (see
-[configuration.md](configuration.md#themes-optional)).
+- **`reader`, `signals`, `also_relevant`, `noise`** become the filter's scoring criteria, in
+  three bands (8-10, 5-7, 0-4). The filter is an **entry gate**, deliberately generous:
+  diversity of sources matters more than severity. The `filter` line of the run log shows
+  `N% scored ≥ 8`: if most articles get 8 or more, `signals` is too broad.
+- **`domain` and `too_broad`** tell the filter what a theme is: never the whole domain.
+  Without `too_broad`, a profile's most frequent "theme" tends to be the profile itself.
+- **`focus`** tells the summariser what to keep among an article's details, after its own
+  main point. Measured on 2026-12-03: a five-model test kept the facts the reader needed in
+  3 runs out of 3 with it, 0 out of 4 without.
+- **`noise` and `implication`** become rules of the synthesis: a topic in `noise` gets one
+  line at most, and every developed trend ends on `implication`.
+- **`angles`** are suggested sections. Keep them few: a thematic taxonomy of seven sections
+  mechanically produced a list of events in seven sections, because any corpus has something
+  for every box.
 
 **Describe what the reader actually wants, never a proxy.** The filter sorts for exactly what
-the prompt describes. A business-watch profile once derived its priority market from a prospect
+the brief describes. A business-watch profile once derived its priority market from a prospect
 list that happened to be dominated by one sector: its first digest talked about nothing else.
-When the interest changes, update the prompt, or the filter keeps sorting for the old one.
+When the interest changes, update `reader.yaml`, or the filter keeps sorting for the old one.
+Note that the corpus keeps the score an article received when it first entered it: a new
+brief affects new articles, not those already in the corpus.
 
-**Use the whole scale.** The code already asks the model to keep 8–10 for a minority. Help it
-with score bands that name concrete kinds of articles. The `filter` line of the run log shows
-`N% scored ≥ 8`: if most articles get 8 or more, the filter no longer sorts and the corpus
-selection becomes a lottery; tighten the 8–10 band.
-
-Note that the corpus keeps the score an article received when it first entered it: a new filter
-prompt affects new articles, not those already in the window.
-
-## 5. Write the synthesis prompt
-
-`synthesize.prompt` tells the heavy model how to read the selected corpus. It is used in both
-modes: with the `trends` feature it receives, before the articles, the counted signals it must
-build its trends on, and the articles as summaries. Start from the copied example and
-change the angle, not the skeleton. What to keep:
-
-- **The placeholders.** `{articles}` is where the articles go; `{language}` and `{min_sources}`
-  keep the instructions in line with the settings. `{rankings}`, `{inventory}` and `{calendar}`
-  are only filled by their features. A literal `{` or `}` must be doubled (`{{`, `}}`); any
-  other `{name}` is reported by `trendsonar check` as a configuration error.
-- **The rule that overrides the others**: underlying trends, not news; "nothing notable" is an
-  expected answer; what is forbidden.
-- **The expected structure**: at most 3 developed trends, often fewer; a trend is read over
-  several weeks of publication dates and the digest says over which period; what deserves
-  mention without being a trend takes one line in a short final section; a last section says
-  what was set aside and why.
-- **Headings**: every section starts with a `## ` Markdown heading, the period covered goes in
-  the first trend's heading, and there is no `# ` title (the email header already carries the
-  profile and date). A digest without `## ` headings is flagged by grounding, which counts per
-  section.
-
-What to change:
-
-- the role and the reader ("a senior analyst talking to a CTO");
-- how to qualify sources in this field (what counts as a weak source here);
-- **the suggested angles**. Present them as angles to pick from, not a plan to fill: a
-  thematic taxonomy of seven sections mechanically produces a list of events in seven
-  sections, because any corpus has something for every box. Say that sections without material
-  are removed, and that a two-section digest is a good digest.
-
-**Do not duplicate the shared block.** After your prompt, the code appends a block identical for
-every profile: the headings of the last four delivered digests, with the instruction not to
-develop again a trend already covered, and common rigor rules (a trend is about one object;
-"coordinated", "causal", "structural" need a source establishing the mechanism; several media
-commenting on one announcement are one source; every figure must appear in the cited article;
-citations written `[12][15]`). Restating these rules in your prompt only adds noise.
-
-**`audit.context`** (optional) tells the audit reviewer, if you enable it, what good coverage
-means for this domain. It is never seen by the local models.
+**Do not restate the rules.** The doctrine (underlying trends, "nothing notable" is a valid
+answer), the expected structure (at most 3 trends, read over several weeks, a final section
+for what was set aside), the heading rules and the rigor rules are the package's, built into
+every synthesis prompt. Writing them in the brief only adds noise.
 
 ## 6. Choose features
 
@@ -223,9 +194,12 @@ means for this domain. It is never seen by the local models.
 |---|---|---|
 | `accounts` | You follow specific companies and want their fundraisings, acquisitions, appointments or difficulties listed in a box. The one deliberate exception to "no news tracking": an event on a company you follow is actionable. | `accounts.yaml` |
 | `regulatory` | Your readers depend on regulatory application dates. | `regulatory_calendar.yaml`, each date read in the official text |
-| `model_rankings` | The theme is local models and you want the digest to know which ones the sources discuss. | Put `{rankings}` in the synthesis prompt. |
-| `machine_inventory` | The digest gives advice about the reader's own machine. | Put `{inventory}` in the synthesis prompt. |
-| `trends` | You want the digest to report only what the counts say is rising: your synthesis prompt writes about the spikes and rises of themes and families found by the program, from summaries of the articles behind them; the counts are printed by the program. | A tagged history (`trendsonar backfill-themes`, or several weeks of runs); ideally a `families.yaml` (`trendsonar draft-families` proposes one). |
+| `model_rankings` | The theme is local models and you want the digest to know which ones the sources discuss. | Nothing: the block is added to the synthesis prompt. |
+| `machine_inventory` | The digest gives advice about the reader's own machine. | Nothing: the inventory is added to the synthesis prompt. |
+
+Counting themes needs history: `trendsonar backfill-themes` tags the last months of an existing
+corpus, and a `families.yaml` (`trendsonar draft-families` proposes one) groups fine themes so
+that a subject told in several words still rises as one.
 
 File formats and matching rules: [configuration.md](configuration.md#features). Both `accounts`
 and `regulatory` are deterministic (no LLM) and stay silent when in doubt.
@@ -243,9 +217,8 @@ repeat it. The digest is archived as
 do enter the profile's corpus, and pages read in full are cached: a dry run is not entirely
 without effect, which is what lets the corpus build up while you iterate.
 
-A new profile starts with an empty corpus. The synthesis needs
-`pipeline.min_articles_for_synthesis` articles, and real trends need several weeks of
-publication dates: judge the profile after a few weekly runs, not after the first digest.
+A new profile starts with an empty corpus, and real trends need several weeks of publication
+dates: judge the profile after a few weekly runs, not after the first digest.
 
 When the profile is ready, schedule it with a timer (see
 [installation.md](installation.md#schedule-with-systemd)).
@@ -253,8 +226,8 @@ When the profile is ready, schedule it with a timer (see
 ## 8. Read the run log
 
 The full run log is printed on the terminal (and in the systemd journal) at the end of each run.
-The copy at the bottom of the digest is rendered by the writer (`synthesize` or
-`trend_digest`), so it stops there: the
+The copy at the bottom of the digest is rendered by the writer (`trend_digest`), so it stops
+there: the
 `grounding`, `accounts`, `audit` and `send` lines appear only in the terminal and journal (their
 results are visible in the digest as boxes). One line per stage:
 
@@ -263,11 +236,9 @@ results are visible in the digest as boxes). One line per stage:
 | `collect` | `N/M sources parsed`; `failed:` and `no entries:` name the feeds to fix. With search on, a second line says what SearXNG brought and what it rejected. |
 | `dedup` | Articles already seen or duplicated by title. |
 | `read` | `N downloaded · K kept (≥1,500 chars) · rejected: … short, … blocked, … empty · … failed (retried)`. Only kept articles are scored. Many `short` on one feed: it publishes briefs, not articles. The terminal and journal list every rejected article with its length and title. |
-| `filter` | `N assessed one by one · K kept (threshold ≥6/10)`, `N% scored ≥ 8`, press releases, and the themes reused or created (plus the families classification). Almost everything kept: the prompt is too broad. Almost nothing: too narrow, or the feeds are off-topic. Mostly new themes week after week: the subjects are scattered, or `themes.too_broad` is missing. |
-| `trends` | `N tagged articles over W weeks · K signal(s)` and their labels, or `nothing salient this week`. In classic mode this line is informative only. |
-| `brief` | (classic mode) How many selected articles got their extractive brief, and on the first runs after an upgrade, the older corpus rows read once (transition). |
-| `synthesize` | Corpus size and the window, or `insufficient corpus` with the numbers (classic mode). |
-| `trend_digest` | Sections written and articles read in full, or `nothing salient` (trend mode). |
+| `filter` | `N assessed one by one · K kept (threshold ≥6/10)`, `N% scored ≥ 8`, press releases, and the themes reused or created (plus the families classification). Almost everything kept: `signals` is too broad. Almost nothing: too narrow, or the feeds are off-topic. Mostly new themes week after week: the subjects are scattered, or `too_broad` is missing. |
+| `trends` | `N tagged articles over W weeks · K signal(s)` and their labels, or `nothing salient this week`. |
+| `trend_digest` | Signals, articles summarised (new ones, asked again for a figure not in the article, reduced to verbatim passages), prompt size and model, or `nothing salient`. |
 | `grounding` | Trend claims counted and those under the source threshold (terminal and journal only — see below). In the digest, a red box right under the text points to the sections concerned; an orange box lists figures not found in the cited article. |
 
 Errors also appear in red in the digest. A digest that says nothing salient, with a clean run

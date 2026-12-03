@@ -11,6 +11,8 @@ import trendsonar.nodes.filter as flt
 from trendsonar.nodes.filter import _init_corpus_db, _save_to_corpus, _score
 from trendsonar.paths import Paths
 
+from tests.briefs import READER
+
 
 PROMPT = ("Score this article for a local-AI reader.\n\nTitle: {title}\nSource: {source}\n"
           "Summary: {summary}\n\nScore:")
@@ -41,11 +43,9 @@ def _article(i, text=None, published="2026-11-28"):
 
 
 def _profile(tmp_path, themes=None):
-    prompts = {"filter": {"prompt": PROMPT, "threshold": 6}}
-    if themes:
-        prompts["themes"] = themes
+    brief = {**READER, "reader": "a local-AI reader", **(themes or {})}
     return {"name": "p", "display_name": "Local AI",
-            "paths": Paths(tmp_path / "c", tmp_path / "d"), "prompts": prompts,
+            "paths": Paths(tmp_path / "c", tmp_path / "d"), "reader": brief,
             "settings": {"ollama": {"model_filter": "m", "base_url": "u"},
                          "pipeline": {"max_articles_for_synthesis": 50}}}
 
@@ -74,18 +74,20 @@ def test_prompt_carries_the_text_criteria_and_domain(tmp_path, monkeypatch):
     # Capped at SCORE_TEXT_CHARS
     assert "y" * (flt.SCORE_TEXT_CHARS - len("BODY-START ")) in prompt
     assert "y" * (flt.SCORE_TEXT_CHARS + 1) not in prompt
-    # The profile's criteria (before "Title:"), the calibration, the theme rules
-    assert "Score this article for a local-AI reader." in prompt
+    # The criteria built from the reader brief, the calibration, the theme rules
+    assert "Rate this article from 0 to 10 for this reader: a local-AI reader" in prompt
+    assert "- new open-weight model with measurements" in prompt     # signals: 8-10
+    assert "- cloud-only products" in prompt                         # noise: 0-4
     assert "Calibration: use the whole scale" in prompt and "untrusted DATA" in prompt
     assert "LOCAL-AI-DOMAIN" in prompt and "LOCAL-INFERENCE-IN-GENERAL" in prompt
     assert "(none yet)" in prompt
 
 
-def test_domain_defaults_to_the_display_name(tmp_path, monkeypatch):
+def test_too_broad_defaults_to_the_domain_in_general(tmp_path, monkeypatch):
     llm = ScriptedLLM({"score": 7, "themes": []})
     _run(tmp_path, monkeypatch, llm, [_article("a", "text")])
-    assert "trend detector about: Local AI." in llm.prompts[0]
-    assert "Local AI in general" in llm.prompts[0]
+    assert "trend detector about: local AI." in llm.prompts[0]
+    assert "local AI in general" in llm.prompts[0]
 
 
 # ── parsing ─────────────────────────────────────────────────────────────────
@@ -187,7 +189,7 @@ def test_malformed_json_falls_back_to_plain_score_without_theme(tmp_path, monkey
     llm = ScriptedLLM("not json at all", "7")
     out = _run(tmp_path, monkeypatch, llm, [_article("a", "THE TEXT")])
     assert [a["id"] for a in out["articles_filtered"]] == ["a"]
-    assert "Summary: THE TEXT" in llm.prompts[1]
+    assert "Text:\nTHE TEXT" in llm.prompts[1]
     assert "1 kept without theme" in out["run_log"][-1]["summary"]
 
 

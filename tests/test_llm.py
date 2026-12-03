@@ -173,6 +173,7 @@ def test_unscored_rows_never_reach_the_writer(tmp_path):
     """Rows of a seeded Claude database that the backfill did not score stay out."""
     from trendsonar.nodes.filter import _init_corpus_db
     from trendsonar.nodes import synthesize as syn
+    from trendsonar.nodes import trend_digest as td
     db = tmp_path / "p.db"
     _init_corpus_db(db)
     from trendsonar.nodes.fulltext import init_fulltext_columns
@@ -183,7 +184,8 @@ def test_unscored_rows_never_reach_the_writer(tmp_path):
                       "score, collected_at, full_text, fetch_status) VALUES "
                       "(?, ?, 'T', ?, 's', date('now'), ?, datetime('now'), ?, 'ok')",
                       (i, f"https://x/{i}", f"S{i}", score, "word " * 400))
-    corpus = syn._load_corpus(db, 14, 50, 5, 42, 1500)
+    td.init_summary_column(db)
+    corpus = list(td._load_rows(db, 1500).values())
     assert [a["id"] for a in corpus] == ["a"]
     # and the formatter itself no longer crashes on a missing score
     assert "Score: ?" in syn._format_articles([{**corpus[0], "score": None}])

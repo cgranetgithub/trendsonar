@@ -116,6 +116,8 @@ installed model) as absent from the cited article.
 
 ## 4. Balanced corpus selection over publication days
 
+*Superseded on 2026-12-03 (decision 22): the classic synthesis and its selection were removed; the counted-signals digest picks its own articles. Kept for the measurements.*
+
 **Context.** The synthesis reads a sliding window (`synthesis_window_days`, 14) that can hold
 several hundred articles for 50 slots (`max_articles_for_synthesis`). The filter is
 deliberately generous (an entry gate, where source diversity is a feature) and gives 9/10 to
@@ -151,6 +153,8 @@ distinguishable. `brief` (formerly `fulltext`) loads the corpus through the same
 `_load_corpus` as `synthesize`, so it briefs exactly the articles the synthesis will receive.
 
 ## 5. Read articles in full; extractive briefs verified word for word
+
+*The `brief` node described here was removed on 2026-12-03 with the classic synthesis (decision 22). Full-text reading and `verified_sentences` remain: the trend digest's summaries keep passages only if found word for word.*
 
 **Context.** Until 2026-10-15, no article was opened. The filter read the title and 300
 characters of RSS summary, the synthesis 400. Measured that day on 21 days of corpus: an
@@ -367,8 +371,8 @@ of an article, and invented figures.
   marked "NOT read" gets nothing beyond its summary; citations are written separately,
   `[12][15]`.
 
-**Consequences.** The block lives in code rather than in each profile's `prompts.yaml` so it
-stays identical everywhere. The memory reads only the Markdown archives of digests actually
+**Consequences.** The block lives in code rather than in each profile's prompts so it stays
+identical everywhere (since 2026-12-03 every generic rule does, decision 22). The memory reads only the Markdown archives of digests actually
 sent, which is why test runs are archived apart (decision 20).
 
 ## 14. Calibrate the filter to use the whole scale
@@ -540,15 +544,15 @@ profiles and made it impossible to publish.
 **Decision.** A profile declares its optional stages in `profile.yaml > features`. `FEATURES`
 in `src/trendsonar/config.py` lists them with the data file each needs: `accounts`
 (`accounts.yaml`), `regulatory` (`regulatory_calendar.yaml`), `model_rankings` and
-`machine_inventory` (no file; they change what `synthesize` puts in its prompt), and, since
-2026-12-01, `trends` (no file; `trend_digest` replaces `brief` + `synthesize`, decision 21). Code tests
+`machine_inventory` (no file; they change what the writer puts in its prompt). A `trends`
+feature (2026-12-01, decision 21) chose the counted-signals writer; it disappeared on
+2026-12-03 when that writer became the only one (decision 22). Code tests
 features with `has_feature`, **never a profile name**. Since 2026-11-28, nothing in the code
 assumes the repository's own config, its folder, or a profile name; configuration is resolved
 by `paths.py` and validated by `load_profile`, which raises a `ConfigError` listing every
 problem.
 
-**Consequences.** Any number of profiles with any names can be created from the shipped
-examples. A declared feature whose data file is missing is a warning, not an error: the node
+**Consequences.** Any number of profiles with any names can be created. A declared feature whose data file is missing is a warning, not an error: the node
 reports it at run time and the digest still goes out.
 
 ## 20. Never overwrite a delivered digest with a test run
@@ -627,7 +631,36 @@ broader business profile, full texts of at least 1,500 characters only, 2026-12-
 - The maintainer owns a list per profile. Fragmentation is the accepted side of the trade:
   a fragmented subject can be regrouped by a family, an article counted under the wrong
   subject is lost to the right one.
-- The classic mode stays for profiles without the feature; the counting runs there too, and
-  its signals are only logged. In trend mode the digest memory, the balanced selection and
-  the `model_rankings` / `machine_inventory` features are not used yet. The long-term effect
-  on digest quality is not measured yet.
+- The classic mode stayed for profiles without the feature until 2026-12-03 (decision 22).
+  The long-term effect on digest quality is not measured yet.
+
+## 22. The profile describes the reader; the package owns the prompts
+
+**Context.** By 2026-12-03, every quality gain of the previous weeks — the summary rules, the
+per-profile summary focus (five-model test: the facts the reader needed kept in 3 runs out
+of 3 with it, 0 out of 4 without; Haiku audit mean 5.75 → 6.33) — had been won partly in the
+maintainer's private `prompts.yaml`. A profile written by someone else would get none of it,
+and a badly written prompt would give bad digests whatever the package did. The profile files
+also mixed two things: who the reader is (only the user knows) and how to write a trend
+digest (the same for everyone, and what the experiments improve).
+
+**Decision.** A profile carries a reader brief, `reader.yaml` (who reads, the domain, the
+signals, the noise, what they look for in an article, the implication every trend must
+answer; optionally angles, coverage, tone, threshold). `trendsonar/reader.py` builds the
+filter criteria, the theme scope, the summary focus, the synthesis prompt and the audit
+context from it. The doctrine, the expected structure, the heading rules and the rigor rules
+are written once, in the package. `prompts.yaml` is refused. With it went the classic
+synthesis (`brief` + `synthesize`, each profile's own synthesis prompt): the counted-signals
+digest is the only writer, and the `trends` feature that chose it is gone. No example profile
+is shipped: a brief written for someone else gives digests tuned for someone else. Decided
+with the maintainer, who chose to rewrite his own profiles rather than migrate them.
+
+**Consequences.**
+
+- An improvement to the prompts reaches every profile with an upgrade.
+- The brief is short and written in the reader's terms, which makes it something a tool can
+  ask for: `trendsonar configure`, an interview that builds the brief, is the next step.
+- Removed with the `brief` node: the transition that read corpus rows collected before
+  2026-11-30 and the re-cleaning of cached texts on every run. Rows never read in full are
+  simply never given to the writer.
+- Regression check: see docs/score-experiments.md (2026-12-03, reader brief).

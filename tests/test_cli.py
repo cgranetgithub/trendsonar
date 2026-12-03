@@ -4,7 +4,7 @@ import pytest
 import yaml
 
 import trendsonar.main as main
-from trendsonar.config import list_profiles, load_profile
+from trendsonar.config import list_profiles
 from trendsonar.paths import EXAMPLES_HOME, resolve
 
 
@@ -50,12 +50,12 @@ class TestInit:
             main.main(["init", "--home", str(tmp_path)])
         assert exc.value.code == 0
         paths = resolve(tmp_path)
-        assert list_profiles(paths) == ["general-ai", "local-ai", "security"]
-        assert paths.data_dir.is_dir()
-        for name in list_profiles(paths):
-            load_profile(name, paths)          # the copy validates as shipped
+        # No example profile since 2026-12-03: a profile describes ITS reader
+        assert list_profiles(paths) == []
+        assert paths.settings_file.is_file() and paths.data_dir.is_dir()
         assert not list(paths.config_dir.rglob("__pycache__"))
-        assert "trendsonar check" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "reader.yaml" in out and "trendsonar check" in out
 
     def test_never_overwrites_an_existing_configuration(self, tmp_path, capsys):
         paths = resolve(tmp_path)
@@ -76,7 +76,7 @@ class TestInit:
 class TestInitSafety:
     def test_customized_profiles_without_settings_are_not_overwritten(self, tmp_path):
         paths = resolve(tmp_path)
-        mine = paths.profile_dir("security") / "prompts.yaml"
+        mine = paths.profile_dir("security") / "reader.yaml"
         mine.parent.mkdir(parents=True)
         mine.write_text("filter: {prompt: mine}\n")
         with pytest.raises(SystemExit) as exc:

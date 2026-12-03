@@ -311,10 +311,3 @@ def test_committed_patterns_catch_newswires_on_any_tld():
     assert articles == [] and stats["press_release"] == 2
 
 
-def test_every_profile_declares_queries():
-    import yaml
-    found = sorted((EXAMPLE_CONFIG / "profiles").glob("*/sources.yaml"))
-    assert len(found) == 3  # an empty glob would pass this test vacuously
-    for sources in found:
-        queries = yaml.safe_load(sources.read_text()).get("search_queries")
-        assert queries and 3 <= len(queries) <= 5, sources
