@@ -187,3 +187,102 @@ def test_configure_validate_needs_feeds(tmp_path):
     assert cf.configure(paths, profile_name="p", io=io, llm=InterviewLLM("{}"),
                         validate_only=True, filter_llm=FilterLLM({})) == 1
     assert any("no feed yet" in line for line in io.said)
+
+
+# ── review fixes, 2026-12-03 ─────────────────────────────────────────────────
+
+def _profile(tmp_path, brief=None, sources="feeds: [{name: S, url: 'https://s.example/f'}]\n"):
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "settings.yaml").write_text(yaml.safe_dump(
+        {"digest": {"language": "en"}, "delivery": {"method": "file"}}))
+    paths = resolve(tmp_path)
+    folder = paths.profile_dir("p")
+    folder.mkdir(parents=True)
+    (folder / "reader.yaml").write_text(yaml.safe_dump(brief or BRIEF))
+    if sources is not None:
+        (folder / "sources.yaml").write_text(sources)
+    return paths, folder
+
+
+HOOKS = {"fetch": lambda feeds: ([article(i) for i in range(1, 7)], []), "read": fake_read}
+
+
+def test_a_model_that_scores_nothing_never_says_the_description_holds():
+    class Refuses:
+        def invoke(self, messages):
+            return SimpleNamespace(content="")      # what a ClaudeAnswerError becomes
+    io = ScriptedIO()
+    out = va.validate_brief(Refuses(), io, cf.MESSAGES_EN, BRIEF, [{"name": "S", "url": "u"}],
+                            1500, **HOOKS)
+    assert out is None
+    assert any("6 articles got no usable score" in line for line in io.said)
+    assert any("was not checked" in line for line in io.said)
+    assert not any("description holds" in line for line in io.said)
+
+
+def test_validate_refuses_an_invalid_brief_before_downloading(tmp_path):
+    broken = {k: v for k, v in BRIEF.items() if k != "signals"}
+    paths, _ = _profile(tmp_path, brief=broken)
+
+    def fetch(feeds):
+        raise AssertionError("nothing must be downloaded for an invalid brief")
+    io = ScriptedIO("")
+    assert cf.configure(paths, profile_name="p", io=io, llm=InterviewLLM("{}"),
+                        validate_only=True, filter_llm=FilterLLM({}),
+                        hooks={"fetch": fetch, "read": fake_read}) == 1
+    assert any(line.startswith("❌") and "signals" in line for line in io.said)
+
+
+def test_an_unreachable_filter_model_is_reported(tmp_path):
+    from trendsonar.nodes.filter import LLMUnavailableError
+    paths, _ = _profile(tmp_path)
+
+    class Down:
+        def invoke(self, messages):
+            raise ConnectionError("ollama is down")
+    io = ScriptedIO("")
+    assert cf.configure(paths, profile_name="p", io=io, llm=InterviewLLM("{}"),
+                        validate_only=True, filter_llm=Down(), hooks=HOOKS) == 1
+    assert any("ollama is down" in line for line in io.said)
+    assert LLMUnavailableError                      # the error type the step catches
+
+
+def test_ctrl_c_during_the_recheck_keeps_the_saved_brief_and_says_so(tmp_path):
+    paths, folder = _profile(tmp_path)
+    refined = {**FULL_BRIEF, "noise": ["consumer wellness apps", "vendor product news"]}
+
+    class StopsOnRecheck(FilterLLM):
+        def invoke(self, messages):
+            if "vendor product news" in messages[0].content:
+                raise KeyboardInterrupt
+            return super().invoke(messages)
+    io = ScriptedIO("", "2", "", "vendor news", "", "")
+    assert cf.configure(paths, profile_name="p", io=io,
+                        llm=InterviewLLM(assessment(8, brief=refined)), validate_only=True,
+                        filter_llm=StopsOnRecheck({"Article 1": 9, "Article 2": 8}),
+                        hooks=HOOKS) == 0
+    assert "vendor product news" in yaml.safe_load((folder / "reader.yaml").read_text())["noise"]
+    assert not any("nothing was saved" in line for line in io.said)
+
+
+def test_refine_then_validate_keeps_the_backup_from_before_the_session(tmp_path):
+    paths, folder = _profile(tmp_path)
+    original = (folder / "reader.yaml").read_text()
+    refined = {**FULL_BRIEF, "noise": ["consumer wellness apps", "vendor product news"]}
+    # language, (refinement) ready Enter, accept Enter, add sources? no,
+    # validate? Enter, unwanted "2", wanted none, why, ready Enter, accept Enter
+    io = ScriptedIO("", "", "", "n", "", "2", "", "vendor news", "", "")
+    assert cf.configure(paths, profile_name="p", io=io,
+                        llm=InterviewLLM(assessment(8, brief=refined)),
+                        filter_llm=FilterLLM({"Article 1": 9, "Article 2": 8}),
+                        hooks=HOOKS) == 0
+    assert (folder / "reader.yaml.bak").read_text() == original
+    assert any("now decided" in line for line in io.said)        # validation ran
+
+
+def test_sources_and_validate_are_exclusive():
+    import pytest
+    from trendsonar.main import build_parser
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["configure", "--profile", "p", "--sources", "--validate"])

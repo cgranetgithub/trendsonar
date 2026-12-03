@@ -497,11 +497,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Interview that writes a profile's reader brief (reader.yaml)")
     configure_p.add_argument("--profile", default=None,
                              help="Refine this profile's brief (default: create a new profile)")
-    configure_p.add_argument("--sources", action="store_true",
-                             help="Only propose sources for an existing profile (--profile)")
-    configure_p.add_argument("--validate", action="store_true",
-                             help="Only check an existing profile's brief on real articles "
-                                  "of its sources (--profile)")
+    only = configure_p.add_mutually_exclusive_group()   # one step alone, never both
+    only.add_argument("--sources", action="store_true",
+                      help="Only propose sources for an existing profile (--profile)")
+    only.add_argument("--validate", action="store_true",
+                      help="Only check an existing profile's brief on real articles of its "
+                           "sources (--profile)")
     configure_p.add_argument("--llm", default=None, help=llm_help)
 
     sub.add_parser("init", parents=[home],

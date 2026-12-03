@@ -31,6 +31,7 @@ from trendsonar.nodes.fulltext import read_articles
 SAMPLE_PER_FEED = 6      # newest entries taken from each feed
 SAMPLE_TOTAL = 30        # articles downloaded, at most — ~3 s each to score on the 27B
 SHOW = 10                # articles shown on each side of the threshold
+MIN_ARTICLES = 4         # under this many read and scored, the check says it cannot judge
 LOW_SHARE = 0.2          # under this share of articles kept, the sources are said to be off
 FEED_WORKERS = 6
 
@@ -95,6 +96,7 @@ def score_article(llm, brief: dict, article: dict) -> tuple[float | None, str]:
     if verdict is None:
         return _score(llm, article, reader.fallback_score_prompt(brief)), ""
     subject = ""
+    content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL)
     match = re.search(r"\{.*\}", content, flags=re.DOTALL)
     try:
         subject = str(json.loads(match.group(0)).get("subject") or "").strip()
@@ -163,7 +165,7 @@ def validate_brief(filter_llm, io, msgs: dict, brief: dict, feeds: list[dict],
     result = read(articles, min_chars)
     texts = result["kept"]
     io.say(msgs["validate_read"].format(read=len(texts), total=len(articles)))
-    if len(texts) < 4:
+    if len(texts) < MIN_ARTICLES:
         io.say(msgs["validate_too_few"])
         return None
     io.say(msgs["validate_scoring"].format(count=len(texts)))
@@ -174,6 +176,13 @@ def validate_brief(filter_llm, io, msgs: dict, brief: dict, feeds: list[dict],
             scored.append({**article, "score": score, "subject": subject})
         if done % 10 == 0 and done < len(texts):
             io.say(f"  {done}/{len(texts)}")
+    if len(scored) < len(texts):
+        io.say(msgs["validate_unscored"].format(count=len(texts) - len(scored)))
+    if len(scored) < MIN_ARTICLES:
+        # a model that refused or garbled every answer must not end on "the description
+        # holds": nothing was judged (review, 2026-12-03)
+        io.say(msgs["validate_no_scores"])
+        return None
     kept = spread(sorted((a for a in scored if a["score"] >= threshold),
                          key=lambda a: -a["score"]), SHOW)
     rejected = spread(sorted((a for a in scored if a["score"] < threshold),

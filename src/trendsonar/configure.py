@@ -234,6 +234,9 @@ MESSAGES_EN = {
     "validate_read": "{read} articles read in full out of {total}.",
     "validate_too_few": "Too few articles read in full to judge the filter; try again once "
                         "the sources have published more.",
+    "validate_unscored": "{count} articles got no usable score from the model.",
+    "validate_no_scores": "Too few articles were scored to judge the filter: the description "
+                          "was not checked.",
     "validate_scoring": "Scoring {count} articles…",
     "validate_kept": "The filter would KEEP {count} of {total} (score ≥ {threshold}). A "
                      "sample:",
@@ -328,6 +331,9 @@ MESSAGES_FR = {
     "validate_read": "{read} articles lus en entier sur {total}.",
     "validate_too_few": "Trop peu d'articles lus en entier pour juger le filtre ; réessaie "
                         "quand les sources auront publié davantage.",
+    "validate_unscored": "{count} articles n'ont pas reçu de note exploitable du modèle.",
+    "validate_no_scores": "Trop peu d'articles notés pour juger le filtre : la description "
+                          "n'a pas été vérifiée.",
     "validate_scoring": "Notation de {count} articles…",
     "validate_kept": "Le filtre GARDERAIT {count} articles sur {total} (note ≥ {threshold}). "
                      "Un échantillon :",
@@ -810,9 +816,10 @@ def interview_model(settings: dict):
 
 
 def write_profile(profile_dir: Path, draft: dict, language: str,
-                  recipient: str | None) -> list[Path]:
+                  recipient: str | None, backup: bool = True) -> list[Path]:
     """
-    Writes reader.yaml (validated, the previous one kept as reader.yaml.bak) and, for a new
+    Writes reader.yaml (validated, the previous one kept as reader.yaml.bak unless `backup`
+    is False — a second write in one session keeps the first backup) and, for a new
     profile, profile.yaml. Returns the files written.
     """
     brief = brief_of(draft)
@@ -826,7 +833,7 @@ def write_profile(profile_dir: Path, draft: dict, language: str,
     # (disk full) leaves the old reader.yaml in place, never a profile without one
     tmp = profile_dir / f".{READER_FILE}.tmp"
     tmp.write_text(render_brief(brief) + "\n", encoding="utf-8")
-    if reader_file.is_file():
+    if reader_file.is_file() and backup:
         shutil.copy2(reader_file, profile_dir / f"{READER_FILE}.bak")
     tmp.replace(reader_file)
     written.append(reader_file)
@@ -906,6 +913,15 @@ def _configure(paths: Paths, profile_name: str | None, llm_spec: str | None, io,
             if not isinstance(existing, dict):
                 existing = None
 
+    # `--sources` and `--validate` work from the saved brief: it must be one the pipeline
+    # accepts (a hand-edited reader.yaml without `signals` crashed after the downloads)
+    if (sources_only or validate_only) and existing:
+        problems = validate_reader(existing, paths.profile_dir(profile_name) / READER_FILE)
+        if problems:
+            for problem in problems:
+                io.say(f"❌ {problem}")
+            return 1
+
     # `--sources`: straight to the sources step of an existing profile
     if sources_only:
         if not existing:
@@ -923,7 +939,7 @@ def _configure(paths: Paths, profile_name: str | None, llm_spec: str | None, io,
                    f"(--profile NAME)")
             return 1
         code = _validate_step(llm, io, msgs, existing, language, settings,
-                              paths.profile_dir(profile_name), steps)
+                              paths.profile_dir(profile_name), steps, first_write=True)
         _next_steps(io, msgs, paths.profile_dir(profile_name), profile_name)
         return code
 
@@ -973,7 +989,7 @@ def _configure(paths: Paths, profile_name: str | None, llm_spec: str | None, io,
                           checker)
         if _feeds(profile_dir) and _yes_by_default(io.ask(msgs["validate_offer"]), msgs):
             _validate_step(llm, io, msgs, brief_of(draft), language, settings, profile_dir,
-                           steps)
+                           steps, first_write=False)
     except (EOFError, KeyboardInterrupt):
         io.say("")
     _next_steps(io, msgs, profile_dir, profile_name)
@@ -986,11 +1002,11 @@ def _yes_by_default(answer: str, msgs: dict) -> bool:
 
 
 def _feeds(profile_dir: Path) -> list:
-    """The profile's feeds, [] when it has no readable sources.yaml."""
+    """The profile's usable feeds, [] when it has no readable sources.yaml."""
     from trendsonar.sources import load_sources
     try:
         return [f for f in load_sources(profile_dir / "sources.yaml").get("feeds") or []
-                if isinstance(f, dict) and f.get("url")]
+                if isinstance(f, dict) and f.get("url") and f.get("name")]
     except ValueError:
         return []
 
@@ -1014,15 +1030,23 @@ def _sources_step(llm, io, msgs, brief, language, settings, profile_dir, checker
 
 
 def _validate_step(llm, io, msgs, brief, language, settings, profile_dir: Path,
-                   steps: dict) -> int:
+                   steps: dict, first_write: bool) -> int:
     """
     The brief checked on real articles (trendsonar/validate.py). On disagreement, one more
     interview round rewrites the brief, which is saved, and the disputed articles are scored
-    again with it. Returns 0 when the check ran, 1 when it could not.
+    again with it. Returns 1 when the check could not start (no feed, unreadable sources,
+    model unreachable), 0 otherwise. `first_write` is False when this session already
+    wrote reader.yaml: its .bak must stay the brief from before the session.
     """
+    from trendsonar.sources import load_sources
     from trendsonar.nodes.filter import LLMUnavailableError, make_filter_llm
     from trendsonar.nodes.fulltext import min_article_chars
     from trendsonar.validate import recheck, validate_brief
+    try:
+        load_sources(profile_dir / "sources.yaml")
+    except ValueError as e:
+        io.say(msgs["sources_unreadable"].format(path=profile_dir / "sources.yaml", error=e))
+        return 1
     feeds = _feeds(profile_dir)
     if not feeds:
         io.say(msgs["validate_no_feeds"])
@@ -1048,14 +1072,18 @@ def _validate_step(llm, io, msgs, brief, language, settings, profile_dir: Path,
     if draft is None:
         return 0                     # the user kept the brief as it was
     try:
-        written = write_profile(profile_dir, draft, language, None)
+        written = write_profile(profile_dir, draft, language, None, backup=first_write)
     except (OSError, ValueError) as e:
         io.say(f"❌ {e}")
         return 1
     for path in written:
         io.say(msgs["saved"].format(path=path))
+    # the brief is saved: an interruption of the recheck (~3 s an article) must not reach
+    # configure(), which would say "nothing was saved"
     try:
         recheck(filter_llm, io, msgs, brief_of(draft), outcome["disputed"])
     except LLMUnavailableError as e:
         io.say(msgs["model_error"].format(error=str(e)[:120]))
+    except (EOFError, KeyboardInterrupt):
+        io.say("")
     return 0
