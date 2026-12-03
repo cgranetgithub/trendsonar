@@ -7,6 +7,7 @@ from pathlib import Path
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
+from trendsonar.chrome import chrome
 from trendsonar.state import Article
 from trendsonar.nodes.dedup import _init_db, _mark_seen
 from trendsonar.paths import profile_paths
@@ -88,7 +89,8 @@ def make_send_node(profile: dict):
     smtp_cfg = delivery.get("smtp") or {}
     email_cfg = profile.get("email") or {}
     display_name = profile.get("display_name") or profile_name
-    subject_template = email_cfg.get("subject") or f"{display_name} Watch — {{date}}"
+    # None: the default subject, in the digest language, is built at send time
+    subject_template = email_cfg.get("subject") or None
     recipient = email_cfg.get("recipient", "")
     paths = profile_paths(profile)
     db_path = paths.db(profile_name)
@@ -169,7 +171,13 @@ def make_send_node(profile: dict):
             else:
                 sender = os.environ["EMAIL_SENDER"]
                 password = os.environ["EMAIL_PASSWORD"]
-                subject = subject_template.format(date=state["run_date"])
+                # The profile's subject as written; without one, the chrome catalog's in
+                # the digest language. translate=False: never a model call at delivery
+                # time (the translation, if any, was cached by the writer)
+                subject = (subject_template.format(date=state["run_date"])
+                           if subject_template else
+                           chrome(profile, translate=False)["subject"].format(
+                               name=display_name, date=state["run_date"]))
 
                 # Build the MIME multipart/alternative message
                 # (only the HTML part is attached — no plain-text version)

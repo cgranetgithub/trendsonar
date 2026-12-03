@@ -16,6 +16,7 @@ import re
 import httpx
 from pathlib import Path
 
+from trendsonar.chrome import CHROME_EN, display_date, html_text
 from trendsonar.llm import backend as llm_backend, model_name as llm_model_name
 
 from trendsonar.paths import resolve
@@ -293,19 +294,27 @@ def _local_inventory(settings: dict) -> str:
 
 
 def _render_html(digest_md: str, run_date: str, article_count: int, profile_name: str,
-                 lang: str = "en", display_name: str | None = None) -> str:
+                 lang: str = "en", display_name: str | None = None,
+                 t: dict | None = None) -> str:
     """
     Wrap the Markdown digest, converted to HTML, in a complete email template.
     The styles are inline-compatible with Gmail (no external <style>).
     `display_name` comes from the profile's profile.yaml; without it, the folder name.
+    `lang` is the digest language code (`<html lang>`, the header date); `t` the chrome
+    catalog of that language (trendsonar/chrome.py), English by default.
     """
-    title = html.escape(display_name or _display_name(profile_name))
+    t = t or CHROME_EN
+    title = html_text(t, "watch_title",
+                      name=html.escape(display_name or _display_name(profile_name)))
+    shown_date = html.escape(display_date(run_date, lang))
+    analyzed = html_text(t, "articles_analyzed", n=article_count)
+    footer = html_text(t, "footer", profile=html.escape(profile_name))
     return f"""<!DOCTYPE html>
-<html lang="{lang}">
+<html lang="{html.escape(lang)}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{title} Watch — {run_date}</title>
+  <title>{title} — {shown_date}</title>
   <style>
     body {{
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -324,12 +333,12 @@ def _render_html(digest_md: str, run_date: str, article_count: int, profile_name
 </head>
 <body>
   <div class="header">
-    <h1>{title} Watch</h1>
-    <div class="meta">{run_date} · {article_count} articles analyzed</div>
+    <h1>{title}</h1>
+    <div class="meta">{shown_date} · {analyzed}</div>
   </div>
   {_md_to_html(digest_md)}
   {AUDIT_SLOT}
-  <div class="footer">Generated locally · profile {profile_name} · Ollama</div>
+  <div class="footer">{footer}</div>
 </body>
 </html>"""
 
@@ -471,13 +480,15 @@ def _parse_tables(text: str) -> str:
     return "\n".join(result)
 
 
-def _render_sources(articles: list[Article]) -> str:
+def _render_sources(articles: list[Article], t: dict | None = None) -> str:
     """
     Generate the HTML "Sources" section listing the numbered articles used by the LLM.
     The LLM cites [1], [2]... in its text: this list resolves the references.
+    `t`: the chrome catalog (trendsonar/chrome.py), English by default.
     """
     if not articles:
         return ""
+    t = t or CHROME_EN
 
     li_s = "padding:3px 0;font-size:0.85em;color:#444;"
     num_s = "color:#999;min-width:24px;display:inline-block;font-family:monospace;"
@@ -505,7 +516,7 @@ def _render_sources(articles: list[Article]) -> str:
     return (
         f"<div style='margin-top:40px;border-top:1px solid #ddd;padding-top:16px'>"
         f"<h3 style='color:#888;font-size:0.85em;font-weight:600;margin:0 0 8px;"
-        f"letter-spacing:0.05em'>📚 SOURCES ({len(articles)} articles)</h3>"
+        f"letter-spacing:0.05em'>{html_text(t, 'sources_title', n=len(articles))}</h3>"
         f"<ul style='margin:0;padding-left:0;list-style:none'>"
         f"{''.join(items)}"
         f"</ul>"
@@ -513,14 +524,20 @@ def _render_sources(articles: list[Article]) -> str:
     )
 
 
-def _render_run_log(run_log: list, errors: list) -> str:
+def _render_run_log(run_log: list, errors: list, t: dict | None = None) -> str:
     """
     Generate the HTML section of the execution log at the end of the email.
     Shows each node with its summary and duration.
     Inline styles for Gmail compatibility.
+
+    Language: the title, column headers, "Total" and "Errors" come from the chrome catalog
+    `t` (the digest language, English by default). The node summaries and error messages
+    stay in English on purpose: they are technical diagnostics each node builds from
+    dynamic pieces, read by whoever maintains the pipeline (trendsonar/chrome.py).
     """
     if not run_log:
         return ""
+    t = t or CHROME_EN
 
     ts   = "border-collapse:collapse;width:100%;margin:8px 0;font-size:0.82em;"
     th_s = "background:#2a2a4e;color:#aaa;padding:6px 10px;text-align:left;border:1px solid #3a3a5e;font-weight:normal;"
@@ -545,7 +562,7 @@ def _render_run_log(run_log: list, errors: list) -> str:
     total_str = f"{total_s/60:.1f}min" if total_s >= 60 else f"{total_s:.0f}s"
     rows.append(
         f"<tr style='border-top:2px solid #ccc'>"
-        f"<td style='{td_s}font-weight:600' colspan='2'>Total</td>"
+        f"<td style='{td_s}font-weight:600' colspan='2'>{html_text(t, 'log_total')}</td>"
         f"<td style='{td_d}font-weight:600'>{total_str}</td>"
         f"</tr>"
     )
@@ -555,20 +572,21 @@ def _render_run_log(run_log: list, errors: list) -> str:
     if errors:
         # Error messages may contain an excerpt of a remote page: escaped
         errs = "".join(f"<li style='color:#c0392b'>{html.escape(str(e))}</li>" for e in errors)
-        errors_html = f"<p style='margin:6px 0 0'><strong>⚠️ Errors:</strong><ul>{errs}</ul></p>"
+        errors_html = (f"<p style='margin:6px 0 0'><strong>{html_text(t, 'log_errors')}"
+                       f"</strong><ul>{errs}</ul></p>")
 
     header = (
         f"<thead><tr>"
-        f"<th style='{th_s}'>Node</th>"
-        f"<th style='{th_s}'>Summary</th>"
-        f"<th style='{th_s}text-align:right'>Duration</th>"
+        f"<th style='{th_s}'>{html_text(t, 'log_node')}</th>"
+        f"<th style='{th_s}'>{html_text(t, 'log_summary')}</th>"
+        f"<th style='{th_s}text-align:right'>{html_text(t, 'log_duration')}</th>"
         f"</tr></thead>"
     )
 
     return (
         f"<div style='margin-top:40px;border-top:1px solid #ddd;padding-top:16px'>"
         f"<h3 style='color:#888;font-size:0.85em;font-weight:600;margin:0 0 8px;letter-spacing:0.05em'>"
-        f"📋 EXECUTION REPORT</h3>"
+        f"{html_text(t, 'log_title')}</h3>"
         f"<table style='{ts}'>{header}<tbody>{''.join(rows)}</tbody></table>"
         f"{errors_html}"
         f"</div>"

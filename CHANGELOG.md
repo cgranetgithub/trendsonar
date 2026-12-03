@@ -86,6 +86,16 @@ a minor version may change the configuration format; such changes are listed her
 
 ### Changed
 
+- **The email chrome follows the digest language.** Every label around the digest — header
+  ("Veille Local AI · 3 décembre 2026 · 43 articles analysés"), count box, sources, run-log
+  title and headers, grounding, figures, accounts, regulatory and audit boxes, footer,
+  default email subject, and the "model not found" and "run interrupted" alert emails — is
+  now in `digest.language` (or the profile's `language:`), and `<html lang>` carries its
+  code. English and French are built in (`trendsonar/chrome.py`); another language is
+  translated once by the synthesis model and cached in `<data>/i18n/`, and any failure gives
+  English labels with a warning in the run's errors, never a lost digest. The run-log lines
+  and error messages stay in English (diagnostics). A custom `email.subject` and the
+  accounts box's `settings.title` are shown as written.
 - **The filter assesses each article alone** (one call, JSON answer: score, themes,
   press-release flag) on up to 12,000 characters of its text, in publication order,
   instead of batches of five excerpts: batch scores depended on the neighbouring articles.

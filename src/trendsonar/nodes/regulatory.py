@@ -26,6 +26,7 @@ from pathlib import Path
 
 import yaml
 
+from trendsonar.chrome import CHROME_EN, chrome, html_text
 from trendsonar.paths import profile_paths, resolve
 
 # Default display window. Eighteen months ahead: far enough for a client to have time to
@@ -98,28 +99,32 @@ def select_deadlines(deadlines: list[dict], today: date,
     return upcoming, recent
 
 
-def countdown(target: date, today: date) -> str:
+def countdown(target: date, today: date, t: dict | None = None) -> str:
     """
     Readable countdown: "today", "in 12 days", "in 4 months", "2 months ago".
 
     Months are whole calendar months counted from date to date: from October 7th to
     February 12th, there are 4 whole months, not 4.2. Below 45 days we count in days,
     because "in 1 month" for 44 days hides an urgency.
+
+    `t`: the chrome catalog of the digest language for the box (trendsonar/chrome.py).
+    English by default — which is what the synthesis prompt gets (calendar_prompt_text):
+    prompts are written in English, whatever the digest language.
     """
+    t = t or CHROME_EN
     delta = (target - today).days
     if delta == 0:
-        return "today"
+        return t["cd_today"]
     days = abs(delta)
     if days < 45:
-        unit = "day" if days == 1 else "days"
-        amount = f"{days} {unit}"
+        amount = t["cd_one_day"] if days == 1 else t["cd_days"].format(n=days)
     else:
         early, late = (today, target) if delta > 0 else (target, today)
         months = (late.year - early.year) * 12 + (late.month - early.month)
         if late.day < early.day:
             months -= 1  # the last month is not whole
-        amount = f"{months} month{'' if months == 1 else 's'}"
-    return f"in {amount}" if delta > 0 else f"{amount} ago"
+        amount = t["cd_one_month"] if months == 1 else t["cd_months"].format(n=months)
+    return (t["cd_in"] if delta > 0 else t["cd_ago"]).format(amount=amount)
 
 
 def _format_date(d: date) -> str:
@@ -127,15 +132,18 @@ def _format_date(d: date) -> str:
     return d.isoformat()
 
 
-def render_calendar_html(upcoming: list[dict], recent: list[dict], today: date) -> str:
+def render_calendar_html(upcoming: list[dict], recent: list[dict], today: date,
+                         t: dict | None = None) -> str:
     """
     HTML box of the deadlines. Empty string if there is nothing to display.
 
     Each row carries a link to the official text: the reader must be able to check a date
-    without trusting the box.
+    without trusting the box. `t`: the chrome catalog of the digest language
+    (trendsonar/chrome.py), English by default. Dates stay ISO: unambiguous in any language.
     """
     if not upcoming and not recent:
         return ""
+    t = t or CHROME_EN
 
     green = "#1b5e20"
 
@@ -143,12 +151,12 @@ def render_calendar_html(upcoming: list[dict], recent: list[dict], today: date) 
         out = []
         for d in items:
             src = escape(d["source"], quote=True)
-            label = escape(d.get("source_label") or "official text")
+            label = escape(d.get("source_label") or t["reg_official"])
             out.append(
                 f"<tr style='border-bottom:1px solid #e3ece3'>"
                 f"<td style='padding:6px 8px;vertical-align:top;white-space:nowrap'>"
                 f"<strong>{_format_date(d['date'])}</strong><br>"
-                f"<span style='color:#666;font-size:0.85em'>{escape(countdown(d['date'], today))}"
+                f"<span style='color:#666;font-size:0.85em'>{escape(countdown(d['date'], today, t))}"
                 f"</span></td>"
                 f"<td style='padding:6px 8px;vertical-align:top'>"
                 f"<strong>{escape(d['text'])}</strong><br>"
@@ -163,21 +171,19 @@ def render_calendar_html(upcoming: list[dict], recent: list[dict], today: date) 
         f"<div style='margin:24px 0;border:1px solid {green}40;border-left:4px solid {green};"
         f"background:#f4f8f4;padding:14px 18px'>",
         f"<h3 style='color:{green};font-size:0.9em;font-weight:600;margin:0 0 10px;"
-        f"letter-spacing:0.03em'>📅 REGULATORY DEADLINES</h3>",
+        f"letter-spacing:0.03em'>{html_text(t, 'reg_title')}</h3>",
     ]
     if upcoming:
         parts.append(f"<table style='{table_s}'>{rows(upcoming)}</table>")
     if recent:
         parts.append(
             "<p style='margin:12px 0 4px;color:#555;font-size:0.85em;font-weight:600'>"
-            "Recently entered into application</p>"
+            f"{html_text(t, 'reg_recent')}</p>"
             f"<table style='{table_s}'>{rows(recent)}</table>"
         )
     parts.append(
         "<p style='margin:10px 0 0;color:#888;font-size:0.78em'>"
-        "Dates taken from the official texts (EUR-Lex, service-public.gouv.fr) and "
-        "maintained by hand in a versioned file. No model is involved. A directive date "
-        "is the Union's: the French transposition may shift it.</p>"
+        f"{html_text(t, 'reg_note')}</p>"
     )
     parts.append("</div>")
     return "".join(parts)
@@ -247,7 +253,8 @@ def make_regulatory_node(profile: dict, today: date | None = None):
                 int(options.get("ahead_days", DEFAULT_AHEAD_DAYS)),
                 int(options.get("past_days", DEFAULT_PAST_DAYS)),
             )
-            html = render_calendar_html(upcoming, recent, run_day)
+            # The box in the digest language; the prompt text stays English (prompt)
+            html = render_calendar_html(upcoming, recent, run_day, chrome(profile))
             prompt_text = calendar_prompt_text(upcoming, recent, run_day)
         except Exception as e:
             return degrade(f"{type(e).__name__}: {e}")

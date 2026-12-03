@@ -44,7 +44,8 @@ from trendsonar.nodes.fulltext import verified_sentences
 from trendsonar.nodes.grounding import figures_not_in
 from trendsonar.nodes import rankings as _rankings
 from trendsonar.nodes.fulltext import min_article_chars
-from trendsonar.nodes.synthesize import (AUDIT_REPORT_SLOT, AUDIT_SLOT, LANGUAGE_NAMES,
+from trendsonar.chrome import chrome_and_warning, language_code
+from trendsonar.nodes.synthesize import (AUDIT_REPORT_SLOT, AUDIT_SLOT,
                                          NUM_CTX_SYNTHESIZE, _continuity_block,
                                          _format_articles, _local_inventory, _previous_trends,
                                          _render_html, _render_run_log, _render_sources,
@@ -186,30 +187,9 @@ How to use them:
 
 """
 
-TEXT = {
-    "French": {
-        "box": "**Ce que le comptage a détecté cette semaine** _(sources indépendantes par "
-               "semaine, communiqués exclus, sur {weeks} semaines)_",
-        "spike": "{observed} sources cette semaine, ≈{expected:.1f} attendues",
-        "rise": "{recent:.0%} des sources sur 4 semaines, contre {before:.0%} avant",
-        "nothing": "aucun sujet n'a nettement gagné de sources indépendantes",
-        "no_corpus": "## Rien de saillant cette semaine\n\nAucun article lu en entier sur "
-                     "les deux dernières semaines : pas de matière pour un digest.",
-        "failed_all": "## ⚠️ Digest non rédigé\n\nUne erreur a empêché l'écriture : `{error}`. "
-                      "Les articles restent en base, ils seront repris au prochain run.",
-    },
-    "English": {
-        "box": "**What the counting detected this week** _(independent sources per week, "
-               "press releases excluded, over {weeks} weeks)_",
-        "spike": "{observed} sources this week, ≈{expected:.1f} expected",
-        "rise": "{recent:.0%} of sources over 4 weeks, against {before:.0%} before",
-        "nothing": "no subject clearly gained independent sources",
-        "no_corpus": "## Nothing salient this week\n\nNo article read in full over the last "
-                     "two weeks: no material for a digest.",
-        "failed_all": "## ⚠️ Digest not written\n\nAn error stopped the writing: `{error}`. "
-                      "The articles stay in the database and come back on the next run.",
-    },
-}
+# The count box, the "nothing salient" and "digest not written" texts lived here (a TEXT
+# table, French and English) until 2026-12-03: they are reader-visible chrome and now come
+# from trendsonar/chrome.py like every other label of the email.
 
 
 def _sparkline(curve: list[int]) -> str:
@@ -283,8 +263,10 @@ def make_trend_digest_node(profile: dict):
     min_chars = min_article_chars(settings["pipeline"])
     min_sources = settings["pipeline"].get("min_sources_per_trend", 3)
     language = digest_language(profile)
-    text = TEXT.get(language, TEXT["English"])
-    lang_code = next((c for c, n in LANGUAGE_NAMES.items() if n == language), "en")
+    # Language code of the HTML (`<html lang>`, header date); the chrome catalog itself is
+    # read at run time (trendsonar/chrome.py): another language than en/fr may need a model
+    # call, which has no place in building the graph
+    lang_code = language_code(profile)
     display_name = profile.get("display_name") or name
     # The synthesis prompt: the package's generic rules with the reader brief inserted
     # (trendsonar/reader.py) — profiles no longer carry their own prompt (2026-12-03)
@@ -433,16 +415,20 @@ def make_trend_digest_node(profile: dict):
         # synthesize: a past digest's title must not make a figure look supported
         return corpus, prompt, articles_text, continuity
 
-    def box(signals: list, weeks: int) -> str:
-        lines = [text["box"].format(weeks=weeks), ""]
+    def box(signals: list, weeks: int, t: dict) -> str:
+        # Numbers are formatted here, not in the catalog: a translated message carries
+        # plain {placeholders} only (trendsonar/chrome.py)
+        lines = [t["count_box"].format(weeks=weeks), ""]
         for s in signals:
             if s["kind"] == "spike":
-                nums = text["spike"].format(observed=s["observed"], expected=s["expected"])
+                nums = t["count_spike"].format(observed=s["observed"],
+                                               expected=f"{s['expected']:.1f}")
             else:
-                nums = text["rise"].format(recent=s["share_recent"], before=s["share_before"])
+                nums = t["count_rise"].format(recent=f"{s['share_recent']:.0%}",
+                                              before=f"{s['share_before']:.0%}")
             lines.append(f"- {s['label']} — {nums} `{_sparkline(s['curve'])}`")
         if not signals:
-            lines.append(f"- {text['nothing']}")
+            lines.append(f"- {t['count_nothing']}")
         return "\n".join(lines)
 
     def trend_digest(state: dict) -> dict:
@@ -451,6 +437,11 @@ def make_trend_digest_node(profile: dict):
         signals = state.get("trends") or []
         errors = list(state.get("errors", []))
         weeks = (state.get("trends_info") or {}).get("weeks", 0)
+        # Every label of the email in the digest language. Never raises: a failed
+        # translation (another language than en/fr) gives English labels and a warning
+        t, chrome_warning = chrome_and_warning(profile)
+        if chrome_warning:
+            errors.append(chrome_warning)
         corpus, body, prompt, articles_text, continuity, failed = [], "", "", "", "", False
         summary_errors.clear()
         summary_stats.update(written=0, retried=0, passages_only=0)
@@ -463,9 +454,9 @@ def make_trend_digest_node(profile: dict):
             # Ollama down, database locked…: the email still goes out and says why
             errors.append(f"trend_digest: digest not written — {e}")
             failed = True
-            shown_md = text["failed_all"].format(error=e)
+            shown_md = t["failed_all"].format(error=e)
         else:
-            shown_md = (box(signals, weeks) + "\n\n" + body) if corpus else text["no_corpus"]
+            shown_md = (box(signals, weeks, t) + "\n\n" + body) if corpus else t["no_corpus"]
             if corpus and not body:
                 failed = True
                 errors.append("trend_digest: the model returned an empty digest")
@@ -507,14 +498,14 @@ def make_trend_digest_node(profile: dict):
                 errors.append(f"rankings: extraction failed — {e}")
 
         html = _render_html(shown_md, run_date, len(corpus), name, lang_code,
-                            display_name=display_name)
+                            display_name=display_name, t=t)
         regulatory_html = state.get("regulatory_context", "")
         if regulatory_html:
             html = html.replace(AUDIT_SLOT, AUDIT_SLOT + regulatory_html)
         html = html.replace('<div class="footer">',
-                            f'{_render_sources(corpus)}\n  <div class="footer">')
+                            f'{_render_sources(corpus, t)}\n  <div class="footer">')
         html = html.replace('<div class="footer">',
-                            f'{AUDIT_REPORT_SLOT}\n{_render_run_log(run_log, errors)}'
+                            f'{AUDIT_REPORT_SLOT}\n{_render_run_log(run_log, errors, t)}'
                             f'\n  <div class="footer">')
         reports_dir = paths.reports(name)
         report_path = _save_report(html, run_date, name, force, dry_run, reports_dir)

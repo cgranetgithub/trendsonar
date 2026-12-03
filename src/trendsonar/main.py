@@ -6,6 +6,7 @@ from datetime import date
 import httpx
 from dotenv import load_dotenv
 
+from trendsonar.chrome import chrome, language_code
 from trendsonar.config import ConfigError, feature_warnings, list_profiles, load_profile
 from trendsonar.paths import EXAMPLES_HOME, Paths, profile_paths, resolve
 from trendsonar.graph import build_graph
@@ -125,23 +126,24 @@ def send_alert(profile: dict, profile_name: str, run_date: str, missing: list[st
 
     The retries are those of the send node (SEND_RETRY_DELAYS_S): the first cause of alert
     is a run right after the boot, when DNS is not yet resolving.
+
+    The email is in the digest language (trendsonar/chrome.py) with translate=False: no
+    model call here, Ollama is what may be missing — another language than en/fr uses its
+    cached translation, or English.
     """
+    t = chrome(profile, translate=False)
     items = "\n".join(f"- `{m}`" for m in missing)
     if llm_backend(profile.get("settings") or {}) == "claude_code":
         # The Claude backend's only preflight failure is a missing binary (llm.py)
-        title, fix = ("Claude Code not available",
-                      "Install Claude Code, or set `llm.claude_bin` in settings.yaml to its "
-                      "full path (systemd units have a minimal PATH).")
+        title, fix = t["alert_claude_title"], t["alert_claude_fix"]
     else:
-        title, fix = ("Ollama model(s) not found",
-                      "Check `ollama list` and settings.yaml, then reinstall the model "
-                      "(`ollama pull <name>`) or change the config.")
+        title, fix = t["alert_ollama_title"], t["alert_ollama_fix"]
     note = (
-        f"## ⚠️ Run cancelled — {title}\n\n{items}\n\n"
-        f"The pipeline was not launched so as not to consume today's articles "
-        f"without being able to score them. {fix}"
+        f"## {t['alert_cancelled'].format(title=title)}\n\n{items}\n\n"
+        f"{t['alert_not_launched']} {fix}"
     )
-    html = _render_html(note, run_date, 0, profile_name, display_name=profile.get("display_name"))
+    html = _render_html(note, run_date, 0, profile_name, language_code(profile),
+                        display_name=profile.get("display_name"), t=t)
     # `force` comes from the profile (set by run()): the variable does not exist in this
     # scope, and its absence made the alert crash on a NameError — the "model not found"
     # email never went out (review of 2026-10-07, regression of 2026-09-07).
@@ -165,17 +167,23 @@ def send_failure(profile: dict, profile_name: str, run_date: str, exc: Exception
     Same channel as the digest, for the same reason as send_alert: the user reads
     emails, not journalctl. If the send fails despite the send node's retries, the systemd
     journal keeps the full trace.
+
+    In the digest language (trendsonar/chrome.py), without any model call; the error and
+    the trace stay as Python wrote them.
     """
+    t = chrome(profile, translate=False)
     # The trace is put in an indented code block: _md_to_html escapes it, nothing is interpreted
     last_lines = "\n".join("    " + line for line in trace.strip().splitlines()[-12:])
+    command = f"`journalctl --user -u trendsonar@{profile_name}`"
     note = (
-        f"## ❌ Run interrupted — {type(exc).__name__}\n\n"
-        f"The pipeline stopped on an unexpected error: {exc}\n\n"
-        f"No article was marked as seen: they will all be picked up again on the next run.\n\n"
-        f"End of the trace (full in `journalctl --user -u trendsonar@{profile_name}`):\n\n"
+        f"## {t['failure_title'].format(error_type=type(exc).__name__)}\n\n"
+        f"{t['failure_error'].format(error=exc)}\n\n"
+        f"{t['failure_nothing_seen']}\n\n"
+        f"{t['failure_trace'].format(command=command)}\n\n"
         f"{last_lines}"
     )
-    html = _render_html(note, run_date, 0, profile_name, display_name=profile.get("display_name"))
+    html = _render_html(note, run_date, 0, profile_name, language_code(profile),
+                        display_name=profile.get("display_name"), t=t)
     _save_report(html, run_date, profile_name, profile.get("force", False),
                  reports_dir=profile_paths(profile).reports(profile_name))
     try:

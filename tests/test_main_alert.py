@@ -218,3 +218,31 @@ def test_send_alert_names_claude_when_the_backend_is_claude(monkeypatch):
     main.send_alert(profile, "local-ai", "2026-12-02", ["`claude` not found"])
     assert "Claude Code not available" in sent[0]
     assert "ollama pull" not in sent[0]
+
+
+def test_alert_emails_follow_the_digest_language(monkeypatch):
+    """
+    A French profile gets its alerts in French (trendsonar/chrome.py, 2026-12-03): the
+    "model not found" and "run interrupted" emails are read by the same reader as the
+    digest. No model call: the catalog is read with translate=False.
+    """
+    sent = []
+    monkeypatch.setattr(main, "_save_report", lambda *a, **k: None)
+    monkeypatch.setattr(main, "make_send_node",
+                        lambda profile: lambda state: sent.append(state["digest_html"])
+                        or {"errors": []})
+    profile = {"language": "fr", "settings": {}}
+    main.send_alert(profile, "local-ai", "2026-12-03", ["qwen3.8:27b"])
+    main.send_failure(profile, "local-ai", "2026-12-03", RuntimeError("x"), "Traceback")
+    alert, failure = sent
+    assert "Exécution annulée — Modèle(s) Ollama introuvable(s)" in alert
+    assert '<html lang="fr">' in alert and "3 décembre 2026" in alert
+    assert "Run cancelled" not in alert and "not found" not in alert
+    assert "Exécution interrompue — RuntimeError" in failure
+    assert "Aucun article n'a été marqué comme vu" in failure
+    assert "Run interrupted" not in failure and "Watch" not in failure
+    # the Claude backend's alert too
+    sent.clear()
+    main.send_alert({"language": "fr", "settings": {"llm": {"backend": "claude_code"}}},
+                    "local-ai", "2026-12-03", ["`claude` not found"])
+    assert "Claude Code indisponible" in sent[0] and "not available" not in sent[0]
