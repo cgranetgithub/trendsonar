@@ -81,7 +81,27 @@ def test_dropped_sources_say_why():
     stale = src.check_source(client, "Old", "https://old.example/feed", today=TODAY)
     assert not stale.ok and stale.error == "silent since 2026-06-01"
     gone = src.check_source(client, "Gone", "https://gone.example/", today=TODAY)
-    assert not gone.ok and gone.error.startswith("unreachable")
+    assert not gone.ok and gone.error == "no feed found (home page: HTTP 404)"
+
+
+def test_a_home_page_refused_to_scripts_still_finds_the_feed():
+    """ademe.fr and iea.org answered 403 on their home page on the first real run."""
+    client = client_for({"https://a.example/": (403, b"denied", "text/html"),
+                         "https://a.example/rss": (200, FRESH, "application/rss+xml")})
+    assert src.check_source(client, "A", "https://a.example/", today=TODAY).feed_url \
+        == "https://a.example/rss"
+
+
+def test_an_invented_domain_is_dropped_not_raised():
+    """The guard resolves DNS itself: socket.gaierror escaped httpx on the first real run."""
+    import socket
+
+    def guard(request):
+        raise socket.gaierror(-2, "Name or service not known")
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200)),
+                          event_hooks={"request": [guard]})
+    check = src.check_source(client, "Ghost", "https://ghost.example/", today=TODAY)
+    assert not check.ok and check.error == "unreachable: gaierror"
 
 
 def test_a_private_address_is_refused_by_the_guard():
@@ -96,12 +116,20 @@ def test_a_private_address_is_refused_by_the_guard():
 # ── proposals and sources.yaml ───────────────────────────────────────────────
 
 class FakeLLM:
-    def __init__(self, *answers):
-        self.answers, self.prompts = list(answers), []
+    """
+    Scripted proposals; the relevance call (recognised by its prompt) gets `relevance`,
+    by default "every source relevant".
+    """
+
+    def __init__(self, *answers, relevance='{"sources": []}'):
+        self.answers, self.prompts, self.relevance = list(answers), [], relevance
 
     def invoke(self, messages):
         assert isinstance(messages, list), "the model must be given a list of messages"
-        self.prompts.append(messages[0].content)
+        prompt = messages[0].content
+        self.prompts.append(prompt)
+        if "feeds verified" in prompt:
+            return SimpleNamespace(content=self.relevance)
         return SimpleNamespace(content=self.answers.pop(0))
 
 
@@ -199,7 +227,8 @@ def test_more_proposals_exclude_what_was_already_proposed(tmp_path):
     io = ScriptedIO("", "y", "", "", "")     # keep A, more, keep B, no more, no own site
     assert src.choose_sources(llm, io, cf.MESSAGES_EN, {}, "English", tmp_path,
                               checker=checker) == 2
-    assert "A" in llm.prompts[1].split("already considered:")[1]
+    proposals = [p for p in llm.prompts if "already considered:" in p]
+    assert "A" in proposals[1].split("already considered:")[1]
     assert sum(line.startswith("── A") for line in io.said) == 1   # A not offered twice
 
 
@@ -225,3 +254,57 @@ def test_the_source_messages_exist_in_both_catalogs():
     for key in ("sources_intro", "sources_accept", "sources_more", "sources_own",
                 "sources_few", "next_check"):
         assert cf.MESSAGES_EN[key] and cf.MESSAGES_FR[key]
+
+
+def test_doubtful_sources_come_last_and_default_to_no(tmp_path):
+    llm = FakeLLM(json.dumps({"outlets": [{"name": "Museum", "url": "https://m.example"},
+                                          {"name": "Energy", "url": "https://e.example"}],
+                              "search_queries": []}),
+                  relevance=json.dumps({"sources": [
+                      {"n": 1, "relevant": "false", "why": "an art museum"},
+                      {"n": 2, "relevant": True, "why": "industrial heat"}]}))
+    checker = checker_from({"Museum": ok("Museum", "https://m.example/feed"),
+                            "Energy": ok("Energy", "https://e.example/feed")})
+    io = ScriptedIO("", "", "", "")          # keep Energy, Enter on Museum, no more, no site
+    assert src.choose_sources(llm, io, cf.MESSAGES_EN, {}, "English", tmp_path,
+                              checker=checker) == 1
+    offered = [line for line in io.said if line.startswith("── ")]
+    assert offered[0].startswith("── Energy") and offered[1].startswith("── Museum")
+    assert any("⚠ an art museum" in line for line in io.said)
+    feeds = yaml.safe_load((tmp_path / "sources.yaml").read_text())["feeds"]
+    assert [f["name"] for f in feeds] == ["Energy"]
+
+
+def test_search_adds_real_outlets_once_and_deduplicates_by_domain(tmp_path):
+    llm = FakeLLM(json.dumps({"outlets": [{"name": "ADEME", "url": "https://www.ademe.fr/"}],
+                              "search_queries": ["heat pump plant"]}))
+    calls = []
+
+    def searcher(cfg, queries, excluded):
+        calls.append((queries, set(excluded)))
+        return [{"name": "ademe.fr", "url": "https://ademe.fr/", "why": "found"},
+                {"name": "news.example", "url": "https://news.example/", "why": "found"}]
+    checker = checker_from({"ADEME": ok("ADEME", "https://ademe.fr/feed"),
+                            "news.example": ok("news.example", "https://news.example/feed")})
+    io = ScriptedIO("", "", "y", "", "")     # keep both, more, (nothing new), no own site
+    llm.answers.append(json.dumps({"outlets": [], "search_queries": []}))
+    assert src.choose_sources(llm, io, cf.MESSAGES_EN, {}, "English", tmp_path,
+                              checker=checker, search_cfg={"enabled": True},
+                              searcher=searcher) == 2
+    assert len(calls) == 1 and "ademe.fr" in calls[0][1]      # search on the first round only
+    assert sum(line.startswith("── ") for line in io.said) == 2   # ademe.fr not offered twice
+
+
+def test_search_outlets_counts_domains_and_skips_excluded(monkeypatch):
+    payload = {"results": [
+        {"url": "https://www.trade.example/a", "title": "Heat pumps in dairies"},
+        {"url": "https://trade.example/b", "title": "Another"},
+        {"url": "https://other.example/c", "title": "Solar heat"},
+        {"url": "https://linkedin.com/post", "title": "Post"},
+        {"url": "https://x.example/press-release/1", "title": "PR"}]}
+    monkeypatch.setattr(src, "fetch_query", lambda client, cfg, q: payload)
+    cfg = {"exclude_domains": ["linkedin.com"], "exclude_url_patterns": ["/press-release"]}
+    got = src.search_outlets(cfg, ["q"], {"other.example"}, client=object(),
+                             sleep=lambda s: None)
+    assert got == [{"name": "trade.example", "url": "https://www.trade.example/",
+                    "why": "🔎 « Heat pumps in dairies »"}]

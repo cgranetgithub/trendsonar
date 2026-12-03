@@ -31,6 +31,7 @@ ranking sources by what they brought, retiring silent ones.
 
 import json
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -46,6 +47,7 @@ from trendsonar.configure import ask_model, is_yes
 from trendsonar.llm import clean_json
 from trendsonar.nodes.collect import FEED_HEADERS, _parse_date
 from trendsonar.nodes.fulltext import UnsafeURL, _check_request
+from trendsonar.nodes.search import fetch_query, host_of, parse_results
 
 SILENT_AFTER_DAYS = 90       # a feed with nothing newer is dead for a weekly watch
 PREVIEW_TITLES = 5
@@ -53,6 +55,9 @@ CHECK_WORKERS = 8
 CHECK_TIMEOUT_S = 15
 # Tried on the site root when the page announces no feed. WordPress (/feed), most static
 # site generators (/index.xml, /feed.xml, /atom.xml) and many CMS (/rss, /rss.xml).
+# Never proposed from search results, whatever the profile excludes: reference works and
+# encyclopedias have feeds (Wikipedia's "picture of the day") but are not outlets.
+DISCOVERY_SKIP = {"wikipedia.org", "wikimedia.org", "wiktionary.org"}
 COMMON_FEED_PATHS = ("/feed", "/rss", "/feed.xml", "/rss.xml", "/atom.xml", "/index.xml",
                      "/feed/atom", "/blog/feed")
 
@@ -70,15 +75,22 @@ do their own reporting or analysis over aggregators; prefer outlets in {language
 English. Two sections of one outlet count as one. Do not list these, already considered:
 {excluded}
 
-For each outlet give the URL of its home page or of the section that matches the reader (a
-feed URL if you know it), and one short reason in {language} saying what it brings to this
-reader. Then write 3 to 5 web search queries, in the languages the best sources write in,
-that would find articles this reader needs outside these feeds — specific, not just the
-domain's name.
+Only list outlets whose web address you are sure of: an invented or outdated address is
+worse than a shorter list. For each outlet give the URL of its home page or of the section
+that matches the reader (a feed URL if you know it), and one short reason in {language}
+saying what it brings to this reader.
+
+Then write:
+- "search_queries": 3 to 5 web search queries, in the languages the best sources write in,
+  that would find articles this reader needs outside these feeds — specific, not just the
+  domain's name;
+- "discovery_queries": 6 to 8 SHORT queries (2 to 5 words) naming the subject the way news
+  headlines do, half in {language} and half in English, to find which outlets write about
+  it now (e.g. "industrial heat pump", "chaleur fatale industrie").
 
 Reply with a JSON object:
 {{"outlets": [{{"name": "...", "url": "https://...", "why": "..."}}, ...],
- "search_queries": ["...", ...]}}"""
+ "search_queries": ["...", ...], "discovery_queries": ["...", ...]}}"""
 
 
 @dataclass
@@ -89,8 +101,10 @@ class SourceCheck:
     why: str = ""
     feed_url: str = ""           # the working feed, when found
     titles: list = field(default_factory=list)   # (date YYYY-MM-DD, title), newest first
+    sample: list = field(default_factory=list)   # up to 10 titles, for the relevance judge
     newest: str = ""             # date of the newest entry
     error: str = ""              # why it was dropped
+    off_topic: str = ""          # the model's doubt: shown apart, refused by default
 
     @property
     def ok(self) -> bool:
@@ -118,9 +132,10 @@ def propose(llm, brief: dict, language: str, excluded: list[str], count: int = 1
         name, url = str(o.get("name") or "").strip(), str(o.get("url") or "").strip()
         if name and urlsplit(url).scheme in ("http", "https"):
             outlets.append({"name": name, "url": url, "why": str(o.get("why") or "").strip()})
-    queries = [q.strip() for q in data.get("search_queries") or []
-               if isinstance(q, str) and q.strip()]
-    return {"outlets": outlets, "search_queries": queries[:5]}
+    def strings(key):
+        return [q.strip() for q in data.get(key) or [] if isinstance(q, str) and q.strip()]
+    return {"outlets": outlets, "search_queries": strings("search_queries")[:5],
+            "discovery_queries": strings("discovery_queries")[:8]}
 
 
 # ── verification ─────────────────────────────────────────────────────────────
@@ -173,11 +188,16 @@ def check_source(client: httpx.Client, name: str, url: str, why: str = "",
     today = today or datetime.now(timezone.utc)
     try:
         response = client.get(url)
-        response.raise_for_status()
-        feed = _parse_feed(response.content)
-        candidates = [] if feed else (
-            feed_links(response.text, str(response.url))
-            + [urljoin(str(response.url), p) for p in COMMON_FEED_PATHS])
+        if response.status_code >= 400:
+            # many sites refuse their home page to scripts (403 on ademe.fr, iea.org on the
+            # first real run) but serve their feed: try the usual feed paths anyway
+            feed = None
+            candidates = [urljoin(str(response.url), p) for p in COMMON_FEED_PATHS]
+        else:
+            feed = _parse_feed(response.content)
+            candidates = [] if feed else (
+                feed_links(response.text, str(response.url))
+                + [urljoin(str(response.url), p) for p in COMMON_FEED_PATHS])
         feed_url = str(response.url) if feed else ""
         for candidate in candidates:
             try:
@@ -190,16 +210,24 @@ def check_source(client: httpx.Client, name: str, url: str, why: str = "",
             except httpx.HTTPError:
                 continue
         if not feed:
-            result.error = "no feed found"
+            result.error = ("no feed found" if response.status_code < 400
+                            else f"no feed found (home page: HTTP {response.status_code})")
             return result
         result.feed_url = feed_url
         result.titles, result.newest = _preview(feed)
+        result.sample = [(e.get("title") or "").strip() for e in feed.entries[:10]
+                         if (e.get("title") or "").strip()]
         if not result.newest or (today - datetime.fromisoformat(result.newest)
                                  .replace(tzinfo=timezone.utc)).days > SILENT_AFTER_DAYS:
             result.error = f"silent since {result.newest or 'ever'}"
     except UnsafeURL as e:
         result.error = f"refused: {e}"
     except (httpx.HTTPError, ValueError) as e:
+        result.error = f"unreachable: {type(e).__name__}"
+    except Exception as e:
+        # the public-address guard resolves the host itself: a domain the model invented
+        # raises socket.gaierror there, outside httpx (found on the first real run,
+        # 2026-12-03). One bad proposal must never stop the step.
         result.error = f"unreachable: {type(e).__name__}"
     return result
 
@@ -221,6 +249,114 @@ def check_all(outlets: list[dict], client: httpx.Client | None = None) -> list[S
     finally:
         if own:
             client.close()
+
+
+# ── outlets found by search ──────────────────────────────────────────────────
+
+def search_outlets(cfg: dict, queries: list[str], excluded: set[str],
+                   client: httpx.Client | None = None, sleep=time.sleep,
+                   limit: int = 25) -> list[dict]:
+    """
+    Outlets that publish on the subject NOW: the brief's queries sent to the local SearXNG
+    instance (when `search.enabled`), the result domains counted, most frequent first.
+    Measured on 2026-12-03: the local model's own list had 1 to 2 working feeds out of 15
+    (invented domains, sites that changed hands); search results are real, current sites.
+    Excluded: the profile's excluded domains and URL patterns (wires, social networks) and
+    the hosts already proposed. A failed query is skipped: search is a bonus here.
+
+    Categories "news,general", not the pipeline's "news": measured the same day on an
+    industrial-heat brief, news alone gave 4 working feeds out of 9 outlets, mostly general
+    press; news+general gave 14 out of 30, among them the specialist sources the model never
+    named (a heat-pump programme of the IEA, the solar-thermal trade body, the food
+    industry's technical centre). Outlets are keyed by HOST, not by `source_identity`: that
+    one maps enerplan.asso.fr to "asso.fr" and every *.gouv.fr site to one source.
+    """
+    own = client is None
+    client = client or httpx.Client(timeout=float(cfg.get("timeout_s", 20)))
+    skip_domains = set(cfg.get("exclude_domains") or []) | excluded
+    skip_patterns = [p.lower() for p in cfg.get("exclude_url_patterns") or []]
+    found: dict[str, dict] = {}
+    try:
+        for i, query in enumerate(queries):
+            if i:
+                sleep(float(cfg.get("pause_s", 2)))
+            try:
+                # a year, not the pipeline's month: we look for outlets, not this week's news
+                payload = fetch_query(client, {**cfg, "time_range": "year",
+                                               "categories": "news,general"}, query)
+            except Exception:
+                continue
+            for r in parse_results(payload, query, datetime.now(timezone.utc)):
+                domain = host_of(r["url"])
+                if (not domain or any(domain == d or domain.endswith("." + d)
+                                      for d in skip_domains | DISCOVERY_SKIP)
+                        or any(p in r["url"].lower() for p in skip_patterns)):
+                    continue
+                entry = found.setdefault(domain, {
+                    "name": domain, "url": f"{urlsplit(r['url']).scheme}://"
+                                          f"{urlsplit(r['url']).hostname}/",
+                    "why": f"🔎 « {r['title'][:90]} »", "count": 0})
+                entry["count"] += 1
+    finally:
+        if own:
+            client.close()
+    ranked = sorted(found.values(), key=lambda e: -e["count"])[:limit]
+    return [{k: e[k] for k in ("name", "url", "why")} for e in ranked]
+
+
+# ── relevance of the verified sources ────────────────────────────────────────
+
+RELEVANCE_PROMPT = """A weekly trend digest is being set up for the reader below. These
+sources were found and their feeds verified; here are their latest titles. The reader will
+look at every source and decide; your only job is to remove the ones that are plainly about
+ANOTHER FIELD altogether — a museum, a sports club, a company or organisation unrelated to
+the reader's domain, a domain that changed hands. A general outlet, a sector outlet, or a
+site whose recent titles are near the subject without matching it exactly is relevant: a
+few titles are a small sample. When in doubt, relevant.
+
+READER BRIEF
+{brief}
+
+SOURCES
+{sources}
+
+Reply with a JSON object: {{"sources": [{{"n": 1, "relevant": true, "why": "..."}}, ...]}},
+one entry per source, "why" in {language}, one short sentence."""
+
+
+def judge_relevance(llm, brief: dict, checks: list[SourceCheck], language: str) -> None:
+    """
+    Marks sources about another field altogether (`off_topic` = the model's reason), in
+    place; they are offered last, refused by default. The preview of the titles already lets the user refuse them, but a museum's feed
+    offered to an energy engineer (first real run, 2026-12-03: the domain had changed hands)
+    only wastes their attention. Deliberately lenient: a first wording ("does it publish on
+    what this reader looks for?") rejected edie.net, energynews.pro and cdurable.info for an
+    industrial-heat reader on five titles each — the user qualifies sources, not the model.
+    On any failure nothing is marked.
+    """
+    if not checks:
+        return
+    listing = "\n\n".join(
+        f"{n}. {c.name} — {c.feed_url}\n" + "\n".join(f"   - {t}" for t in c.sample)
+        for n, c in enumerate(checks, 1))
+    try:
+        data = json.loads(clean_json(ask_model(llm, RELEVANCE_PROMPT.format(
+            brief=yaml.safe_dump(brief, allow_unicode=True, sort_keys=False),
+            sources=listing, language=language))))
+        verdicts = data.get("sources") if isinstance(data, dict) else None
+    except Exception:
+        return
+    for v in verdicts or []:
+        if not isinstance(v, dict):
+            continue
+        try:
+            check = checks[int(v.get("n")) - 1]
+        except (TypeError, ValueError, IndexError):
+            continue
+        relevant = v.get("relevant")
+        if relevant is False or (isinstance(relevant, str)
+                                 and relevant.strip().lower() in ("false", "no")):
+            check.off_topic = str(v.get("why") or "off topic").strip()
 
 
 # ── sources.yaml ─────────────────────────────────────────────────────────────
@@ -262,18 +398,24 @@ def _site_name(url: str) -> str:
 
 
 def choose_sources(llm, io, msgs: dict, brief: dict, language: str, profile_dir: Path,
-                   min_sources: int = 3, checker=check_all) -> int:
+                   min_sources: int = 3, checker=check_all, search_cfg: dict | None = None,
+                   searcher=search_outlets) -> int:
     """
     Runs the sources step and writes sources.yaml. Returns the number of feeds accepted.
-    `checker(outlets) -> [SourceCheck]` is injected for tests.
+    `checker(outlets) -> [SourceCheck]` and `searcher` are injected for tests; search is
+    used only when `search_cfg` is given with `enabled: true`.
     """
     path = profile_dir / "sources.yaml"
     seen: list[str] = []
     if path.is_file():
         current = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         seen = [f.get("name", "") for f in current.get("feeds") or [] if isinstance(f, dict)]
+    seen_hosts = {host_of(f.get("url", "")) for f in
+                  (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("feeds") or []
+                  if isinstance(f, dict)} if path.is_file() else set()
     accepted: list[dict] = []
     queries: list[str] = []
+    round_no = 0
 
     io.say("")
     io.say(msgs["sources_intro"])
@@ -283,15 +425,38 @@ def choose_sources(llm, io, msgs: dict, brief: dict, language: str, profile_dir:
             proposal = propose(llm, brief, language, seen)
         except Exception as e:
             io.say(msgs["model_error"].format(error=str(e)[:120]))
-            proposal = {"outlets": [], "search_queries": []}
+            proposal = {"outlets": [], "search_queries": [], "discovery_queries": []}
         if not queries:
             queries = proposal["search_queries"]
-        outlets = [o for o in proposal["outlets"] if o["name"] not in seen]
-        seen += [o["name"] for o in outlets]
-        checks = checker(outlets) if outlets else []
-        good = [c for c in checks if c.ok]
-        io.say(msgs["sources_checked"].format(ok=len(good), total=len(checks)))
-        for check in good:
+        outlets = proposal["outlets"]
+        # the first round also asks the local search engine, when there is one
+        # short headline-like queries find outlets; the long pipeline queries found too few
+        # news results to name more than two outlets (first real runs, 2026-12-03)
+        discovery = proposal.get("discovery_queries") or queries
+        if search_cfg and search_cfg.get("enabled") and discovery and round_no == 0:
+            hosts = {host_of(o["url"]) for o in outlets} | seen_hosts
+            outlets = outlets + searcher(search_cfg, discovery, hosts)
+        round_no += 1
+        # one entry per outlet: by name and by domain (the model's "ADEME" and the search
+        # result ademe.fr are one source)
+        fresh = []
+        for o in outlets:
+            host = host_of(o["url"])
+            if o["name"] in seen or (host and host in seen_hosts):
+                continue
+            seen.append(o["name"])
+            seen_hosts.add(host)
+            fresh.append(o)
+        checks = checker(fresh) if fresh else []
+        verified = [c for c in checks if c.ok]
+        judge_relevance(llm, brief, verified, language)
+        io.say(msgs["sources_checked"].format(ok=len(verified), total=len(checks)))
+        # the model's doubts come last and default to "no"; the user still sees them —
+        # the judge also doubted Le Monde and Carbon Brief for an industrial-heat reader
+        for check in sorted(verified, key=lambda c: bool(c.off_topic)):
+            if check.off_topic and check is next(c for c in verified if c.off_topic):
+                io.say("")
+                io.say(msgs["sources_doubtful"])
             if _offer(io, msgs, check):
                 accepted.append({"name": check.name, "url": check.feed_url})
         if not is_yes(io.ask(msgs["sources_more"]), msgs):
@@ -328,7 +493,11 @@ def _offer(io, msgs: dict, check: SourceCheck) -> bool:
     io.say(f"── {check.name} — {check.feed_url}")
     if check.why:
         io.say(f"   {check.why}")
+    if check.off_topic:
+        io.say(f"   ⚠ {check.off_topic}")
     for date, title in check.titles:
         io.say(f"   {date}  {title[:100]}")
+    if check.off_topic:                                  # Enter refuses a doubtful source
+        return is_yes(io.ask(msgs["sources_accept_doubtful"]), msgs)
     answer = io.ask(msgs["sources_accept"])
     return not answer.strip() or is_yes(answer, msgs)   # Enter keeps it

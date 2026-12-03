@@ -212,6 +212,9 @@ MESSAGES_EN = {
     "sources_searching": "Looking for sources…",
     "sources_checked": "{ok} sources with a working feed out of {total} proposed.",
     "sources_accept": "Keep this source? [Y/n]",
+    "sources_doubtful": "The model doubts that these feeds cover your subject. Keep one only if "
+                        "you know it does.",
+    "sources_accept_doubtful": "Keep it anyway? [y/N]",
     "sources_more": "More proposals? (y/N)",
     "sources_own": "A site you already read? Paste its address (Enter to finish).",
     "sources_failed": "No usable feed found at {url} ({error}).",
@@ -275,6 +278,9 @@ MESSAGES_FR = {
     "sources_searching": "Je cherche des sources…",
     "sources_checked": "{ok} sources avec un flux qui marche sur {total} proposées.",
     "sources_accept": "Garder cette source ? [O/n]",
+    "sources_doubtful": "Le modèle doute que ces flux couvrent ton sujet. N'en garde un que si "
+                        "tu sais qu'il le couvre.",
+    "sources_accept_doubtful": "La garder quand même ? [o/N]",
     "sources_more": "D'autres propositions ? (o/N)",
     "sources_own": "Un site que tu lis déjà ? Colle son adresse (Entrée pour finir).",
     "sources_failed": "Pas de flux utilisable trouvé à {url} ({error}).",
@@ -892,7 +898,8 @@ def _sources_step(llm, io, msgs, brief, language, settings, profile_dir, profile
     from trendsonar.sources import check_all, choose_sources
     min_sources = (settings.get("pipeline") or {}).get("min_sources_per_trend", 3)
     choose_sources(llm, io, msgs, brief, language_name(language), profile_dir,
-                   min_sources=min_sources, checker=checker or check_all)
+                   min_sources=min_sources, checker=checker or check_all,
+                   search_cfg=settings.get("search") if checker is None else None)
     if (profile_dir / "sources.yaml").is_file():
         io.say(msgs["next_check"].format(name=profile_name))
     else:
