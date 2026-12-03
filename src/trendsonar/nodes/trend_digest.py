@@ -433,7 +433,12 @@ def make_trend_digest_node(profile: dict):
         # pages found by search (trendsonar/context.py), never the model's memory
         # A weak week (no signal on min_sources independent outlets): the program names the
         # fact of the week — the most covered theme of the period outside the signals
-        strong = any(len({a.get("source") for a in g}) >= min_sources for g in groups)
+        # "strong" reads the COUNT the writer is shown (independent sources, press releases
+        # excluded), not the outlets of the chosen articles: a signal counted at 2 with 3
+        # outlets among its articles was judged strong here and weak by the writer, which
+        # then picked its own subject (2026-12-03 measurement)
+        strong = any((s.get("observed") or 0) >= min_sources and g
+                     for s, g in zip(signals, groups))
         fact = None
         if not strong:
             candidates = [r for r in rows.values() if r["id"] not in chosen_ids

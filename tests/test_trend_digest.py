@@ -536,3 +536,14 @@ def test_a_weak_week_names_the_fact_of_the_week(tmp_path, monkeypatch):
     out, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}])
     synth = [p for p in llm.prompts if p.startswith("You write")][0]
     assert "FACT OF THE WEEK" in synth and "] Title other" in synth.split("FACT OF THE WEEK")[1]
+
+
+def test_a_signal_counted_under_the_threshold_still_gets_a_fact_of_the_week(tmp_path, monkeypatch):
+    # three outlets among its articles, but counted at 2 independent sources this week
+    _corpus(tmp_path, [("a", "S1", "2026-11-29"), ("b", "S2", "2026-11-30"),
+                       ("c", "S3", "2026-11-30"), ("other", "S9", "2026-11-25")])
+    out, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "observed": 2}])
+    synth = [p for p in llm.prompts if p.startswith("You write")][0]
+    assert "FACT OF THE WEEK" in synth
+    out, llm = _run(tmp_path, monkeypatch, [SPIKE])               # observed 3: strong
+    assert "FACT OF THE WEEK" not in [p for p in llm.prompts if p.startswith("You write")][0]
