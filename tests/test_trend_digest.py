@@ -92,7 +92,7 @@ def test_summaries_are_cached(tmp_path, monkeypatch):
     _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}])
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT digest_summary FROM articles_corpus").fetchone()[0] \
-            .startswith("SUMMARY OF Title a")
+            .startswith(td.SUMMARY_TAG + "SUMMARY OF Title a")
     out, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}])
     assert not any(p.startswith("Summarise this article") for p in llm.prompts)
 
@@ -225,3 +225,98 @@ def test_previous_digest_headings_are_not_prompt_context(tmp_path, monkeypatch):
     assert "PAST: Qwen 72B" in synth                    # the model sees it
     assert "72B" not in out["prompt_context"]           # grounding does not accept it
     assert "PAST: Qwen 72B" in out["synthesis_instructions"]
+
+
+# --- Summary v2 (2026-12-03): targeted rules, verbatim passages, figures checked ---------
+
+ARTICLE = ("The DaisyRose-27B model reached 79 tok/s on one RTX 3090 at Q4_K_M. "
+           "Raon-1 mini reached 122 tok/s on the same card. "
+           "The new GPU cache keeps host-memory MoE experts in an LRU cache when pooling "
+           "is enabled. " + "filler sentence about nothing. " * 60)
+
+
+class ScriptedLLM(FakeLLM):
+    """Answers the summary prompts from a list, in order; the synthesis as FakeLLM."""
+    def __init__(self, summaries):
+        super().__init__()
+        self.summaries = list(summaries)
+
+    def invoke(self, messages):
+        prompt = messages[0].content
+        if prompt.startswith("Summarise this article"):
+            self.prompts.append(prompt)
+            return type("R", (), {"content": self.summaries.pop(0)})()
+        return super().invoke(messages)
+
+
+def _one_article(tmp_path):
+    db = _corpus(tmp_path, [("a", "S1", "2026-11-29")])
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE articles_corpus SET full_text = ?", (ARTICLE,))
+    return db
+
+
+PROSE = ("DaisyRose-27B reached 79 tok/s on one RTX 3090 at Q4_K_M, and Raon-1 mini 122 "
+         "tok/s on the same card, in an independent measurement by a hobbyist. " + "p" * 150)
+
+
+def test_split_summary_reads_both_labels_even_in_markdown():
+    prose, passages = td.split_summary("**SUMMARY:** The prose.\n\n**Passages:**\nOne.\nTwo.")
+    assert prose == "The prose." and passages == "One.\nTwo."
+    assert td.split_summary("No label at all.") == ("No label at all.", "")
+    # "SUMMARY OF ..." is prose, not a label
+    assert td.split_summary("SUMMARY OF a thing.")[0] == "SUMMARY OF a thing."
+
+
+def test_only_verbatim_passages_are_kept(tmp_path, monkeypatch):
+    db = _one_article(tmp_path)
+    answer = (f"SUMMARY: {PROSE}\nPASSAGES:\n"
+              "The new GPU cache keeps host-memory MoE experts in an LRU cache when pooling "
+              "is enabled.\n"
+              "Experts are kept in host memory by the new cache.\n")          # paraphrase
+    out, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}],
+                    llm=ScriptedLLM([answer]))
+    brief = out["corpus"][0]["brief"]
+    assert brief.startswith("DaisyRose-27B reached 79 tok/s")
+    assert td.PASSAGES_HEADER in brief and "when pooling is enabled." in brief
+    assert "Experts are kept in host memory" not in brief
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT digest_summary FROM articles_corpus").fetchone()[0] \
+            == td.SUMMARY_TAG + brief
+
+
+def test_a_figure_not_in_the_article_is_asked_again(tmp_path, monkeypatch):
+    _one_article(tmp_path)
+    merged = f"SUMMARY: The 27B models ran at 78-122 tok/s on a 3090. {'p' * 200}\nPASSAGES:\n"
+    out, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}],
+                    llm=ScriptedLLM([merged, f"SUMMARY: {PROSE}\nPASSAGES:\n"]))
+    summary_prompts = [p for p in llm.prompts if p.startswith("Summarise this article")]
+    assert len(summary_prompts) == 2 and "NOT in the article: 78" in summary_prompts[1]
+    assert out["corpus"][0]["brief"].startswith("DaisyRose-27B reached 79 tok/s")
+    assert any("1 asked again for a figure" in e["summary"] for e in out["run_log"])
+
+
+def test_twice_an_unknown_figure_keeps_only_the_passages(tmp_path, monkeypatch):
+    _one_article(tmp_path)
+    passage = ("The DaisyRose-27B model reached 79 tok/s on one RTX 3090 at Q4_K_M.\n"
+               "Raon-1 mini reached 122 tok/s on the same card.\n"
+               "The new GPU cache keeps host-memory MoE experts in an LRU cache when pooling "
+               "is enabled.")
+    bad = f"SUMMARY: The 27B models ran at 78-122 tok/s. {'p' * 200}\nPASSAGES:\n{passage}"
+    out, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}],
+                    llm=ScriptedLLM([bad, bad]))
+    brief = out["corpus"][0]["brief"]
+    assert brief.startswith(td.PASSAGES_HEADER) and "78-122" not in brief
+    assert any("1 reduced to verbatim passages" in e["summary"] for e in out["run_log"])
+
+
+def test_a_v1_summary_in_the_cache_is_written_again(tmp_path, monkeypatch):
+    db = _one_article(tmp_path)
+    td.init_summary_column(db)
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE articles_corpus SET digest_summary = 'OLD V1 SUMMARY ' || ?",
+                     ("x" * 300,))
+    out, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}],
+                    llm=ScriptedLLM([f"SUMMARY: {PROSE}\nPASSAGES:\n"]))
+    assert "OLD V1" not in out["corpus"][0]["brief"]
+    assert any(p.startswith("Summarise this article") for p in llm.prompts)

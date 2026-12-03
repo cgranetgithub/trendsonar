@@ -245,6 +245,27 @@ def _checkable(raw: str) -> bool:
     return True
 
 
+ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+RANGE_DASH = re.compile(r"(?<![\w.])(\d+(?:[.,]\d+)?)\s*[-–]\s*(?=\d)")
+
+
+def figures_not_in(text: str, source: str) -> list[str]:
+    """
+    The checkable numbers of `text` (same rules as the digest check: no dates, years or
+    small integers) that cannot be found in `source`, under any of its writings. Used on the
+    per-article summaries of the trend digest (2026-12-03): a figure the summariser wrote
+    that the article does not contain is invented or merged from several measurements.
+    Pure function.
+    """
+    known = _article_values(source)
+    cleaned = DATE_IN_WORDS.sub(" ", ISO_DATE.sub(" ", text or ""))
+    # Unlike the digest check, a range is checked: "78-122 tok/s" merged from two models'
+    # measurements is the very defect this is for (DIGEST_NUMBER skips "78-" and "-122")
+    cleaned = RANGE_DASH.sub(r"\1 to ", cleaned)
+    numbers = [m.group(1) for m in DIGEST_NUMBER.finditer(cleaned) if _checkable(m.group(1))]
+    return list(dict.fromkeys(raw for raw in numbers if not (_values(raw) & known)))
+
+
 def check_figures(digest_md: str, corpus: list,
                   prompt_context: str = "") -> tuple[list[dict], int]:
     """
