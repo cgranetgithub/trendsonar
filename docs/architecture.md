@@ -16,26 +16,25 @@ with the corpus; themes are grouped into **families**, a list the maintainer own
 then a fact computed in Python: the number of **independent sources** (distinct outlets,
 press releases excluded) per theme and per family, **week by week**, compared with that
 subject's own past. The digest explains only what the counting says is rising, and "nothing
-salient this week" is a valid digest. Two writing modes exist side by side:
+salient this week" is a valid digest. `trend_digest` writes it in one synthesis built on
+the counted signals and on summaries of the articles behind them, with the counts written by
+Python.
 
-- **classic mode** (profiles without the `trends` feature — the three shipped examples):
-  `brief` + `synthesize`, where the synthesis model receives a balanced selection of 50
-  articles and is asked to find the trends itself. The counting still runs, and its signals
-  are written to the run log only;
-- **trend mode** (feature `trends`): `trend_digest` writes one digest with the profile's own
-  synthesis prompt, built on the counted signals and on summaries of the articles behind
-  them, with the counts written by Python.
+A profile carries no prompt: its `reader.yaml` describes the reader (who, what counts, what is
+noise, what they look for in an article), and `trendsonar/reader.py` builds the filter
+criteria, the theme scope, the summary focus, the synthesis prompt and the audit context from
+it. The generic rules (doctrine, structure, rigor) live in the package. Until 2026-12-03 a
+second, "classic" writing path (`brief` + `synthesize` over a balanced 50-article selection,
+with each profile's own prompts) existed; it was removed with `prompts.yaml`.
 
 ## Pipeline
 
 `src/trendsonar/graph.py` (`build_graph`) builds the graph for one profile. It is strictly
 linear: there is no conditional exit, and the pipeline always reaches the writer
-(`synthesize` or `trend_digest`) even when the day brings no new article, because the digest
-works on an accumulated corpus and handles the "not enough material" case itself. The
-writing mode and four stages are chosen when the graph is built, never at run time:
+(`trend_digest`) even when the day brings no new article, because the digest works on an
+accumulated corpus and handles the "not enough material" case itself. Three stages are chosen
+when the graph is built, never at run time:
 
-- `brief` + `synthesize` **or** `trend_digest` — the latter if the profile declares the
-  `trends` feature;
 - `regulatory` — present if the profile declares the `regulatory` feature;
 - `accounts` — present if the profile declares the `accounts` feature;
 - `audit` — present if `settings.yaml > audit.enabled` is `true`. When it is `false` the node
@@ -55,13 +54,9 @@ flowchart TD
     filter --> trends["trends<br/>independent sources per theme and family,<br/>per week: spikes and rises"]
     trends --> regulatory["regulatory<br/>verified deadlines - feature"]
     trends -.->|"without the regulatory feature"| writer
-    regulatory --> writer{"feature trends?"}
-    writer -->|"no: classic mode"| brief["brief<br/>extractive brief per selected article - model_filter"]
-    brief --> synthesize["synthesize<br/>balanced 50-article selection + digest - model_synthesize"]
-    synthesize --- rankings["rankings extraction, inside synthesize<br/>model_filter, feature model_rankings"]
-    writer -->|"yes: trend mode"| trend_digest["trend_digest<br/>counted signals + article summaries,<br/>profile prompt - model_synthesize"]
-    synthesize --> grounding["grounding<br/>independent sources + figures"]
-    trend_digest --> grounding
+    regulatory --> writer["trend_digest<br/>counted signals + article summaries,<br/>prompt built from reader.yaml - model_synthesize"]
+    writer --- rankings["rankings extraction, inside trend_digest<br/>model_filter, feature model_rankings"]
+    writer --> grounding["grounding<br/>independent sources + figures"]
     grounding --> accounts["accounts<br/>signals on followed companies - feature"]
     grounding -.->|"without the accounts feature"| audit
     accounts --> audit["audit<br/>frontier-model review - audit.enabled"]
@@ -74,7 +69,7 @@ flowchart TD
     classDef det fill:#dbeafe,stroke:#1d4ed8,color:#000
     classDef optional stroke-dasharray: 5 5
     classDef cloud fill:#f3e8ff,stroke:#7e22ce,color:#000
-    class filter,brief,synthesize,rankings,trend_digest llm
+    class filter,writer,rankings llm
     class collect,dedup,read,trends,regulatory,grounding,accounts,send det
     class audit cloud
     class regulatory,rankings,accounts,audit optional
@@ -83,10 +78,8 @@ flowchart TD
 Legend: orange nodes call a local LLM through Ollama; blue nodes are deterministic Python;
 the purple node calls a cloud model; a dashed border marks a stage that only exists when a
 feature or setting enables it. Dotted arrows show the edge `build_graph` adds instead when an
-optional stage is absent. The `feature trends?` diamond is not a node: `build_graph` puts
-either `brief` → `synthesize` or `trend_digest` in the graph. `rankings` is not a node
-either: it is a second LLM call made by `synthesize` after the digest is written, with its
-own run-log line.
+optional stage is absent. `rankings` is not a node: it is a second LLM call made by
+`trend_digest` after the digest is written, with its own run-log line.
 
 ### What each node does
 
@@ -95,27 +88,23 @@ own run-log line.
 | `collect` | `nodes/collect.py`, `nodes/search.py` | no | `sources.yaml` feeds; SearXNG if `search.enabled` and the profile has `search_queries` | `articles_raw` |
 | `dedup` | `nodes/dedup.py` | no | `seen_articles` (unless `--force`) | `articles_raw` without already-seen articles and without titles more similar than `SIMILARITY_THRESHOLD` (0.78) |
 | `read` | `nodes/fulltext.py` (`make_read_node`) | no | `articles_raw`; every page downloaded (public addresses only), extracted, cleaned (`clean_extracted`) | `articles_read` (text ≥ `pipeline.min_article_chars`, each with `full_text`), `articles_rejected` (`short`, `blocked`, `empty`) |
-| `filter` | `nodes/filter.py`, `themes.py` | `model_filter`, `reasoning=False`, JSON mode, `num_ctx` 16,384, one call per article in publication order; `model_embed` (bge-m3) for the theme shortlist | `articles_read` (title, source, up to 12,000 characters of the text), the profile's filter criteria, `threshold`, `themes` settings and `families.yaml`, the theme registry | `articles_scored`, `articles_filtered`; inserts the kept articles with their `full_text` and `press_release` into `articles_corpus`, their theme into `themes` / `article_themes`; classifies new themes into `theme_family` |
+| `filter` | `nodes/filter.py`, `themes.py`, `reader.py` | `model_filter`, `reasoning=False`, JSON mode, `num_ctx` 16,384, one call per article in publication order; `model_embed` (bge-m3) for the theme shortlist | `articles_read` (title, source, up to 12,000 characters of the text), the criteria, threshold and theme scope built from `reader.yaml`, `families.yaml`, the theme registry | `articles_scored`, `articles_filtered`; inserts the kept articles with their `full_text` and `press_release` into `articles_corpus`, their theme into `themes` / `article_themes`; classifies new themes into `theme_family` |
 | `trends` | `nodes/trends.py`, `trends.py` | no | `article_themes`, `themes`, `theme_family`, `articles_corpus` (source, publication date, press flag) over the last 12 weeks | `trends` (the week's signals, strongest first, 5 at most), `trends_info`; one run-log line |
 | `regulatory` | `nodes/regulatory.py` | no | `regulatory_calendar.yaml` | `regulatory_context` (HTML box), `regulatory_prompt` (text for the writer's prompt) |
-| `brief` (classic) | `nodes/fulltext.py` (`make_brief_node`) | `model_filter`, `reasoning=False` (sentence picking) | the same selection `synthesize` will load (`_load_corpus`); before it, the window's rows never read (transition) and the cached texts (cleaned again) | `brief` in `articles_corpus`; for transition rows also `full_text`, `fetch_status`, `fetched_at` |
-| `synthesize` (classic) | `nodes/synthesize.py`, `nodes/rankings.py` | `model_synthesize`, thinking on, `num_ctx` = `ollama.num_ctx_synthesize`; plus `model_filter` for the rankings extraction | `articles_corpus` (balanced selection), previous Markdown archives, `regulatory_prompt`, rankings and machine inventory when the features are on | `digest_md`, `digest_html`, `corpus`, `prompt_context`, `synthesis_instructions`, `report_path`; writes the archives |
-| `trend_digest` (trend mode) | `nodes/trend_digest.py` | `model_synthesize`, thinking on, temperature 0.3, `num_ctx` = `ollama.num_ctx_synthesize`; one call per signal | `trends`, `trends_info`, the articles behind each signal (`articles_corpus.full_text`), `regulatory_prompt` | the same keys as `synthesize`: `digest_md`, `digest_html`, `corpus`, `prompt_context`, `synthesis_instructions`, `report_path`; writes the archives |
+| `trend_digest` | `nodes/trend_digest.py`, `reader.py`, `nodes/rankings.py` | `model_filter` for the per-article summaries (cached) and the rankings extraction; `model_synthesize`, thinking on, temperature 0.3, `num_ctx` = `ollama.num_ctx_synthesize`, for the one synthesis call | `trends`, `trends_info`, the articles behind each signal and other recent ones (`articles_corpus.full_text`, `digest_summary`), `reader.yaml`, previous Markdown archives, `regulatory_prompt`, rankings and machine inventory when the features are on | `digest_md`, `digest_html`, `corpus`, `prompt_context`, `synthesis_instructions`, `report_path`; writes the archives and the summaries cache |
 | `grounding` | `nodes/grounding.py` | no | `digest_md`, `corpus` (with full texts), `prompt_context` | `grounding`, `figures`, `checks_coverage`; inserts its alert boxes into `digest_html` |
 | `accounts` | `nodes/accounts.py` | no | `accounts.yaml`, `articles_raw` (every new article, before the `read` gate) | a signals box inserted into `digest_html` |
-| `audit` | `nodes/audit.py` | cloud frontier model (`audit.model`) | `digest_md`, `corpus`, `synthesis_instructions`, `grounding`, `figures`, `checks_coverage`; told which mode wrote the digest | `audit`; summary and full report inserted into `digest_html`; a row in `digest_audits` |
+| `audit` | `nodes/audit.py` | cloud frontier model (`audit.model`) | `digest_md`, `corpus`, `synthesis_instructions`, `grounding`, `figures`, `checks_coverage`; the reader and coverage from `reader.yaml`, and the summary focus | `audit`; summary and full report inserted into `digest_html`; a row in `digest_audits` |
 | `send` | `nodes/send.py` | no | `digest_html`, `report_path`, `articles_scored`, `articles_rejected` | the delivery; then rows in `seen_articles` |
 
-Because `trend_digest` keeps the output contract of `synthesize`, `grounding`, `accounts`,
-`audit` and `send` work unchanged in both modes. The audit is told how a trend digest is made
-and is shown the same full-text excerpts the writer read (`given_chars` on each corpus
-article).
+The audit is told how the digest is made and is shown, for each article, the summary the
+writer read next to its full text.
 
 Where the models are used: assessing articles and classifying themes into families
 (`filter`, `model_filter`), shortlisting themes (`model_embed`), choosing which sentences of
-an article to keep (`brief`, whose output is verified word for word), and writing
-(`synthesize` with its rankings extraction, or `trend_digest`). Deciding what is a trend
-(`trends`, in trend mode), judging the digest (`grounding`), and anything that could tempt a
+summarising each article (`trend_digest`, whose passages are verified word for word and
+whose figures are checked against the article), and writing (`trend_digest`, with its rankings
+extraction). Deciding what is a trend (`trends`), judging the digest (`grounding`), and anything that could tempt a
 model to find what it is looking for (`accounts`, `regulatory`) are deterministic.
 
 ## Themes and families
@@ -143,8 +132,8 @@ no existing theme fits). Rules enforced in code:
   the run log and in `check`); themes created meanwhile get their vector later, and vectors
   of another embedding model (another dimension) are recomputed.
 
-Optional profile settings `themes.domain` and `themes.too_broad` (`prompts.yaml`) tell the
-model what the watch is about and which whole-domain themes it must not create.
+`domain` and `too_broad` (`reader.yaml`) tell the model what the watch is about and which
+whole-domain themes it must not create.
 
 **Families.** One theme per article fragments broad subjects (on local-ai, "open-weight
 models for local coding agents" splits into harness, VRAM fit, quantization, RL training…).
@@ -241,9 +230,8 @@ expected, curve `0 0 0 0 0 0 0 1 1 0 1 0 4`; silent on everything else.
 
 ## The trend digest
 
-`nodes/trend_digest.py`, used instead of `brief` + `synthesize` when the profile declares the
-`trends` feature. **Counting decides what the trends are; the profile's own synthesis prompt
-decides how they are written.**
+`nodes/trend_digest.py`, the only writer since 2026-12-03. **Counting decides what the trends
+are; the synthesis prompt built from the reader brief decides how they are written.**
 
 A first version (one section per signal, 4-6 raw full texts each, a generic prompt) was
 judged worse than the classic digest by the maintainer on 2026-12-01: hesitant, article by
@@ -262,11 +250,11 @@ the same evening, after a mock-up he preferred to both.
   the article (`grounding.figures_not_in`) gets the summary asked once more, then reduced to
   its verified passages. Cached in `articles_corpus.digest_summary` with a `[summary v2]` tag
   (an untagged v1 summary is written again). The writer may quote only those passages.
-  With `summary.focus` in prompts.yaml the summariser is told what the reader looks for, to
-  choose among details after the article's own main point; the cache tag then carries a hash
-  of the focus.
-- **One synthesis call** with the profile's `synthesize.prompt` (tone, sections, and
-  `{inventory}` / `{rankings}` when the profile has those features) and the continuity block
+  The summariser is told what the reader looks for (`focus` in reader.yaml), to choose among
+  details after the article's own main point; the cache tag carries a hash of the focus.
+- **One synthesis call** with the prompt `reader.synthesis_template` builds (the package's
+  rules with the reader, tone, noise, implication and angles inserted; the inventory and
+  rankings blocks when the profile has those features) and the continuity block
   of the previous digests. The articles placeholder receives a "counted signals" block first:
   the trends to develop are these signals, each with a heading that states its thesis, as an
   analysis rather than a walk through the articles; the model may decline a signal that the
@@ -287,8 +275,7 @@ the same evening, after a mock-up he preferred to both.
 
 The nodes communicate through a `WatchState` TypedDict (`src/trendsonar/state.py`). Each node
 returns only the keys it changes; LangGraph merges them. `main.run` builds the initial state
-with empty values for most fields. "The writer" below is `synthesize` (classic mode) or
-`trend_digest` (trend mode).
+with empty values for most fields. "The writer" below is `trend_digest`.
 
 | Field | Type | Filled by | Read by |
 |---|---|---|---|
@@ -298,8 +285,8 @@ with empty values for most fields. "The writer" below is `synthesize` (classic m
 | `articles_read` | `list[Article]` | `read`: the new articles read in full whose cleaned text reaches `min_article_chars`, each with `full_text` | `filter` (the only list it scores) |
 | `articles_rejected` | `list[Article]` | `read`: final rejections (`short`, `blocked`, `empty`); failed or refused downloads are in no list | `send` (marked seen with `articles_scored`) |
 | `articles_scored` | `list[Article]` | `filter`: every article that received a reliable score, above the threshold or not | `send` (the list it marks as seen) |
-| `articles_filtered` | `list[Article]` | `filter`: above the threshold, sorted, capped | `synthesize` (run statistics only), `main.run` (final log line) |
-| `trends` | `list[dict]` | `trends`: the week's signals, strongest first, at most `trends.max_signals`. Each has `kind` (`spike` or `rise`), `level` (`theme` or `family`), `label`, `observed`, `expected` or `share_recent` / `share_before`, `new`, `strength`, `curve` (sources per week, oldest first), `article_ids` (newest first) and, for a family, the attached theme signals (`themes`) | `trend_digest` (classic mode: run log only) |
+| `articles_filtered` | `list[Article]` | `filter`: above the threshold, sorted, capped | `main.run` (final log line) |
+| `trends` | `list[dict]` | `trends`: the week's signals, strongest first, at most `trends.max_signals`. Each has `kind` (`spike` or `rise`), `level` (`theme` or `family`), `label`, `observed`, `expected` or `share_recent` / `share_before`, `new`, `strength`, `curve` (sources per week, oldest first), `article_ids` (newest first) and, for a family, the attached theme signals (`themes`) | `trend_digest` |
 | `trends_info` | `dict` | `trends`: `{"facts": tagged articles counted, "weeks": weeks with data}` | `trend_digest` (intro and "nothing salient" lines) |
 | `regulatory_context` | `str` | `regulatory` | the writer (inserts the box) |
 | `regulatory_prompt` | `str` | `regulatory` | the writer (`{calendar}` placeholder, or appended to each section prompt) |
@@ -354,31 +341,27 @@ flowchart LR
     trends["trends"] -->|"reads"| corpus
     trends -->|"reads"| at
     trends -->|"reads"| tf
-    trend_digest["trend_digest"] -->|"reads full texts"| corpus
-    brief["brief"] -->|"reads selection, writes brief"| corpus
-    synthesize["synthesize"] -->|"reads selection"| corpus
-    synthesize -->|"reads and writes, feature model_rankings"| rank
+    trend_digest["trend_digest"] -->|"reads full texts, writes summaries"| corpus
+    trend_digest -->|"reads and writes, feature model_rankings"| rank
     audit["audit"] -->|"writes, reads history"| aud
     report["trendsonar audit-report"] -->|"reads"| aud
-    synthesize -->|"writes"| html
     trend_digest -->|"writes"| html
-    synthesize -->|"writes, reads 4 previous digests"| md
-    trend_digest -->|"writes"| md
+    trend_digest -->|"writes, reads 4 previous digests"| md
     send -->|"rewrites final HTML"| html
 ```
 
 | Store | Created by | Written by | Read by |
 |---|---|---|---|
 | `seen_articles` | `dedup` (`_init_db`) | `send` (`_mark_seen`), only after a successful delivery and never with `--force` or `--dry-run` | `dedup` (`_filter_seen`) |
-| `articles_corpus` | `filter` (`_init_corpus_db`); the four full-text columns are added by `init_fulltext_columns`, `press_release` and `themes_assessed_at` by `init_theme_tables` | `filter` (`_save_to_corpus`: `INSERT OR IGNORE` with `full_text`, `fetch_status = 'ok'` and `press_release`); `backfill-themes` (score, `press_release`, `themes_assessed_at`, texts it read); `brief` (`brief`; `full_text`, `fetch_status`, `fetched_at` for the transition rows and the texts cleaned again) | `trends` (source, dates, press flag); `trend_digest` (full texts of the articles behind a signal); `brief` and `synthesize`, both through `_load_corpus` with the same `min_article_chars`, so they see the same selection — only rows with `fetch_status = 'ok'` and a text of at least that length |
+| `articles_corpus` | `filter` (`_init_corpus_db`); the four full-text columns are added by `init_fulltext_columns`, `press_release` and `themes_assessed_at` by `init_theme_tables` | `filter` (`_save_to_corpus`: `INSERT OR IGNORE` with `full_text`, `fetch_status = 'ok'` and `press_release`); `backfill-themes` (score, `press_release`, `themes_assessed_at`, texts it read); `trend_digest` (`digest_summary`, the per-article summary cache) | `trends` (source, dates, press flag); `trend_digest` (`_load_rows`: only scored rows with `fetch_status = 'ok'` and a text of at least `min_article_chars`) |
 | `themes` | `init_theme_tables` (`ThemeRegistry`) | `filter` and `backfill-themes` (`ThemeRegistry.create`; vectors filled in later if the embedding model was down) | the filter's shortlist, `trends`, `draft-families` |
 | `article_themes` | `init_theme_tables` | `filter` and `backfill-themes` (`ThemeRegistry.assign`), one theme per kept article, never replaced | `trends` (the facts), `draft-families` (theme sizes) |
 | `theme_family` | `init_family_tables` | `sync_families` (end of `filter`, end of `backfill-themes`); emptied and rebuilt when the families list changes | `trends` |
 | `registry_meta` | `init_family_tables` | `sync_families` (`families_hash`) | `sync_families` |
-| `model_rankings` (feature `model_rankings`) | `synthesize` via `init_rankings_db` | `extract_and_save_rankings`, rows marked `provenance = 'corpus'` | `load_rankings_context`, which counts only `corpus` rows, weighted by freshness |
+| `model_rankings` (feature `model_rankings`) | `trend_digest` via `init_rankings_db` | `extract_and_save_rankings`, rows marked `provenance = 'corpus'` | `load_rankings_context`, which counts only `corpus` rows, weighted by freshness |
 | `digest_audits` (audit enabled) | `audit` (`init_audit_db`) | `save_audit` | `load_history` (the trend shown under the verdict), `trendsonar audit-report` |
 | `reports/{profile}/{date}.html` | the writer (`_save_report`) | the writer, then `send` rewrites it with the final HTML; with `delivery.method: file` that file is the delivery. `main.send_alert` and `main.send_failure` also archive their emails here | the reader |
-| `reports/{profile}/{date}.md` | the writer (`_save_markdown`) | the writer | `_previous_trends` in `synthesize` (digest memory: the `## ` headings of the last 4 digests, excluding `-force-` files and the same day) |
+| `reports/{profile}/{date}.md` | the writer (`_save_markdown`) | the writer | `_previous_trends` (`nodes/synthesize.py`, digest memory: the `## ` headings of the last 4 digests, excluding `-force-` files and the same day) |
 
 `fetch_status` takes the values `ok`, `short`, `empty` and `blocked` (final: never fetched
 again) or `failed` and `refused` (retried on the next run). `--force` and `--dry-run` runs
@@ -395,9 +378,9 @@ An unattended agent must never lose articles silently. The contract:
   `dedup` lets articles through unfiltered if the database is unreadable; `read` passes no
   article to the filter and marks none (they come back on the next run); a database error
   while tagging costs one article its theme, not the run; families that cannot be synced are
-  retried next run; `trends` leaves no signal and the digest still goes out; `brief` lets the
-  synthesis use RSS summaries for articles without a brief; `synthesize` and `trend_digest`
-  send a digest that explains why writing was impossible; `audit` lets the digest through
+  retried next run; `trends` leaves no signal and the digest still goes out; a failed article summary is
+  replaced by the article's start (not cached); `trend_digest` sends a digest that explains
+  why writing was impossible; `audit` lets the digest through
   with a warning line.
 - **Only `send` marks articles as seen, and only after a successful delivery.** `dedup`
   never writes. Until the digest has left, the run's articles stay new and come back on the
@@ -442,7 +425,8 @@ src/trendsonar/
   main.py          CLI, preflight, alert and failure emails
   paths.py         config / data / .env resolution
   config.py        profile loading and validation, FEATURES, has_feature, validate_families
-  graph.py         build_graph: the LangGraph StateGraph, classic or trend mode
+  graph.py         build_graph: the LangGraph StateGraph
+  reader.py        the reader brief (reader.yaml) and every prompt built from it
   state.py         Article, LogEntry, WatchState
   themes.py        theme registry (bge-m3 shortlist), families classification (sync_families)
   trends.py        counting independent sources per theme and family, spike and rise detection
@@ -453,20 +437,20 @@ src/trendsonar/
     search.py      SearXNG queries, result dates, false-multiple filtering
     dedup.py       seen_articles lookup, title similarity
     fulltext.py    read node (every new article downloaded — public addresses only —, extracted,
-                   cleaned, length gate) and brief node (verified extractive briefs)
+                   cleaned, length gate); verified_sentences (word-for-word check)
     filter.py      per-article assessment (score + one theme + press flag), articles_corpus
                    persistence, families sync
     trends.py      the trends node (wraps trendsonar/trends.py)
     regulatory.py  verified regulatory deadlines (feature regulatory)
-    synthesize.py  classic writer: balanced corpus selection, prompt assembly, Markdown to
-                   HTML, archives
+    synthesize.py  shared by the writer: language, digest memory, article formatting, machine
+                   inventory, Markdown to HTML, archives
     rankings.py    model mentions extracted from the corpus (feature model_rankings)
-    trend_digest.py  trend-mode writer: counted signals + summaries, profile prompt (feature trends)
+    trend_digest.py  the writer: counted signals + per-article summaries, one synthesis
     grounding.py   independent sources per trend claim, figures absent from cited articles
     accounts.py    company signals (feature accounts)
     audit.py       frontier-model review (audit.enabled)
     send.py        SMTP or file delivery, retries, seen marking
-  examples/config/ settings.yaml and three example profiles, copied by `trendsonar init`
+  examples/config/ settings.yaml and .env.example, copied by `trendsonar init` (no profile)
 deploy/systemd/    trendsonar@.service template and example weekly timers
 deploy/searxng/    local SearXNG instance (settings, user unit, README)
 ```
@@ -480,7 +464,7 @@ works too). `--home DIR` is accepted before or after the subcommand.
 |---|---|---|
 | `trendsonar run --profile NAME [--force] [--dry-run]` | `main.run` | One pipeline run. `--force` ignores the seen state; `--dry-run` runs everything, delivers nothing, marks nothing seen, and archives apart (it implies `--force`). |
 | `trendsonar check [--profile NAME]` | `main.check` | Validates the configuration, the SMTP environment variables, and makes one attempt (no wait) at Ollama and its models; warns when the embedding model is missing or `families.yaml` is invalid. Exit 0 means ready. |
-| `trendsonar init` | `main.init` | Copies the shipped examples into the configuration folder; never overwrites a non-empty folder. |
+| `trendsonar init` | `main.init` | Copies the example settings into the configuration folder (no profile); never overwrites a non-empty folder. |
 | `trendsonar daemon --profile NAME` | `main.daemon` | Troubleshooting only: an APScheduler loop running the profile every day at `digest.schedule_hour`. Production uses the systemd timers in `deploy/systemd/`. |
 | `trendsonar backfill-themes --profile NAME [--months N] [--limit N]` | `backfill.backfill_themes` | Tags the last N months (default 3) of the corpus with themes, so counts have a history; resumable. Not while a run of the same profile is in progress. |
 | `trendsonar draft-families --profile NAME` | `backfill.draft_families` | Writes a draft family list to `families.draft.yaml`, for the maintainer to review and rename `families.yaml`. |
@@ -494,8 +478,8 @@ configuration.
 
 | Service | Required | Used by | Notes |
 |---|---|---|---|
-| Ollama (`ollama.base_url`, `localhost:11434` in the examples) | yes | preflight, `filter`, `brief`, `synthesize`, `trend_digest`, `backfill-themes`, `draft-families`, `check` | Local. `model_filter` and `model_synthesize` must be installed; `model_embed` (bge-m3) is strongly recommended (`/api/embed`). With the `machine_inventory` feature, `synthesize` also lists the installed models through the local API. |
-| RSS feeds and article pages | yes | `collect`, `read`, `backfill-themes` (texts still missing), `brief` (transition rows only) | Plain HTTP(S). Article pages are fetched only from public addresses (`check_public_url`, checked on every redirect hop). |
+| Ollama (`ollama.base_url`, `localhost:11434` in the examples) | yes | preflight, `filter`, `trend_digest`, `backfill-themes`, `draft-families`, `check` | Local. `model_filter` and `model_synthesize` must be installed; `model_embed` (bge-m3) is strongly recommended (`/api/embed`). With the `machine_inventory` feature, `trend_digest` also lists the installed models through the local API. |
+| RSS feeds and article pages | yes | `collect`, `read`, `backfill-themes` (texts still missing) | Plain HTTP(S). Article pages are fetched only from public addresses (`check_public_url`, checked on every redirect hop). |
 | SearXNG (`search.base_url`) | no (`search.enabled: false` by default) | `collect` via `nodes/search.py` | A local instance, see `deploy/searxng/`. Absent instance: a ⚠️ line, the run continues on RSS alone. |
 | SMTP server | only with `delivery.method: smtp` | `send`, alert emails | Credentials in `EMAIL_SENDER` / `EMAIL_PASSWORD`; the TLS context verifies the server certificate. With `delivery.method: file` (the shipped default) no network delivery happens. |
 | Anthropic (Claude) | no (`audit.enabled: false` by default) | `audit`, and every LLM call with `llm.backend: claude_code` | Audit backend `claude_cli` (headless Claude Code with the user's own subscription) or `api` (Anthropic SDK, `ANTHROPIC_API_KEY`). It reviews the digest; it never writes or blocks it. |

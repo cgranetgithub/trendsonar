@@ -1,6 +1,7 @@
 """
-The `trend_digest` node (feature `trends`): the digest of a profile whose trends are decided
-by COUNTING (trendsonar/trends.py) and written with the profile's OWN editorial line.
+The `trend_digest` node, the only writer since 2026-12-03: the digest of a profile whose
+trends are decided by COUNTING (trendsonar/trends.py), written with the synthesis prompt the
+package builds from the profile's reader brief (trendsonar/reader.py).
 
 History, all measured on 2026-12-01:
   1. The classic synthesis gets 50 extractive briefs of 900 characters and finds the trends
@@ -25,8 +26,8 @@ History, all measured on 2026-12-01:
      the last of the largest signal group) until the estimate leaves room for the thinking
      and the answer. The business-profile mock-up exceeded 32K and came back empty before.
 
-The output keeps the contract of `synthesize`: grounding, accounts, audit and send are
-unchanged.
+The output (digest_md, digest_html, corpus, prompt_context, synthesis_instructions,
+report_path) is what grounding, accounts, audit and send read.
 """
 
 import datetime as dt
@@ -48,6 +49,7 @@ from trendsonar.nodes.synthesize import (AUDIT_REPORT_SLOT, AUDIT_SLOT, LANGUAGE
                                          _format_articles, _local_inventory, _previous_trends,
                                          _render_html, _render_run_log, _render_sources,
                                          _save_markdown, _save_report, digest_language)
+from trendsonar import reader
 from trendsonar.paths import profile_paths
 from trendsonar.trends import trend_settings
 
@@ -109,7 +111,7 @@ Published: {published}
 # Summary focus (2026-12-03). A 1,000-character summary of an article that tests five models
 # spent its budget on the article's headline and dropped what the local-ai reader looks
 # for (the model that runs under Ollama, in which format, with how much VRAM), in every
-# audited run. The profile says what its reader looks for (`summary.focus` in prompts.yaml)
+# audited run. The profile says what its reader looks for (`focus` in reader.yaml)
 # and the summariser uses it to choose among DETAILS only: the article's own main point
 # comes first whatever its subject, so a fact nobody planned for is not dropped.
 # The cache tag hashes the focus text only: when you edit FOCUS_BLOCK or SUMMARY_PROMPT,
@@ -175,7 +177,7 @@ How to use them:
 - Write an ANALYSIS: the thesis, the evidence that supports it (each fact with its [N]), what
   distinguishes it from a coincidence, and what it concretely changes for the reader. Do not
   walk through the articles one by one and do not list who said what.
-- The other articles below serve the other sections of the template.
+- The other articles below serve the other sections of the digest.
 - Each article is given as a SUMMARY written from its full text, often followed by passages
   copied word for word from the article. Rely on what they say, including their caveats and
   conditions; do not attribute to an article what they do not say. Put quotation marks only
@@ -284,7 +286,9 @@ def make_trend_digest_node(profile: dict):
     text = TEXT.get(language, TEXT["English"])
     lang_code = next((c for c, n in LANGUAGE_NAMES.items() if n == language), "en")
     display_name = profile.get("display_name") or name
-    template = profile["prompts"]["synthesize"]["prompt"]
+    # The synthesis prompt: the package's generic rules with the reader brief inserted
+    # (trendsonar/reader.py) — profiles no longer carry their own prompt (2026-12-03)
+    template = reader.synthesis_template(profile["reader"])
     model = llm_model_name(settings, "synthesize")
     num_ctx = settings["ollama"].get("num_ctx_synthesize") or NUM_CTX_SYNTHESIZE
     force, dry_run = profile.get("force", False), profile.get("dry_run", False)
@@ -296,8 +300,8 @@ def make_trend_digest_node(profile: dict):
     summariser = chat_model(settings, "filter", temperature=0, reasoning=False,
                             num_ctx=16_384, num_predict=1_500)
 
-    # What the reader looks for, if the profile says it (prompts.yaml > summary.focus)
-    focus = ((profile["prompts"].get("summary") or {}).get("focus") or "").strip()
+    # What the reader looks for (reader.yaml > focus)
+    focus = reader.summary_focus(profile["reader"])
     focus_block = FOCUS_BLOCK.format(focus=focus) if focus else ""
     tag = summary_tag(focus)
 

@@ -11,6 +11,8 @@ from trendsonar.nodes.filter import _init_corpus_db
 from trendsonar.nodes.fulltext import init_fulltext_columns
 from trendsonar.paths import Paths
 
+from tests.briefs import LOCAL_AI, READER
+
 BODY = "text " * 400
 SYNTH = ("You write for a local-AI reader in {language}. {inventory}{rankings}{calendar}"
          "Min {min_sources} sources.\n\nArticles:\n{articles}\n\nWrite.")
@@ -32,12 +34,11 @@ class FakeLLM:
 
 
 def _profile(tmp_path, features=(), num_ctx=32_768, focus=None):
-    prompts = {"synthesize": {"prompt": SYNTH}}
-    if focus is not None:
-        prompts["summary"] = {"focus": focus}
+    # A validated brief always has a focus; without one (focus=None here) the summariser
+    # writes exactly the v2 summary, which most tests below rely on
     return {"name": "p", "display_name": "P", "language": "fr", "features": list(features),
             "paths": Paths(tmp_path / "c", tmp_path / "d"),
-            "prompts": prompts,
+            "reader": {**READER, "focus": focus or ""},
             "settings": {"ollama": {"model_synthesize": "s", "model_filter": "f",
                                     "base_url": "u", "num_ctx_synthesize": num_ctx},
                          "pipeline": {"max_articles_for_synthesis": 50}, "digest": {}}}
@@ -61,9 +62,13 @@ SPIKE = {"kind": "spike", "level": "theme", "label": "Agent identity", "observed
          "article_ids": ["c", "b", "a"]}
 
 
-def _run(tmp_path, monkeypatch, signals, llm=None, **profile_kw):
+def _run(tmp_path, monkeypatch, signals, llm=None, real_template=False, **profile_kw):
     llm = llm or FakeLLM()
     monkeypatch.setattr(td, "chat_model", lambda *a, **kw: llm)
+    if not real_template:
+        # A short synthesis template keeps these tests about the node's mechanics; the
+        # template built from the reader brief is tested in test_reader.py and below
+        monkeypatch.setattr(td.reader, "synthesis_template", lambda brief: SYNTH)
     state = {"run_date": "2026-12-01", "trends": signals, "errors": [], "run_log": [],
              "trends_info": {"facts": 120, "weeks": 13}}
     return td.make_trend_digest_node(_profile(tmp_path, **profile_kw))(state), llm
@@ -139,7 +144,7 @@ def test_inventory_and_rankings_reach_the_prompt(tmp_path, monkeypatch):
     monkeypatch.setattr(td._rankings, "load_rankings_context", lambda db: "RANKINGS-BLOCK ")
     monkeypatch.setattr(td._rankings, "extract_and_save_rankings", lambda *a: [1, 2])
     out, llm = _run(tmp_path, monkeypatch, [SPIKE],
-                    features=("trends", "machine_inventory", "model_rankings"))
+                    features=("machine_inventory", "model_rankings"))
     synth = [p for p in llm.prompts if p.startswith("You write")][0]
     assert "INVENTORY-BLOCK" in synth and "RANKINGS-BLOCK" in synth
     assert out["run_log"][-1]["node"] == "rankings"
@@ -157,7 +162,20 @@ def test_select_articles_one_per_source_first_then_older():
     assert sum(1 for r in picked if r["source"] == "SAME") == 1
 
 
-def test_graph_uses_trend_digest_with_the_feature(tmp_path):
+def test_the_synthesis_prompt_is_built_from_the_reader_brief(tmp_path, monkeypatch):
+    _corpus(tmp_path, [("a", "S1", "2026-11-29")])
+    monkeypatch.setattr(td, "_local_inventory", lambda settings: "INVENTORY-BLOCK")
+    out, llm = _run(tmp_path, monkeypatch, [SPIKE], real_template=True,
+                    features=("machine_inventory",))
+    synth = [p for p in llm.prompts if p.startswith("You are an analyst")][0]
+    assert "for this reader:\na test reader who decides what to try next" in synth
+    assert "write the entire digest in French" in synth and "fewer than 3 INDEPENDENT" in synth
+    assert "INVENTORY-BLOCK" in synth and "COUNTED SIGNALS OF THE WEEK" in synth
+    assert "ALWAYS end on the concrete implication for this reader: does it change" in synth
+    assert "{" not in synth.split("COUNTED SIGNALS")[0]      # every placeholder filled
+
+
+def test_graph_always_uses_trend_digest(tmp_path):
     import yaml
     from trendsonar.config import load_profile
     from trendsonar.graph import build_graph
@@ -168,9 +186,8 @@ def test_graph_uses_trend_digest_with_the_feature(tmp_path):
         "ollama": {"base_url": "http://x", "model_filter": "f", "model_synthesize": "s"},
         "pipeline": {"max_articles_per_source": 8, "max_articles_for_synthesis": 50},
         "delivery": {"method": "file"}}))
-    (folder / "profile.yaml").write_text(yaml.safe_dump({"features": ["trends"]}))
-    (folder / "prompts.yaml").write_text(yaml.safe_dump(
-        {"filter": {"prompt": "Rate {title}"}, "synthesize": {"prompt": "Write {articles}"}}))
+    (folder / "profile.yaml").write_text(yaml.safe_dump({"features": []}))
+    (folder / "reader.yaml").write_text(yaml.safe_dump(LOCAL_AI, allow_unicode=True))
     (folder / "sources.yaml").write_text(yaml.safe_dump(
         {"feeds": [{"name": "F", "url": "https://e/rss"}]}))
     edges = {(e.source, e.target)

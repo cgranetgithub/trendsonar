@@ -15,6 +15,8 @@ from trendsonar.nodes import send as send_mod
 from trendsonar.nodes.send import _deliver, make_send_node
 from trendsonar.paths import Paths
 
+from tests.briefs import READER
+
 ARTICLE = {"id": "a1", "title": "T", "url": "https://example.org/a", "source": "S",
            "published": "2026-11-20", "summary": "", "score": 7.0}
 
@@ -128,8 +130,7 @@ class TestCheck:
             "delivery": delivery}))
         (folder / "profile.yaml").write_text(yaml.safe_dump(
             {"features": ["accounts"], "email": {"recipient": "r@x.y"}}))
-        (folder / "prompts.yaml").write_text(yaml.safe_dump(
-            {"filter": {"prompt": "x"}, "synthesize": {"prompt": "y"}}))
+        (folder / "reader.yaml").write_text(yaml.safe_dump(READER))
         (folder / "sources.yaml").write_text(yaml.safe_dump(
             {"feeds": [{"name": "F", "url": "https://example.org/rss"}]}))
         return paths
@@ -156,6 +157,6 @@ class TestCheck:
 
     def test_invalid_profile_fails(self, tmp_path, capsys):
         paths = self._home(tmp_path)
-        (paths.profile_dir("p") / "prompts.yaml").write_text("filter: {}\n")
+        (paths.profile_dir("p") / "reader.yaml").write_text("reader: someone\n")
         assert main.check(["p"], paths) == 1
-        assert "`filter.prompt` is required" in capsys.readouterr().out
+        assert "`signals` is required" in capsys.readouterr().out

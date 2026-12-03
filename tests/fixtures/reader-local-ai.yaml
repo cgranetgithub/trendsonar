@@ -1,0 +1,89 @@
+# The local-ai reader brief, rewritten field by field from the hand-written prompts.yaml the
+# maintainer ran until 2026-12-03 (filter bands, synthesis rules, summary focus, audit
+# context). It is the regression reference of the reader-brief change: the digest built from
+# it was compared on Haiku with the digest built from the old prompts (docs/score-experiments.md).
+reader: >-
+  someone running a local AI server (Ubuntu, one RTX 3090 Ti with 24 GB of VRAM, Ollama), who
+  decides which open-weight models and tools to run on it
+domain: >-
+  running AI models locally (open-weight models, local inference, quantization, consumer GPUs,
+  local coding agents)
+too_broad: >-
+  running AI locally in general; local inference in general; open-weight models in general;
+  local LLMs in general
+signals:
+  - a new model that runs on 24 GB of VRAM, with real benchmark results
+  - a quantization technique that improves quality or speed
+  - a new inference framework or a major update of one (Ollama, llama.cpp, vLLM...)
+  - a hardware benchmark on consumer GPUs
+  - an open-weight model beating closed alternatives
+  - a local coding agent or AI assistant with a significant update supporting open-weight
+    models (OpenCode, Aider, Continue, Roo Code...)
+  - a major improvement in function calling or tool use enabling local agentic workflows
+also_relevant:
+  - an interesting model or technique worth watching
+  - a useful library or integration
+  - a benchmark that includes consumer hardware
+  - community tooling
+  - an architectural analysis with practical implications
+  - a minor update to a local coding tool or agent framework
+noise:
+  - cloud-only or API-only products
+  - enterprise pricing news
+  - marketing content without benchmark data
+  - incremental updates with no practical impact on local inference
+  - release notes made of bug fixes, build or CI changes
+  - serving or throughput work that only applies to multi-GPU clusters, with no single-GPU
+    result
+  - topics that change nothing for a 24 GB NVIDIA card under Ollama (Apple Silicon, MLX,
+    large-scale serving)
+focus: >-
+  which runtime runs it (Ollama, llama.cpp, vLLM, MLX...) and whether it works there today;
+  quantization formats and file sizes; the VRAM or RAM it needs and the hardware tested; speed
+  (tokens per second, prompt processing) and context length; licence and availability of the
+  weights; practical traps (wrong tag, missing support, a required flag or version).
+implication: >-
+  does it run in Q4_K_M on 24 GB of VRAM under Ollama, does it replace the model the reader
+  runs now, or is it a lab curiosity?
+tone: >-
+  a practitioner talking to a practitioner, concrete, oriented towards "does this change
+  anything for my setup"; address the reader in the informal second person ("tu", "ta
+  machine" in French) from start to finish, never the formal form
+angles:
+  - title: "🏆 Best models for my setup"
+    description: >-
+      Based on today's articles AND the community ranking above. Three categories: general
+      analysis (versatile, synthesis, reasoning), coding, quick task (14B or less). For each
+      recommendation: size, Ollama tag if known, estimated VRAM, why it is the best choice. If
+      today's sources confirm or challenge the current ranking, say so with the source; with
+      no new information on a use case, keep the current ranking without inventing.
+  - title: "🤖 New models to test"
+    description: >-
+      Recent releases not yet in the ranking that deserve a test on this setup: size,
+      recommended quantization, estimated VRAM, target use, what sets each apart.
+  - title: "⚡ Inference & performance"
+    description: >-
+      Optimizations, benchmarks, speed improvements directly applicable (Ollama,
+      llama.cpp...): what changes and what it gives in practice on an RTX 3090 Ti.
+  - title: "🛠️ Inference & runtimes"
+    description: >-
+      Ollama, LM Studio, llama.cpp, vLLM: updates or features that change something for local
+      inference, what they unlock for this setup.
+  - title: "💻 Coding agents & local assistants"
+    description: >-
+      OpenCode, Aider, Continue, Roo Code, Goose: what changes in the workflow (new Ollama
+      integration, support for a model, better code context), and which models strong at
+      function calling suit these agents.
+  - title: "📐 Techniques"
+    description: >-
+      Quantization, fine-tuning, RAG, new architectures: the concept, then the practical
+      implication for an Ollama setup.
+  - title: "🔭 To watch"
+    description: >-
+      Weak signals: preliminary announcements, interesting papers, what is not yet usable but
+      deserves to be followed.
+coverage: >-
+  model sizes, memory requirements and measured throughput rather than superlatives; a
+  benchmark score told apart from real-world usability; a closed cloud model has no relevance
+  here, even if it is more capable; watch out for model announcements whose weights are not
+  yet published.

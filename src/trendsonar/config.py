@@ -4,13 +4,14 @@ Loading and validation of the configuration: `settings.yaml` and one folder per 
 A profile folder holds:
 - `profile.yaml` — identity: display name, digest language, optional features, email;
 - `sources.yaml` — RSS feeds and complementary search queries;
-- `prompts.yaml` — the filter and synthesis prompts, and the audit context;
+- `reader.yaml` — the reader brief: who reads, what counts for them, what is noise; every
+  prompt is built from it by the code (trendsonar/reader.py);
 - the data files of the features it declares (`accounts.yaml`, `regulatory_calendar.yaml`).
 
 Validation is hand-written and runs before anything else: a configuration error must stop
 the run with a message that names the file and the key, not surface as a `KeyError` from
 the middle of a node twenty minutes into a run. It checks structure (required keys, types,
-known values), not taste — thresholds and prompts are the user's business.
+known values), not taste — what the reader brief says is the user's business.
 """
 
 import string
@@ -20,6 +21,7 @@ import yaml
 
 from trendsonar.llm import BACKENDS
 from trendsonar.paths import Paths, resolve
+from trendsonar.reader import READER_FILE, load_reader
 
 # Optional pipeline stages a profile can switch on in its profile.yaml, and the data file
 # each one reads from the profile folder (None: no file).
@@ -28,26 +30,15 @@ FEATURES: dict[str, str | None] = {
     "regulatory": "regulatory_calendar.yaml",    # verified deadlines, countdown
     "model_rankings": None,                      # model notoriety block (local models)
     "machine_inventory": None,                   # installed Ollama models in the prompt
-    "trends": None,                              # digest built on counted signals with the
-                                                 # profile's synthesis prompt (trend_digest),
-                                                 # instead of brief + synthesize
 }
 
-PROFILE_FILES = ("profile.yaml", "sources.yaml", "prompts.yaml")
+PROFILE_FILES = ("profile.yaml", "sources.yaml", READER_FILE)
 DELIVERY_METHODS = ("smtp", "file")
 
-# Placeholders each prompt is formatted with (str.format). Anything else — a stray {name}, an
-# unbalanced brace — raised a KeyError or ValueError in the middle of a run, outside the
-# nodes' safety net, and `check` did not see it. Literal braces are written {{ and }}.
+# Placeholders the email subject is formatted with (str.format). Anything else — a stray
+# {name}, an unbalanced brace — raised a KeyError or ValueError in the middle of a run,
+# outside the nodes' safety net, and `check` did not see it. Literal braces are {{ and }}.
 SUBJECT_PLACEHOLDERS = {"date": "2026-01-01"}
-
-# Each placeholder with a value of the type the code passes, so that a trial format exercises
-# conversions and format specs exactly as the real call will.
-PROMPT_PLACEHOLDERS = {
-    "filter.prompt": {"title": "", "source": "", "summary": ""},
-    "synthesize.prompt": {"articles": "", "rankings": "", "inventory": "", "calendar": "",
-                          "language": "English", "min_sources": 3},
-}
 SMTP_SECURITY = ("starttls", "ssl")
 
 
@@ -158,10 +149,11 @@ def validate_settings(settings: dict, where: Path) -> list[str]:
     return problems
 
 
-def validate_profile_files(profile_yaml: dict, sources: dict, prompts: dict,
+def validate_profile_files(profile_yaml: dict, sources: dict,
                            profile_dir: Path, delivery_method: str | None) -> list[str]:
+    """profile.yaml and sources.yaml; reader.yaml is validated by reader.load_reader."""
     problems: list[str] = []
-    p_yaml, s_yaml, pr_yaml = (profile_dir / n for n in ("profile.yaml", "sources.yaml", "prompts.yaml"))
+    p_yaml, s_yaml = (profile_dir / n for n in ("profile.yaml", "sources.yaml"))
 
     features = profile_yaml.get("features") or []
     if not isinstance(features, list):
@@ -196,39 +188,6 @@ def validate_profile_files(profile_yaml: dict, sources: dict, prompts: dict,
                                 or not all(isinstance(q, str) for q in queries)):
         problems.append(f"{s_yaml}: `search_queries` must be a list of strings")
 
-    _require(prompts, "filter.prompt", str, pr_yaml, problems)
-    _require(prompts, "synthesize.prompt", str, pr_yaml, problems)
-    threshold = _get(prompts, "filter.threshold")
-    if threshold is not None and (isinstance(threshold, bool)
-                                  or not isinstance(threshold, (int, float))
-                                  or not 0 <= threshold <= 10):
-        problems.append(f"{pr_yaml}: `filter.threshold` must be a number between 0 and 10, "
-                        f"got {threshold!r}")
-    for key, allowed in PROMPT_PLACEHOLDERS.items():
-        problems += _placeholder_problems(_get(prompts, key), key, allowed, pr_yaml)
-    # Optional `themes` section: how the filter names themes (trendsonar/themes.py)
-    themes = prompts.get("themes")
-    if themes is not None:
-        if not isinstance(themes, dict):
-            problems.append(f"{pr_yaml}: `themes` must be a mapping with `domain` and "
-                            f"`too_broad`")
-        else:
-            for key in ("domain", "too_broad"):
-                value = themes.get(key)
-                if value is not None and (not isinstance(value, str) or not value.strip()):
-                    problems.append(f"{pr_yaml}: `themes.{key}` must be a non-empty string, "
-                                    f"got {value!r}")
-    # Optional `summary.focus`: what the reader looks for, given to the article summariser
-    # of trend_digest as a priority among details (nodes/trend_digest.py)
-    summary = prompts.get("summary")
-    if summary is not None:
-        focus = summary.get("focus") if isinstance(summary, dict) else None
-        if not isinstance(summary, dict) or not isinstance(focus, str) or not focus.strip():
-            problems.append(f"{pr_yaml}: `summary` must be a mapping with a non-empty "
-                            f"`focus` string")
-    for legacy in ("email", "language"):
-        if legacy in prompts:
-            problems.append(f"{pr_yaml}: `{legacy}` now lives in profile.yaml")
     return problems
 
 
@@ -266,11 +225,7 @@ def feature_warnings(profile: dict) -> list[str]:
     folder = profile["paths"].profile_dir(profile["name"])
     return [f"{folder / FEATURES[f]}: missing, required by feature `{f}`"
             for f in profile["features"] if FEATURES.get(f) and not (folder / FEATURES[f]).is_file()] \
-        + [f"{p} — families disabled until fixed" for p in profile.get("families_problems", [])] \
-        + ([f"{folder / 'prompts.yaml'}: `summary.focus` is set but has no effect without the "
-            "`trends` feature (it steers the trend digest's summaries)"]
-           if (profile.get("prompts") or {}).get("summary") and "trends" not in profile["features"]
-           else [])
+        + [f"{p} — families disabled until fixed" for p in profile.get("families_problems", [])]
 
 
 def validate_families(families, where: Path) -> list[str]:
@@ -323,11 +278,17 @@ def load_profile(profile_name: str, paths: Paths | None = None) -> dict:
     settings_read = not problems
     profile_yaml = _read_yaml(profile_dir / "profile.yaml", problems)
     sources = _read_yaml(profile_dir / "sources.yaml", problems)
-    prompts = _read_yaml(profile_dir / "prompts.yaml", problems)
     if settings_read:
         problems += validate_settings(settings, paths.settings_file)
-    problems += validate_profile_files(profile_yaml, sources, prompts, profile_dir,
+    problems += validate_profile_files(profile_yaml, sources, profile_dir,
                                        _get(settings, "delivery.method"))
+    # The reader brief replaced prompts.yaml on 2026-12-03 (trendsonar/reader.py): a profile
+    # left in the old format is refused with the way out, not half-run on default prompts
+    if (profile_dir / "prompts.yaml").is_file():
+        problems.append(f"{profile_dir / 'prompts.yaml'}: profiles no longer carry prompts — "
+                        f"describe the reader in {READER_FILE} instead (see "
+                        f"docs/configuration.md) and delete prompts.yaml")
+    reader = load_reader(profile_dir / READER_FILE, problems)
     # families.yaml is optional and does not change the digest by itself: an invalid file
     # disables the families with a warning (`check`, run log) instead of cancelling the run.
     families, families_problems = None, []
@@ -351,7 +312,8 @@ def load_profile(profile_name: str, paths: Paths | None = None) -> dict:
         # Complementary search queries (SearXNG), optional: only used if `search.enabled` is
         # true in settings.yaml. See src/trendsonar/nodes/search.py.
         "search_queries": sources.get("search_queries") or [],
-        "prompts": prompts,
+        # The reader brief: every prompt is built from it (trendsonar/reader.py)
+        "reader": reader,
         # Optional theme families (families.yaml), None without the file
         "families": ([{"label": f["label"].strip(), "description": f.get("description", "")}
                       for f in families] if families else None),

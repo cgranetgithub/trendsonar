@@ -9,8 +9,8 @@ commit messages and PR descriptions.
 
 The one exception is the **digest text itself**, whose language is the user's choice:
 `digest.language` in `settings.yaml` (`"en"` in the shipped examples, `src/trendsonar/examples/config/settings.yaml`).
-A profile may override it with a `language:` key in its `profile.yaml`. `synthesize` passes
-`{language}` to every synthesis prompt (`digest_language()` in `src/trendsonar/nodes/synthesize.py`).
+A profile may override it with a `language:` key in its `profile.yaml`. `trend_digest` passes
+`{language}` to the synthesis prompt (`digest_language()` in `src/trendsonar/nodes/synthesize.py`).
 
 Strings that are **matched against digests or articles** are data, not code, and keep French
 alongside English: the grounding trend/hedge vocabulary, month names, the trigger words of
@@ -54,7 +54,7 @@ What is encouraged, even if it costs more or produces less:
 - Adding checks, including complementary searches, to back a claim before asserting it.
 - Removing a section rather than filling it weakly.
 
-**Trends emerge over time — the corpus is a memory of weak signals.** A trend is rarely visible the week it starts. One author notices something; weeks or months later another, independent, observes the same thing; then a third confirms it. Each article alone is an invisible signal; together they become the topic of the moment. trendsonar exists to catch that moment: it reads what is published on a theme — news, but also slower pieces written with months of hindsight — keeps it, and lets a trend surface when enough independent sources converge, even if the first of them are old. It is not a news feed: the latest news is noise unless it joins a pattern. This holds for every profile. **Known gap (2026-11-30):** the synthesis only reads the corpus collected over the last `synthesis_window_days` (14) and the digest memory passes only the headings of past digests, so two signals months apart never meet yet. **Judge on the full text (2026-11-30):** an article is scored on its full text, never on its title and RSS summary — titles are written to be clicked; a text under `min_article_chars` (1,500) is a brief, not an article, and does not enter the corpus.
+**Trends emerge over time — the corpus is a memory of weak signals.** A trend is rarely visible the week it starts. One author notices something; weeks or months later another, independent, observes the same thing; then a third confirms it. Each article alone is an invisible signal; together they become the topic of the moment. trendsonar exists to catch that moment: it reads what is published on a theme — news, but also slower pieces written with months of hindsight — keeps it, and lets a trend surface when enough independent sources converge, even if the first of them are old. It is not a news feed: the latest news is noise unless it joins a pattern. This holds for every profile. **Known gap (2026-11-30):** the counting looks back 12 weeks, but the writer reads articles from the last weeks only (the signal's recent ones plus 1 older, and 14 days of other articles) and the digest memory passes only the headings of past digests, so two signals months apart rarely meet yet. **Judge on the full text (2026-11-30):** an article is scored on its full text, never on its title and RSS summary — titles are written to be clicked; a text under `min_article_chars` (1,500) is a brief, not an article, and does not enter the corpus.
 
 **Founding incident.** On 2026-06-24, the local-ai digest wrote: « L'orchestration
 multi-modèles, illustrée par le système Fugu de Sakana AI [8], pointe vers un avenir où la
@@ -95,7 +95,7 @@ on 2026-12-02; until then the rule was absolute with the audit as its single exc
   absent from the graph), the digest is identical with or without it (it can neither edit nor
   block it), and its findings are never fed back into the synthesis automatically.
 - **The Claude backend** (`llm.backend: claude_code`, or `run --llm claude:<model>`,
-  `trendsonar/llm.py`) sends EVERY LLM call — filter, brief, summaries, writing, rankings,
+  `trendsonar/llm.py`) sends EVERY LLM call — filter, summaries, writing, rankings,
   family classification — to ONE Claude model through headless Claude Code (`claude -p`) on
   the maintainer's own subscription. A full option, not an exception: its purpose is to
   measure what a frontier model makes of exactly the same pipeline (same articles, same
@@ -127,7 +127,7 @@ on 2026-12-02; until then the rule was absolute with the audit as its single exc
 - **langchain-ollama** (ChatOllama for LLM calls)
 - **Ollama**: models configured in `settings.yaml` (`model_filter` and `model_synthesize`)
 - **feedparser + httpx**: RSS collection
-- **trafilatura**: local full-text extraction (read and brief nodes)
+- **trafilatura**: local full-text extraction (read node, backfill)
 - **SearXNG** (optional, `search.enabled`): complementary search, local instance in a Docker container driven by the user unit `searxng-trendsonar.service` (`deploy/searxng/`)
 - **Claude Code** (optional, `llm.backend: claude_code`): every LLM call through `claude -p` on the user's subscription, see « Reference setup »
 - **SQLite**: one database per profile (`<data>/db/{profile}.db`) — `seen_articles` (articles already delivered) + `articles_corpus` (sliding window for synthesis), plus `model_rankings` for profiles with the `model_rankings` feature and `digest_audits` if the audit is enabled
@@ -155,14 +155,10 @@ RSS sources (+ SearXNG search if search.enabled)
     ↓ trends       — counts independent sources per theme and family, week by week;
                      spikes and rises → state["trends"] (pure Python, NO LLM)
     ↓ regulatory*  — verified regulatory deadlines, countdown (pure Python, NO LLM)
-    ↓ brief        — factual extractive excerpt (model_filter) of each article that
-                     synthesize will receive; cached in articles_corpus (also reads, once,
-                     the corpus rows collected before 2026-11-30)
-    ↓ synthesize   — loads the corpus of the last N days (synthesis_window_days), then
-                     SELECTS max_articles_for_synthesis from it, covering the publication
-                     horizon and capping each source (see below)
-                     anti-hallucination guard: < min_articles_for_synthesis → empty digest
-                     heavy LLM (model_synthesize) → Markdown → HTML
+    ↓ trend_digest — the counted signals + a summary (model_filter, cached) of each article
+                     behind them and of a few other recent ones → ONE synthesis call
+                     (model_synthesize) with the prompt built from reader.yaml
+                     → Markdown → HTML; counts in a Python box above the text
     ↓ grounding    — counts the INDEPENDENT sources behind each trend claim;
                      flags those under the threshold; flags every figure absent
                      from the full text of the cited article. Deterministic, no LLM.
@@ -176,7 +172,7 @@ RSS sources (+ SearXNG search if search.enabled)
 * audit node only if settings.yaml > audit.enabled — otherwise absent from the graph
 ```
 
-The pipeline always runs through to `synthesize`, even if the day's filter returns 0 articles —
+The pipeline always runs through to `trend_digest`, even if the day's filter returns 0 articles —
 the synthesis works on the accumulated corpus and handles the "not enough material" case itself.
 
 The state shared between nodes is a `WatchState` TypedDict (see `src/trendsonar/state.py`).
@@ -231,10 +227,12 @@ src/trendsonar/     # The package (`trendsonar` command, `python -m trendsonar`)
     search.py      # SearXNG complementary search — parsing, dates, false multiples
     dedup.py       # Reads seen_articles + title similarity (threshold 0.78) — never writes
     filter.py      # Per-article assessment (score + themes), sort, cap + persistence in articles_corpus
-    fulltext.py    # read node (every new article in full, cleaned, length gate) + brief node
-                   # (verified extractive excerpt of each selected article)
+    fulltext.py    # read node (every new article in full, cleaned, length gate) +
+                   # verified_sentences (word-for-word check)
     rankings.py    # Model notoriety — mentions extracted from the CORPUS, weighted by freshness
-    synthesize.py  # Loads sliding-window corpus, synthesis LLM, Markdown→HTML, run_log
+    trend_digest.py # The writer: counted signals + per-article summaries, one synthesis call
+    synthesize.py  # Helpers shared by the writer: language, digest memory, article formatting,
+                   # machine inventory, Markdown→HTML, archives
     send.py        # Delivery smtp|file (30s SMTP timeout, verified TLS) + seen_articles marking after success
     grounding.py   # Independent sources per trend + figures absent from the cited article
     audit.py       # Cross-examination of the digest by a frontier model (optional)
@@ -242,11 +240,7 @@ src/trendsonar/     # The package (`trendsonar` command, `python -m trendsonar`)
     regulatory.py  # Verified regulatory deadlines, countdown (feature regulatory)
   examples/config/           # Shipped in the wheel, copied by `trendsonar init` (paths.EXAMPLES_HOME)
     settings.yaml            # Ollama, delivery (file), pipeline limits, digest language (en),
-                             # audit and search disabled
-    profiles/
-      security/              # CVE, CERT-FR, threat intel
-      general-ai/            # General AI, macro trends, strategy & economics
-      local-ai/              # Local inference, models (features model_rankings, machine_inventory)
+                             # audit and search disabled — no example profile since 2026-12-03
 
 <config>/                    # The user's configuration (see « Configuration layout »)
   settings.yaml, profiles/{name}/, .env
@@ -271,9 +265,11 @@ configuration or data ever being committed.
 ## Configuration layout
 
 Since 2026-11-28 nothing in the code assumes the repository's own config, its folder, or a
-profile name, and the repository ships no live configuration: the examples packaged in
-`src/trendsonar/examples/config/` are the starting point, copied by `trendsonar init` (it never
-overwrites a non-empty folder; it also copies the `.env.example` template). Since phase 3 the code is the `trendsonar` package
+profile name, and the repository ships no live configuration: `trendsonar init` copies the
+example `settings.yaml` and `.env.example` from `src/trendsonar/examples/config/` (it never
+overwrites a non-empty folder). Since 2026-12-03 no example profile ships: a profile is
+written for its reader (`reader.yaml`), and one written for someone else gives digests tuned
+for someone else; `trendsonar configure`, an interview that builds the brief, is in progress. Since phase 3 the code is the `trendsonar` package
 (standard src layout) and installs as a command: `uv tool install --editable <checkout>` (a `git pull` then updates it;
 without `--editable`, `uv tool install --reinstall` after every update).
 
@@ -291,8 +287,8 @@ fixture, wrote a test database into `~/.local/share/trendsonar`.
 python-dotenv's upward search, which found the checkout's file whatever configuration was in
 use. Variables already set in the environment win.
 
-**What.** A profile folder holds `profile.yaml` (identity), `sources.yaml`, `prompts.yaml`
-(prompts and `audit.context` only) and the data files of its features:
+**What.** A profile folder holds `profile.yaml` (identity), `sources.yaml`, `reader.yaml`
+(the reader brief, see below) and the data files of its features:
 
 ```yaml
 # profile.yaml
@@ -303,17 +299,29 @@ email: {subject: "Local AI — {date}", recipient: "you@example.com"}   # recipi
 ```
 
 `FEATURES` in `src/trendsonar/config.py` is the list: `accounts` (node, `accounts.yaml`), `regulatory`
-(node, `regulatory_calendar.yaml`), `model_rankings` and `machine_inventory` (what synthesize
+(node, `regulatory_calendar.yaml`), `model_rankings` and `machine_inventory` (what the writer
 puts in its prompt). **Never test a profile name in code** — that is what `features` replaced
 (`graph.py` and `synthesize.py` used to compare profile names).
 
 **Validation.** `load_profile` checks structure — required keys, types, known features and
-delivery methods, an `email`/`language` key left in prompts.yaml — and raises `ConfigError`
+delivery methods, the reader brief's keys and types, a `prompts.yaml` left in the folder — and raises `ConfigError`
 listing every problem with its file. `run` prints it and exits 2, without an email (the
 delivery settings may be what is wrong). A declared feature whose data file is missing is a
 warning, not an error: the node reports it at run time and the digest still goes out.
 `trendsonar check` (all profiles, or `--profile X`) runs the same validation plus the SMTP environment
 variables and one attempt — no wait — at Ollama and its models; exit code 0 means ready.
+
+**The reader brief (since 2026-12-03).** A profile carries no prompt. `reader.yaml` says who
+reads (`reader`), the `domain`, the `signals` (filter 8-10), the `noise` (filter 0-4, one line
+at most in the digest), the `focus` (what the summariser keeps first), the `implication` every
+trend must answer; optionally `too_broad`, `also_relevant` (5-7), `angles` (suggested
+sections), `coverage` (for the audit), `tone`, `threshold`. `src/trendsonar/reader.py` builds
+the filter criteria, the theme scope, the summary focus, the synthesis prompt and the audit
+context from it; every generic rule (doctrine, expected structure, headings, rigor) is written
+once there. Origin: the quality gains of 2026-12-02/03 (summary rules, focus) partly lived in
+the maintainer's private prompts.yaml, so a profile written by anyone else got none of them.
+Brief text is brace-escaped before it goes into a `str.format` template. Do not move a
+generic rule back into the user's file. Regression check: docs/score-experiments.md.
 
 **Delivery.** `delivery.method: smtp` (host, port, `security: starttls|ssl`; credentials in
 `EMAIL_SENDER`/`EMAIL_PASSWORD`) or `file` (the digest is written to its archive path and that
@@ -329,28 +337,25 @@ see « Full-text reading of articles »).
 
 ## Profiles
 
-Each profile = `<config>/profiles/{name}/profile.yaml` + `sources.yaml` + `prompts.yaml` (see
+Each profile = `<config>/profiles/{name}/profile.yaml` + `sources.yaml` + `reader.yaml` (see
 « Configuration layout »). `sources.yaml` is a **hand-curated** list of RSS feeds plus 3 to 5
-`search_queries` for SearXNG; nothing is generated from the prompts. The `collect` log names
+`search_queries` for SearXNG; nothing is generated from the reader brief (yet: the
+configurator will propose sources the user accepts or refuses). The `collect` log names
 the sources in error and those that deliver no entry: that is the signal to repair or remove a
 feed (full audit of 2026-10-07 across the five profiles then in use: 13 dead or mute feeds
 removed or fixed, 105/108 alive).
 
-The package ships three example profiles (`src/trendsonar/examples/config/profiles/`); the times are
-those of the example timers in `deploy/systemd/`, to adapt freely.
-
-| Profile | Theme | Sources | Example timer |
-|---|---|---|---|
-| `security` | CVE, CERT-FR, threat intel | 15 feeds + 4 queries | Monday 07:00 |
-| `general-ai` | General AI, macro trends, strategy & economics | 29 feeds + 5 queries | Wednesday 07:00 |
-| `local-ai` | Local inference, Ollama models | 17 feeds + 4 queries | Friday 07:00 |
+No example profile ships since 2026-12-03 (the three former ones — security, general-ai,
+local-ai — were prompts.yaml profiles). `deploy/systemd/` still has example weekly timers
+under those names, to rename freely. `tests/fixtures/reader-local-ai.yaml` is the local-ai
+brief used by the tests and the regression runs; it is not shipped.
 
 **Lessons for writing a profile:**
 - **Describe the interest from what the reader actually wants, never from a proxy.** A
   business-watch profile once derived its priority market from a prospect list that happened
-  to be dominated by one sector: its first digest talked about nothing else. The filter prompt
-  sorts for exactly what it describes — when the interest changes, update `prompts.yaml`, or
-  the filter keeps sorting for the old one.
+  to be dominated by one sector: its first digest talked about nothing else. The filter
+  sorts for exactly what the brief describes — when the interest changes, update
+  `reader.yaml`, or the filter keeps sorting for the old one.
 - **Two sections of one outlet are one source.** Give feeds of the same outlet the same `name`
   in `sources.yaml`: the grounding node counts independent sources by name.
 - **Unreliable feed summaries.** `ignore_summary: true` on a source makes its summary ignored
@@ -421,7 +426,7 @@ truth, the formula only rules out candidates that are obviously too big.
 
 **Choice per node** (names given as an indication — the source of truth is `settings.yaml`):
 - `filter` (`qwen3.8:27b` since 2026-12-01, was `qwen3.5:9b`): `reasoning=False`, JSON mode, one call per article with up to 12,000 characters of text, `num_ctx` 16,384. The 9B scored in batches of five and its scores depended on the neighbours (the same press release got 9, then 4); it gave 9 to release notes the criteria put at 0-4. The 27B, alone per article, follows the criteria (~3 s per article)
-- `synthesize` (`qwen3.8:27b`): thinking enabled (no `reasoning=False`), `num_ctx` 32,768 (`ollama.num_ctx_synthesize`) — thinking improves the quality of the digest, and 32K leaves room for input (~3K) + thinking (~5K) + answer (~1K)
+- `trend_digest` synthesis (`qwen3.8:27b`, `model_synthesize`): thinking enabled (no `reasoning=False`), `num_ctx` 32,768 (`ollama.num_ctx_synthesize`) — thinking improves the quality of the digest, and 32K leaves room for input (~3K) + thinking (~5K) + answer (~1K)
 
 **Model selection rule:** never choose on weight size alone. Check that `weights + KV cache for the target context ≤ VRAM − 1 GB` (23 GB on the reference card).
 
@@ -511,47 +516,20 @@ connection attempt fails with an explicit message instead of timing out.
 Priority to regexes and parsing: these are the points that break silently without a
 digest looking abnormal.
 
-## Synthesis corpus selection
+## Synthesis corpus selection (removed 2026-12-03)
 
-The sliding-window corpus can contain several hundred articles for 50 slots.
-How those 50 are chosen decides what the digest can see.
-
-**Never go back to the plain `ORDER BY score DESC LIMIT 50`.** The filter is deliberately
-generous — it is an entry gate, "source diversity is a feature" — and gives 9/10 to
-a third of the corpus. Sorting by score then by date thus amounted to taking "the 50 most
-recent articles rated 9". Measured on 2026-09-10: the general-ai synthesis corpus covered only
-2 days out of 14, security 4. The whole point of the window was lost, and two runs
-ten hours apart shared only 23% of their cited articles.
-
-`_balanced_selection` proceeds round-robin over the **publication** days, taking at
-each turn the best remaining article of the day and refusing any source that has reached its
-quota (`max_per_source_in_synthesis`, 5).
-
-**The axis is publication, never collection.** The pipeline runs once a week per
-profile: over 14 days there are only 3 to 6 collection dates, against 33 to 42 publication
-dates. Spreading over collection spreads nothing.
-
-**A floor bounds old articles** (`synthesis_content_days`, 42 days). Several feeds
-carry posts from a year ago; without a bound, each old date got its own bin and therefore its
-own slot, and the security selection went back to September 2025. Brought back to the
-floor, these articles compete for a single bin.
-
-Measured effect, on an identical corpus:
-
-| Profile | Before | After |
-|---|---|---|
-| security | 4 days, 9 sources, up to 17 articles from the same source | 26 days, 11 sources, 5 max |
-| general-ai | 2 days, 12 sources, up to 13 from the same source | 36 days, 19 sources, 5 max |
-| local-ai | 6 days, 11 sources | 27 days, 14 sources, 5 max |
-
-`_format_articles` displays the **publication** date for the same reason: the prompt asks the
-model to say over what period a trend is setting in, so it needs an axis on which dates
-are distinguishable.
+The classic synthesis chose 50 articles from a 14-day window by `_balanced_selection`:
+round-robin over **publication** days with a per-source cap, because `ORDER BY score DESC
+LIMIT 50` covered 2 days out of 14 (general-ai, 2026-09-10). It went with the classic path;
+`trend_digest` picks the articles behind each signal (recent first, one per outlet before any
+second) plus a few others. The lesson stands for any future selection: **the axis is
+publication, never collection** (3 to 6 collection dates against 33 to 42 publication dates
+over 14 days), and a source cap is needed. Measurements: docs/design-decisions.md, decision 4.
 
 ## Digest structure — a few described trends, not a list
 
-The synthesis prompts share an "EXPECTED STRUCTURE" block that takes precedence over their
-section template: at most 3 developed trends, a trend is read over several weeks and the
+The synthesis prompt (`SYNTHESIS` in `reader.py`) has an "EXPECTED STRUCTURE" block that
+takes precedence over the brief's angles: at most 3 developed trends, a trend is read over several weeks and the
 digest must say which ones, what is not a trend fits in one line, and a final section
 says what was set aside and why.
 
@@ -591,7 +569,7 @@ four suited to the material.
   in the publication dates; every figure written must appear in the cited article;
   citations separated `[12][15]`.
 
-The block lives in the code and not in each profile's `prompts.yaml` so that it stays identical everywhere.
+The block lives in the code so that it stays identical everywhere (like every generic rule since 2026-12-03).
 
 **Filter calibration.** The assessment prompt (`CALIBRATION` in `filter.py`) asks to use the whole
 scale: a minority of articles at 8-10, most relevant articles at 5-7. Measured
@@ -667,8 +645,9 @@ weeks, with the week's active sources as denominator (a new feed does not make s
 under 14 days old needs 3 (its expected count is 0 by construction; the age comes from the
 first article, not the theme's creation date — the backfill creates months of themes on one
 day). Rise: share over the last 4 weeks ≥ 1.5× the share before, ≥ 6 sources. A theme
-signal inside a rising family is attached to it. With the profile feature `trends`,
-`trend_digest` replaces brief + synthesize. **First version (lot 4): one section per signal
+signal inside a rising family is attached to it. `trend_digest` writes the digest (the only
+writer since 2026-12-03; until then a `trends` feature chose it over brief + synthesize).
+**First version (lot 4): one section per signal
 from 4-6 raw full texts with a generic prompt — the maintainer found it WORSE than the
 classic digest** (hesitant, article by article, no synthesis): the profile's synthesis
 prompt was bypassed, the prompt asked "who says it", sections were isolated, raw text
@@ -679,19 +658,19 @@ to build on (thesis headings, analysis, may decline "one event, several outlets"
 article as a summary by the filter model (cached in `digest_summary`; v2 since 2026-12-03:
 700-1,000 characters of prose under rules against merged figures, paraphrased mechanisms
 and invented caveats, plus 3-6 passages kept only if found word for word, the prose's
-figures checked against the article; since the same day an optional `summary.focus` per
-profile tells the summariser what the reader looks for, a priority among details after the
+figures checked against the article; since the same day the brief's `focus` tells the
+summariser what the reader looks for, a priority among details after the
 article's own main point, never a filter — see docs/score-experiments.md), the prompt fitted to leave 12K tokens free (the business mock-up
 overflowed 32K and came back empty), the counts in a Python box above the text. Same
 output contract, so grounding, audit and send are unchanged. Do not go back to per-signal
 sections or raw full texts in the writer's prompt.
 
-**Profile settings** (`prompts.yaml`, optional): `themes.domain` (what the watch is about)
-and `themes.too_broad` (the whole-domain themes the model must not create — without it,
-local-ai's top "theme" was "local inference on consumer hardware", i.e. the whole profile);
-`summary.focus` (what the reader looks for, read by the trend digest's summariser).
+**Brief keys used here** (`reader.yaml`): `domain` (what the watch is about) and `too_broad`
+(the whole-domain themes the model must not create — without it, local-ai's top "theme" was
+"local inference on consumer hardware", i.e. the whole profile; default "<domain> in
+general"); `focus` (what the reader looks for, read by the summariser).
 
-## Full-text reading of articles (read and brief nodes, always active)
+## Full-text reading of articles (read node, always active)
 
 **Until 2026-10-15, no article was opened.** The filter read the title and 300
 characters of RSS summary, the synthesis 400. Measured that day on 21 days of corpus: average
@@ -730,19 +709,13 @@ characters and 5–10% had no text. Hence:
 2. **`filter`** assesses each article alone on title, source and up to 12,000 characters of
    the text (score, themes, press-release flag — see "Theme registry" below), and stores the text in `articles_corpus.full_text` with
    `fetch_status = 'ok'`: nothing is downloaded twice.
-3. **`brief`** (just before `synthesize`, on **the exact selection** it is going to load,
-   same `_load_corpus`): **extractive excerpt** of at most 900 characters — `model_filter`
-   chooses the 3 to 6 sentences that carry the information, and **only those found word for
-   word in the article are kept** (`verified_sentences`); none → the beginning of the article.
-   The full text of 50 articles (median 4,750 characters) does not fit in 32K; their excerpts
-   do. `_load_corpus` only selects rows with `fetch_status = 'ok'` and a text of at least
-   `min_article_chars`. **Transition:** rows collected before 2026-11-30 (status NULL or a
-   retryable failure) still in the synthesis window are read, cleaned and gated once by
-   `brief`, before the selection; cached texts are cleaned again, a changed text loses its
-   brief, and one that falls under the minimum becomes `short`.
-4. the synthesis receives the excerpt, or — if the brief could not be written — the RSS
-   summary marked « article NON lu » ("article NOT read"), with the rule to attribute nothing
-   to an unread article beyond its summary.
+3. **`brief`** (removed 2026-12-03 with the classic synthesis) gave the synthesis an
+   extractive excerpt of each selected article — 3 to 6 sentences kept only if found word for
+   word (`verified_sentences`, still used by the summaries) — and read once, before the
+   selection, the rows collected before 2026-11-30. `trend_digest` now gives each article as
+   a summary with verified passages (see "Theme registry"); its `_load_rows` only takes scored
+   rows with `fetch_status = 'ok'` and a text of at least `min_article_chars`, so rows never
+   read in full are never given to the writer.
 
 **Never a written excerpt.** First attempt (2026-10-15) with an excerpt summarized and translated
 by the 9B: « recently departed employee » became « employé décédé récemment » ("recently deceased
@@ -764,8 +737,8 @@ work, and the run log says so ("N not fetched (non-public address)"). A DNS fail
 
 **Per-article cache** (`fetch_status`: `ok`, `short`, `empty`, `blocked` final; `failed`,
 `refused` retried on the next run). **`short` is tied to the threshold in force when it was
-set:** raising `min_article_chars` later demotes the cached texts now under it for good (the
-brief step re-gates the window's `ok` rows on every run), while lowering it does not
+set:** raising `min_article_chars` later keeps the cached texts now under it out of the
+writer (`_load_rows` checks the length), while lowering it does not
 resurrect rows already `short` — their text is not kept, and articles rejected by `read` are
 marked seen. An article read once is never read again; earlier
 databases are migrated in place. A `--dry-run` also fills the corpus cache: it is nothing
@@ -901,7 +874,7 @@ effect, each marked *observed* or *hypothesis*) and missed topics. The email sho
 rating, verdict, three findings to read first and one line per criterion under the digest
 (`AUDIT_SLOT`), and the full report at the bottom, before the run log (`AUDIT_REPORT_SLOT`,
 removed by `send` when unused). All reviewer text is HTML-escaped. **The email's run log
-is rendered by synthesize, before the audit runs**: an audit failure or an expiring-login
+is rendered by the writer, before the audit runs**: an audit failure or an expiring-login
 warning is therefore shown inside the audit section itself, never only in `errors`.
 Second real audit (general-ai dry-run, 2026-11-27): 5/10, 201 s, 313,505 → 20,291 tokens
 ($1.71 at API list price, not billed). Its diagnoses were mostly *observed*: briefs that
@@ -932,8 +905,8 @@ co-write it — that is what keeps the exception narrow.
 
 **Contract:** the audit can neither modify the digest nor prevent it from being sent. Any failure on
 its side lets the digest through with a ⚠️ line in the run report. The shared prompt
-lives in `src/trendsonar/nodes/audit.py`; each profile adds an `audit.context` in its `prompts.yaml`
-describing what good coverage means for its domain.
+lives in `src/trendsonar/nodes/audit.py`; each profile's reader, signals, noise and `coverage`
+(`reader.yaml`) tell the judge what good coverage means for its reader.
 
 ## Complementary search (SearXNG, optional)
 
@@ -996,7 +969,7 @@ in turn, the search brings nothing more and says so.
 
 ```bash
 # From the checkout (uv run manages the venv); installed with `uv tool install`, drop `uv run`
-uv run trendsonar init                               # create ~/.config/trendsonar from the examples
+uv run trendsonar init                               # create ~/.config/trendsonar (settings only)
 uv run trendsonar check                              # validate config, Ollama, credentials
 uv run trendsonar run --profile security
 uv run trendsonar run --profile local-ai --force    # bypass dedup

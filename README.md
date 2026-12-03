@@ -35,12 +35,8 @@ flowchart TD
     read --> filter["filter - LLM, one call per article<br/>score + ONE theme + press-release flag"]
     filter --> trends["trends - Python<br/>independent sources per theme and family,<br/>week by week: spikes and rises"]
     trends --> regulatory["regulatory - optional<br/>verified deadlines"]
-    regulatory --> mode{"profile feature<br/>trends?"}
-    mode -->|"no: classic mode"| brief["brief - LLM<br/>verified extractive briefs"]
-    brief --> synthesize["synthesize - LLM<br/>finds trends in a 50-article selection"]
-    mode -->|"yes: trend mode"| trend_digest["trend_digest - LLM<br/>the profile's synthesis, built on<br/>the counted signals and article summaries"]
-    synthesize --> grounding["grounding - Python<br/>sources and figures checked"]
-    trend_digest --> grounding
+    regulatory --> trend_digest["trend_digest - LLM<br/>one synthesis for the profile's reader, built on<br/>the counted signals and article summaries"]
+    trend_digest --> grounding["grounding - Python<br/>sources and figures checked"]
     grounding --> accounts["accounts - optional<br/>signals on followed companies"]
     accounts --> audit["audit - optional, cloud<br/>frontier-model review"]
     audit --> send["send<br/>file or SMTP, then mark articles seen"]
@@ -50,7 +46,7 @@ flowchart TD
 ```
 
 Dashed stages exist only when a feature or setting enables them; when one is absent, the
-edge skips it. The mode is chosen when the graph is built, not at run time.
+edge skips it.
 
 - **collect, dedup** (no LLM) — fetch the profile's feeds (plus a few SearXNG queries if
   search is on) and drop articles already delivered or with a near-identical title.
@@ -59,7 +55,7 @@ edge skips it. The mode is chosen when the graph is built, not at run time.
   article, and goes no further.
 - **filter** (`model_filter`, `qwen3.8:27b` in the examples, no thinking) — assesses each
   article **alone** on up to 12,000 characters of its text: a 0–10 score against the
-  profile's criteria, whether it is a press release, and, for articles at or above the
+  criteria built from the profile's reader brief, whether it is a press release, and, for articles at or above the
   threshold, **one theme**. An embedding model (`model_embed`, bge-m3) shortlists the 15
   closest existing themes; the model reuses one or creates a new one and says why. Kept
   articles go into the corpus with their full text. Themes are then classified into the
@@ -70,14 +66,16 @@ edge skips it. The mode is chosen when the graph is built, not at run time.
   **spike** is a week clearly above what the subject's own past predicts; a **rise** is a
   share of sources that grew by at least 50% over the last 4 weeks, across at least 6
   outlets. The strongest signals (5 at most) are passed on.
-- **Writing — two modes.** *Classic* (profiles without the `trends` feature, as all three
-  examples ship): `brief` makes verified extractive briefs of a balanced 50-article
-  selection of the last 14 days of collection, and `synthesize` (`model_synthesize`, thinking on) is asked
-  to find the trends in them; the counted signals only appear in the run log. *Trend mode*
-  (feature `trends`): `trend_digest` makes one synthesis with the profile's own prompt, built
-  on the counted signals and on summaries of the articles behind them (written by the filter
-  model from the full texts); the counts and weekly curves are written by Python, in a box
-  above the text.
+- **trend_digest** (`model_synthesize`, thinking on) — one synthesis built on the counted
+  signals and on summaries of the articles behind them (written by the filter model from the
+  full texts, steered by what the reader looks for); the counts and weekly curves are written
+  by Python, in a box above the text.
+
+**A profile describes its reader, not prompts.** Its `reader.yaml` says who reads, what
+counts for them, what is noise and what they look for in an article; the code builds the
+filter criteria, the summary focus, the synthesis prompt and the audit context from it. The
+rules every digest follows (underlying trends, not news; at most three trends read over
+several weeks; rigor) live in the package, so they improve with it.
 - **grounding** (no LLM) — counts the independent sources cited behind every trend claim
   and checks every figure against the cited article's full text; it flags, it never edits.
 - **send** — delivers (HTML file or SMTP), then marks the run's articles as seen, and only
@@ -105,7 +103,7 @@ measurements), [docs/configuration.md](docs/configuration.md) (every setting).
 
 ## How it keeps the model honest
 
-- **Counting decides, the model explains** (trend mode) — whether a subject is a trend is a
+- **Counting decides, the model explains** — whether a subject is a trend is a
   count of independent sources, in Python; the model never decides it and never writes the
   numbers shown.
 - **Independent sources per trend** — a deterministic check (`grounding`, no LLM) counts the
@@ -117,12 +115,10 @@ measurements), [docs/configuration.md](docs/configuration.md) (every setting).
   integers under 10) must appear in the full text of an article it cites; anything missing is
   flagged.
 - **Judged on the full text** — every new article is read in full before it is scored, and
-  scored alone (scores no longer depend on the neighbouring articles). The writer reads full
-  texts (trend mode) or briefs whose sentences were all found word for word in the article
-  (classic mode).
-- **Balanced corpus selection** (classic mode) — the 50 synthesis slots are spread over
-  publication days with a per-source cap, instead of "the 50 best scores".
-- **Digest memory** (classic mode) — the synthesis sees the headings of the last digests
+  scored alone (scores no longer depend on the neighbouring articles). The writer reads
+  summaries of the full texts, with passages kept only if found word for word in the article,
+  and summary figures checked against it.
+- **Digest memory** — the synthesis sees the headings of the last digests
   sent, so an already-reported trend is not reported again as new.
 - **Optional audit** — a frontier model can reread the digest and score it. Off by default,
   and it can neither edit nor block the digest.
@@ -139,31 +135,35 @@ The reasoning behind each of these, and what was tried before: [docs/design-deci
 git clone https://github.com/cgranetgithub/trendsonar ~/trendsonar
 uv tool install --editable ~/trendsonar
 
-# 2. Create your configuration from the shipped examples (~/.config/trendsonar)
+# 2. Create your configuration folder with the example settings (~/.config/trendsonar)
 trendsonar init
 
 # 3. Pull the models named in ~/.config/trendsonar/settings.yaml
 ollama pull qwen3.8:27b   # model_filter and model_synthesize
 ollama pull bge-m3        # model_embed: theme shortlist
 
-# 4. Validate files, Ollama and its models
+# 4. Write a profile: ~/.config/trendsonar/profiles/my-watch/ with profile.yaml,
+#    sources.yaml and reader.yaml — see docs/writing-a-profile.md
+#    (an interactive `trendsonar configure` is planned)
+
+# 5. Validate files, Ollama and its models
 trendsonar check
 
-# 5. First digest
-trendsonar run --profile security
+# 6. First digest
+trendsonar run --profile my-watch
 ```
 
 The example settings use `delivery.method: file`: nothing is emailed, the digest is written
-to `~/.local/share/trendsonar/reports/security/{date}.html` — open it in a browser.
+to `~/.local/share/trendsonar/reports/my-watch/{date}.html` — open it in a browser.
 `--editable` means a `git pull` in the checkout is all an update takes.
 
-The examples run in classic mode. To switch a profile to the trend digest: let it collect for
-a while (or tag its existing corpus with `trendsonar backfill-themes --profile NAME`), add a
-`families.yaml` if you want themes grouped (`trendsonar draft-families` proposes one), then
-add `trends` to the `features` of its `profile.yaml` — see
+Trends need history: let the profile collect for a few weeks, or tag an existing corpus with
+`trendsonar backfill-themes --profile NAME`, and add a `families.yaml` if you want themes
+grouped (`trendsonar draft-families` proposes one) — see
 [docs/configuration.md](docs/configuration.md).
 
 Next steps:
+- [docs/writing-a-profile.md](docs/writing-a-profile.md) — the reader brief, feeds, testing;
 - [docs/installation.md](docs/installation.md) — requirements, email delivery, systemd timers,
   the optional SearXNG instance;
 - [docs/configuration.md](docs/configuration.md) — `settings.yaml`, where configuration and
@@ -180,22 +180,17 @@ Next steps:
 - Optional: an SMTP account for email delivery, a local SearXNG instance for complementary
   search, Claude Code or an Anthropic API key for the audit.
 
-## Example profiles
+## Profiles
 
-Three example profiles ship with the package (`src/trendsonar/examples/config/profiles/`) and
-are copied by `trendsonar init`:
-
-| Profile | Theme | Sources |
-|---|---|---|
-| `security` | CVE, CERT-FR, threat intel, application security | 15 feeds + 4 search queries |
-| `general-ai` | General AI, research, strategy & economics | 29 feeds + 5 search queries |
-| `local-ai` | Local inference, open-weight model releases, measurements on a single GPU | 17 feeds + 4 search queries |
-
-A profile's `sources.yaml` is a hand-curated list of RSS feeds, plus a few search queries used
-only when SearXNG search is enabled. Nothing is generated from the prompts: the prompts decide
-how collected articles are scored and written up, the feeds decide what is collected. The
-digest language is set by `digest.language` (English in the examples) and can be overridden per
-profile. How to build your own: [docs/writing-a-profile.md](docs/writing-a-profile.md).
+No profile ships with the package: a profile is written for its reader, and one written for
+someone else gives digests tuned for someone else. A profile is a folder of three files:
+`profile.yaml` (name, language, optional features, email), `sources.yaml` (a hand-curated
+list of RSS feeds, plus a few search queries used only when SearXNG search is enabled) and
+`reader.yaml` (who reads, what counts for them, what is noise, what they look for in an
+article). The feeds decide what is collected; the reader brief decides how it is scored,
+summarised and written up. The digest language is set by `digest.language` (English in the
+example settings) and can be overridden per profile. How to write one:
+[docs/writing-a-profile.md](docs/writing-a-profile.md).
 
 ## Commands
 

@@ -31,6 +31,8 @@ from trendsonar.nodes.audit import (
 )
 from trendsonar.nodes.synthesize import AUDIT_SLOT
 
+from tests.briefs import READER
+
 # ── Test data ───────────────────────────────────────────────────────────
 
 CORPUS = [
@@ -73,7 +75,7 @@ def _profile(tmp_path: Path, enabled=True) -> dict:
         "name": "test",
         "settings": {"audit": {"enabled": enabled, "model": "claude-opus-5",
                                "pricing": {"input_per_mtok": 5.0, "output_per_mtok": 25.0}}},
-        "prompts": {"audit": {"context": "Une veille de test."}},
+        "reader": {**READER, "coverage": "Une veille de test."},
     }
 
 
@@ -981,19 +983,16 @@ class TestReviewFixes:
         from trendsonar.nodes.audit import pipeline_description
         d = pipeline_description({
             "ollama": {"model_filter": "small:4b", "model_synthesize": "big:70b"},
-            "pipeline": {"synthesis_window_days": 21, "max_articles_for_synthesis": 40,
-                         "max_per_source_in_synthesis": 3, "synthesis_content_days": 30,
-                         "min_sources_per_trend": 4}})
-        for expected in ("small:4b", "big:70b", "21-day", "at most 40 articles",
-                         "at most 3 articles per source", "30 days", "under 4"):
+            "pipeline": {"min_sources_per_trend": 4, "min_article_chars": 2000}})
+        for expected in ("small:4b", "big:70b", "under 4", "2,000 characters"):
             assert expected in d
 
     def test_the_judge_is_told_the_summary_focus(self):
         """Otherwise it blames the summariser for a detail the focus ranked lower (2026-12-03)."""
         from trendsonar.nodes.audit import pipeline_description
-        d = pipeline_description({}, trends_mode=True, summary_focus="VRAM and formats")
+        d = pipeline_description({}, summary_focus="VRAM and formats")
         assert '"VRAM and formats"' in d and "main point dropped is a defect" in d
-        assert "reader looks for" not in pipeline_description({}, trends_mode=True)
+        assert "reader looks for" not in pipeline_description({})
 
     def test_pipeline_description_states_deliberate_leniency(self):
         """Without it the reviewer proposed per-paragraph counting, which CLAUDE.md rejects."""
@@ -1017,19 +1016,17 @@ class TestReviewFixes:
         assert r["top_findings"] == ["A — B"] and r["strengths"] == ["C"]
 
 
-def test_synthesis_instructions_replace_the_articles():
-    from trendsonar.nodes.synthesize import _synthesis_instructions
-    out = _synthesis_instructions("RULES\nARTICLES-BLOCK\nMORE RULES", "ARTICLES-BLOCK")
-    assert out == "RULES\n[THE SELECTED ARTICLES WERE HERE — see the corpus]\nMORE RULES"
-    assert _synthesis_instructions("RULES", "") == "RULES"
-
-
-def test_pipeline_description_in_trends_mode():
+def test_pipeline_description_of_the_counted_digest():
     """The judge must know that counting decided the signals and Python wrote the numbers."""
     from trendsonar.nodes.audit import pipeline_description
-    d = pipeline_description({"ollama": {"model_filter": "f:27b", "model_synthesize": "w:27b"}},
-                             trends_mode=True)
+    d = pipeline_description({"ollama": {"model_filter": "f:27b", "model_synthesize": "w:27b"}})
     assert "written by this program, not" in d and "SUMMARY" in d and "f:27b" in d
     assert "BRIEF" not in d and "section ON PURPOSE" in d
-    classic = pipeline_description({})
-    assert "BRIEF" in classic and "assesses each article alone" in classic
+    assert "700-1,000 characters" in d
+
+
+def test_the_judge_gets_the_reader_brief_as_context(tmp_path):
+    from trendsonar import reader
+    ctx = reader.audit_context({**READER, "coverage": "COVERAGE-LINE"})
+    assert ctx.startswith("The reader: a test reader") and "COVERAGE-LINE" in ctx
+    assert "cloud-only products" in ctx

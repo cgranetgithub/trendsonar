@@ -8,6 +8,21 @@ a minor version may change the configuration format; such changes are listed her
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- **A profile describes its reader; the package writes the prompts.** `reader.yaml` (reader,
+  domain, signals, noise, focus, implication; optional too_broad, also_relevant, angles,
+  coverage, tone, threshold) replaces `prompts.yaml`, which is now refused with a message.
+  `trendsonar/reader.py` builds the filter criteria, theme scope, summary focus, synthesis
+  prompt and audit context from it; the doctrine, structure and rigor rules live in the
+  package. See docs/configuration.md and docs/writing-a-profile.md.
+- **One writer.** The counted-signals digest (`trend_digest`) is the only one: the classic
+  `brief` + `synthesize` path, its balanced selection and the `trends` feature are removed
+  (an old `trends` in `features` is reported as unknown). The settings
+  `synthesis_window_days`, `min_articles_for_synthesis`, `max_per_source_in_synthesis` and
+  `synthesis_content_days` are no longer read.
+- **No example profile.** `trendsonar init` copies `settings.yaml` and `.env.example` only.
+
 ### Added
 
 - **Claude backend for every LLM call** (`trendsonar/llm.py`, `settings.yaml > llm`):

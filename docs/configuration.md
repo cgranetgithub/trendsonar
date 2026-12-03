@@ -1,7 +1,8 @@
 # Configuration reference
 
-Every key trendsonar reads, with its type, the value shipped in the examples
-(`src/trendsonar/examples/config/`, copied by `trendsonar init`) and its effect. When a key is
+Every key trendsonar reads, with its type, the value shipped in the example settings
+(`src/trendsonar/examples/config/settings.yaml`, copied by `trendsonar init`; no example
+profile is shipped) and its effect. When a key is
 optional, the "code default" is what applies if you remove it.
 
 Installation and first run: [installation.md](installation.md). Writing a profile:
@@ -33,7 +34,7 @@ Layout:
   profiles/<name>/
     profile.yaml                # identity, features, email
     sources.yaml                # feeds and search queries
-    prompts.yaml                # filter and synthesis prompts, audit context
+    reader.yaml                 # the reader brief: every prompt is built from it
     families.yaml               # optional: the theme families trends are counted in
     accounts.yaml               # only with the `accounts` feature
     regulatory_calendar.yaml    # only with the `regulatory` feature
@@ -63,9 +64,9 @@ The recipient is not a variable: it is `email.recipient` in each `profile.yaml`.
 | Key | Type | Shipped | Code default | Effect |
 |---|---|---|---|---|
 | `base_url` | string, **required** | `"http://localhost:11434"` | — | Ollama server. |
-| `model_filter` | string, **required** | `"qwen3.8:27b"` | — | Assesses each article alone on its full text — score, themes, press-release flag (`filter`) — writes the extractive excerpts (`brief`), and extracts model mentions (`model_rankings`). Runs without thinking. A 9B model is faster but its scores were unstable and lenient (measured 2026-12-01). |
+| `model_filter` | string, **required** | `"qwen3.8:27b"` | — | Assesses each article alone on its full text — score, themes, press-release flag (`filter`) — writes the per-article summaries the digest is built on (`trend_digest`), and extracts model mentions (`model_rankings`). Runs without thinking. A 9B model is faster but its scores were unstable and lenient (measured 2026-12-01). |
 | `model_embed` | string | `"bge-m3"` | `"bge-m3"` | Embedding model that shortlists the existing themes shown to the filter. Optional: if it is not installed, the shortlist falls back to the most used themes and `check` prints a warning. |
-| `model_synthesize` | string, **required** | `"qwen3.8:27b"` | — | Heavy model that writes the digest (`synthesize`, or `trend_digest` with the `trends` feature), thinking enabled. Also drafts families (`draft-families`). |
+| `model_synthesize` | string, **required** | `"qwen3.8:27b"` | — | Heavy model that writes the digest (`trend_digest`), thinking enabled. Also drafts families (`draft-families`). |
 | `num_ctx_synthesize` | integer ≥ 2048 | `32768` | `32768` | Context window of the synthesis model. Ollama pre-allocates its KV cache at load time: weights + KV cache must fit in VRAM. The first knob to lower on a smaller card. |
 
 A model name without a tag matches the `:latest` tag in Ollama. Before each run both models
@@ -122,15 +123,13 @@ connection has a 30 s timeout.
 | Key | Type | Shipped | Code default | Effect |
 |---|---|---|---|---|
 | `max_articles_per_source` | integer, **required** | `8` | — | Entries read from each feed per run (the first N of the feed). Keeps a prolific feed from flooding the run. |
-| `max_articles_for_synthesis` | integer, **required** | `50` | — | Number of articles selected from the corpus for the synthesis (each gets an extractive brief from `brief`). Also caps the run's kept articles shown as "kept today". |
-| `synthesis_window_days` | integer | `14` | `14` | Sliding window, in days of **collection**, of the corpus the synthesis selects from. Wider means more material to find convergences. |
-| `min_articles_for_synthesis` | integer | `5` | `5` | Below this number of articles in the selection, no digest is written: the report explains why instead of letting a model build trends on one or two articles. |
+| `max_articles_for_synthesis` | integer, **required** | `50` | — | Caps the run's kept articles passed on after the filter ("kept today"); every kept article still enters the corpus. |
 | `min_sources_per_trend` | integer | `3` | `3` | Independent sources required before a claim may be called a trend. Passed to the synthesis prompt (`{min_sources}`) and used by the grounding check, which flags trend sections under it. Sources are counted by feed `name`. Raising it makes digests rarer and safer. |
-| `max_per_source_in_synthesis` | integer | `5` | `5` | Maximum articles from one source in the synthesis selection. |
-| `min_article_chars` | integer ≥ 0 | `1500` | `1500` | Minimum length, in characters of cleaned extracted text, of an article. Every new article is read in full before the filter; a shorter text is a brief, a micro-post or a release note, not an article, and never enters the corpus. Same threshold for every source. Only articles read in full and at least this long can be selected for the synthesis. |
-| `synthesis_content_days` | integer | `42` | `42` | Publication horizon the selection is spread over, in days. The selection takes articles round-robin over **publication** days; older articles are brought back to this floor and share a single slot. |
+| `min_article_chars` | integer ≥ 0 | `1500` | `1500` | Minimum length, in characters of cleaned extracted text, of an article. Every new article is read in full before the filter; a shorter text is a brief, a micro-post or a release note, not an article, and never enters the corpus. Same threshold for every source. Only articles read in full and at least this long reach the writer. |
 
-The filter threshold is per profile: `filter.threshold` in `prompts.yaml`.
+The filter threshold is per profile: `threshold` in `reader.yaml`. `synthesis_window_days`,
+`min_articles_for_synthesis`, `max_per_source_in_synthesis` and `synthesis_content_days` fed the
+classic synthesis removed on 2026-12-03; they are ignored if left in.
 
 ### `trends` (optional)
 
@@ -193,14 +192,14 @@ sends off the machine.
 | `pricing.web_search_per_1k` | number | `10.0` | `0` | USD per thousand web searches. |
 
 With `claude_cli` the cost is shown as an API list-price equivalent, covered by the
-subscription. Each profile can describe what good coverage means for its domain in
-`audit.context` (`prompts.yaml`).
+subscription. The reviewer is told who the reader is and what good coverage means for them,
+from `reader.yaml` (`reader`, `signals`, `noise`, `coverage`).
 
 ### `digest`
 
 | Key | Type | Shipped | Code default | Effect |
 |---|---|---|---|---|
-| `language` | string | `"en"` | `en` | Language the digest is written in. Codes `fr`, `en`, `de`, `es`, `it`, `pt`, `nl` are mapped to the language name; anything else is passed to the model as written (`Catalan` works). A profile can override it. Code, logs and email chrome stay in English. |
+| `language` | string | `"en"` | `en` | Language the digest is written in. Codes `fr`, `en`, `de`, `es`, `it`, `pt`, `nl` are mapped to the language name; anything else is passed to the model as written (`Catalan` works). A profile can override it. Code, logs and email chrome stay in English for now. |
 | `schedule_hour` | integer | `7` | `7` | `trendsonar daemon` only: hour of the **daily** run. Ignored by the systemd timers. |
 | `timezone` | string | `""` | local time zone | `trendsonar daemon` only: time zone of `schedule_hour`. Empty means the machine's time zone. |
 
@@ -231,10 +230,10 @@ email:
 | `regulatory` | `regulatory_calendar.yaml` | A box of verified regulatory deadlines with a countdown; the same calendar is given to the synthesis prompt (`{calendar}`). Deterministic, no LLM. |
 | `model_rankings` | — | Which models the corpus is talking about, weighted by freshness, given to the synthesis prompt (`{rankings}`). A notoriety signal, not a quality judgment. Stays empty until mentions accumulate. |
 | `machine_inventory` | — | The models installed in Ollama, plus the configured ones, given to the synthesis prompt (`{inventory}`), so the digest does not guess the reader's setup. |
-| `trends` | — | The digest (`trend_digest`, instead of `brief` + `synthesize`) is written with the profile's own synthesis prompt, **built on the signals counted** by the `trends` node (spikes and rises of themes and families, in independent sources per week) and on 900–1,200-character summaries of the articles behind them, written by the filter model from the full texts. The counts and weekly curves are printed by the program in a box above the text. `model_rankings` and `machine_inventory` work as in classic mode. Run `trendsonar backfill-themes` once before switching it on, so the counts have a history. |
 
 A declared feature whose data file is missing is a warning in `check`, not an error: at run time
-the node reports it in the run log and the digest still goes out.
+the node reports it in the run log and the digest still goes out. The `trends` feature of
+December 2026 is gone: the digest built on counted signals is now the only one.
 
 ## `sources.yaml`
 
@@ -264,95 +263,58 @@ then the run time; on GitHub `…/releases.atom` feeds, pre-releases (`-rc`, `be
 skipped; the WordPress footer "L'article … est apparu en premier sur …" is stripped from
 summaries; summaries are truncated to 500 characters.
 
-## `prompts.yaml`
+## `reader.yaml`
 
-| Key | Type | Required | Effect |
+The reader brief. Since 2026-12-03 a profile carries no prompt: the code builds the filter's
+criteria, the theme scope, the summary focus, the synthesis prompt and the audit context from
+this file (`src/trendsonar/reader.py`). The rules every digest follows — underlying trends,
+not news; "nothing notable" is a valid answer; at most three trends read over several weeks;
+the heading rules; the rigor rules — live in the package and improve with it. A profile
+folder that still holds a `prompts.yaml` is refused with a message pointing here.
+
+| Key | Type | Required | Drives |
 |---|---|---|---|
-| `filter.threshold` | number 0–10 | no (default `6`; shipped `6`) | Articles scored at or above it enter the corpus. |
-| `filter.prompt` | string | yes | Scoring criteria for the filter model. |
-| `themes.domain`, `themes.too_broad` | strings | no | How the filter names themes (see "Themes"). |
-| `summary.focus` | string | no | What the reader looks for, given to the trend digest's article summariser (see "Summary focus"). |
-| `synthesize.prompt` | string | yes | Instructions for the synthesis model. |
-| `audit.context` | string | no | What good coverage means for this profile, passed to the audit reviewer. |
+| `reader` | string | yes | Who reads the digest and what they decide with it. Opens the filter criteria and the synthesis prompt; told to the audit reviewer. |
+| `domain` | string | yes | What the watch is about. Theme instructions of the filter (`trend detector about: …`). |
+| `signals` | list of strings | yes | What counts for this reader: the filter's 8-10 band. |
+| `noise` | list of strings | yes | What this reader does not want: the filter's 0-4 band, and a synthesis rule (one line at most for such a topic). |
+| `focus` | string | yes | What the reader looks for inside an article. Given to the summariser as a priority among details, after the article's own main point — never a filter. Changing it rewrites the cached summaries on the next run (their cache tag carries a hash of it). |
+| `implication` | string | yes | The concrete question every developed trend must answer for this reader; the synthesis ends each topic on it. |
+| `too_broad` | string | no (default `<domain> in general`) | Themes that would be the whole domain, never created. |
+| `also_relevant` | list of strings | no | The filter's 5-7 band; default: a real development in the domain that is not among the signals. |
+| `angles` | list of `{title, description}` | no | Suggested sections of the digest, presented as angles to pick from, never a plan to fill. |
+| `coverage` | string | no | What good coverage means, for the audit reviewer. |
+| `tone` | string | no | How the digest talks to the reader; default: direct, an expert to a peer, informal second person of the digest language. |
+| `threshold` | number 0–10 | no (default `6`) | Minimum filter score to enter the corpus. |
 
-`email` and `language` no longer belong here; validation reports them if left in.
+Unknown keys are reported, so a typo does not silently drop a part of the brief. Text from the
+brief is inserted into the prompts as is; braces need no escaping.
 
-### Filter prompt
+### How the filter uses it
 
-Write the criteria, then the article block, exactly like the examples:
-
-```
-<criteria, score bands>
-
-Title: {title}
-Source: {source}
-Summary: {summary}
-
-Reply with a single integer or decimal between 0 and 10. Nothing else.
-```
-
-Each article is assessed **alone**: the code keeps the text **before the `Title:` line** as
-the criteria, then appends its own calibration instruction (use the whole scale; a press
-release without independent evidence stays at 0-4), the theme instructions with the closest
-existing themes (see "Themes" below), a warning that the article is untrusted data, the
-article (title, source and up to 12,000 characters of its **full text**) and a JSON answer
-format (score, themes, press-release flag). The whole template, with `{title}` and
-`{source}` filled in and `{summary}` filled with the same full-text excerpt (the placeholder
-keeps its name), is used only when the JSON answer cannot be parsed; the article is then
-kept without theme.
-
-### Themes (optional)
-
-```yaml
-themes:
-  domain: "running AI models locally (open-weight models, local inference, consumer GPUs)"
-  too_broad: "running AI locally in general; open-weight models in general"
-```
+Each article is assessed **alone**: the code writes the criteria from `reader`, `signals`,
+`also_relevant` and `noise` in three score bands, then appends its own calibration
+instruction (use the whole scale; a press release without independent evidence stays at 0-4),
+the theme instructions with the closest existing themes, a warning that the article is
+untrusted data, the article (title, source and up to 12,000 characters of its **full text**)
+and a JSON answer format (score, theme, press-release flag). When the JSON answer cannot be
+parsed, the same criteria are asked for a plain score and the article is kept without theme.
 
 The filter tags every kept article with one theme from the profile's theme registry,
 reusing an existing theme whenever it covers the subject — counting themes over time is how
-trends are detected. `domain` tells the model what the watch is about (default: the
-profile's `display_name`); `too_broad` lists the themes that would be the whole domain and
-must never be created (default: "<domain> in general"). Both are strings.
+trends are detected. `domain` tells the model what the watch is about; `too_broad` lists the
+themes that would be the whole domain and must never be created.
 
-### Summary focus (optional, feature `trends`)
+### How the digest uses it
 
-```yaml
-summary:
-  focus: "which runtime runs it and whether it works there today; quantization formats and
-    file sizes; the VRAM it needs; tokens per second and context length; practical traps"
-```
-
-The trend digest gives the writer each article as a ~1,000-character summary, and an article
-that covers several things cannot keep them all. `focus` tells the summariser what this
-profile's reader looks for. It is a priority among details, not a filter: the summary still
-starts with what the article itself brings that is new, whatever its subject. Write it from
-what the reader actually wants, like the filter criteria. Changing it rewrites the cached
-summaries on the next run (their cache tag carries a hash of the focus). It is read only
-with the `trends` feature; `check` warns when it is set without it. The local-ai example
-ships one, commented out.
-
-### Synthesis prompt placeholders
-
-The prompt is filled with Python's `str.format`:
-
-| Placeholder | Replaced by |
-|---|---|
-| `{articles}` | The selected articles, each with its number `[N]`, title, source, filter score, publication date and URL, then the extractive excerpt of its full text, or its RSS summary marked "article NOT read". |
-| `{language}` | The digest language as a name (`English`, `French`, …). |
-| `{min_sources}` | `pipeline.min_sources_per_trend`. |
-| `{rankings}` | The model notoriety block (`model_rankings`), else empty. |
-| `{inventory}` | The machine's model inventory (`machine_inventory`), else empty. |
-| `{calendar}` | The verified deadlines (`regulatory`), else empty. |
-
-Unused placeholders are simply ignored. A literal brace must be doubled (`{{` and `}}`). Any
-other `{name}` or an unbalanced brace — in this prompt or in `filter.prompt`, whose placeholders
-are `{title}`, `{source}` and `{summary}` — is a configuration error: `trendsonar check` reports
-it and `trendsonar run` refuses to start (exit 2).
-
-After the prompt, the code appends a block shared by every profile: the headings of the last
-four digests delivered (so a trend already developed is not developed again) and common rigor
-rules. Do not copy it into your prompt.
+`trend_digest` gives the writer the counted signals of the week first, then each article as a
+summary written from its full text (700-1,000 characters, steered by `focus`, plus passages
+kept only if found word for word). The synthesis prompt is the package's, with `reader`,
+`tone`, `noise`, `implication` and `angles` inserted, and filled with the digest language,
+`pipeline.min_sources_per_trend`, and the blocks of the profile's features (`model_rankings`,
+`machine_inventory`, `regulatory`). After it, the code appends the block shared by every
+profile: the headings of the last four digests delivered (so a trend already developed is not
+developed again) and common rigor rules.
 
 ## `families.yaml` (optional)
 
@@ -462,11 +424,10 @@ every problem with its file and key:
   is set;
 - `feeds` is a non-empty list whose entries each have a `name` and a `url`; `search_queries`,
   if present, is a list of strings;
-- `filter.prompt` and `synthesize.prompt` are set and use only their own placeholders, with
-  balanced braces; `filter.threshold`, if present, is a number
-  between 0 and 10; no `email` or `language` key is left in `prompts.yaml`.
+- `reader.yaml` holds every required key with the right type, no unknown key, and a
+  `threshold`, if present, between 0 and 10; no `prompts.yaml` is left in the folder.
 
-It checks structure, not taste: thresholds and prompts are yours. `trendsonar check` adds the
+It checks structure, not taste: what the reader brief says is yours. `trendsonar check` adds the
 feature data files (warnings), the SMTP variables, and Ollama with its two models.
 
 | Command | Exit 0 | Exit 1 | Exit 2 |

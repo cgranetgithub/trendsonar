@@ -7,7 +7,9 @@ import pytest
 import yaml
 
 from trendsonar.config import ConfigError, feature_warnings, list_profiles, load_profile
-from trendsonar.paths import EXAMPLES_HOME, Paths, resolve
+from trendsonar.paths import Paths
+
+from tests.briefs import READER
 
 REPO = Path(__file__).resolve().parent.parent
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -17,18 +19,16 @@ SETTINGS = {
     "pipeline": {"max_articles_per_source": 8, "max_articles_for_synthesis": 50},
     "delivery": {"method": "file"},
 }
-PROMPTS = {"filter": {"threshold": 6, "prompt": "Rate {title}"},
-           "synthesize": {"prompt": "Write {articles}"}}
 SOURCES = {"feeds": [{"name": "Feed", "url": "https://example.org/rss"}]}
 
 
-def _home(tmp_path, settings=None, profile=None, prompts=None, sources=None, name="p") -> Paths:
+def _home(tmp_path, settings=None, profile=None, reader=None, sources=None, name="p") -> Paths:
     paths = Paths(tmp_path / "config", tmp_path / "data", "test")
     folder = paths.profile_dir(name)
     folder.mkdir(parents=True)
     paths.settings_file.write_text(yaml.safe_dump(settings or SETTINGS))
     for file, data in (("profile.yaml", profile if profile is not None else {"display_name": "P"}),
-                       ("prompts.yaml", prompts or PROMPTS), ("sources.yaml", sources or SOURCES)):
+                       ("reader.yaml", reader or READER), ("sources.yaml", sources or SOURCES)):
         (folder / file).write_text(yaml.safe_dump(data, allow_unicode=True))
     return paths
 
@@ -37,27 +37,6 @@ def _problems(paths, name="p") -> list[str]:
     with pytest.raises(ConfigError) as exc:
         load_profile(name, paths)
     return exc.value.problems
-
-
-class TestRepositoryProfiles:
-    """The profiles shipped in the package (trendsonar/examples/config) must load: `trendsonar init` copies them."""
-
-    EXAMPLES = EXAMPLES_HOME
-
-    @pytest.mark.parametrize("name", ["security", "general-ai", "local-ai"])
-    def test_loads(self, name):
-        profile = load_profile(name, resolve(self.EXAMPLES))
-        assert profile["display_name"] and profile["sources"]
-        assert feature_warnings(profile) == []
-
-    def test_features_of_each_profile(self):
-        paths = resolve(self.EXAMPLES)
-        assert load_profile("local-ai", paths)["features"] == ["model_rankings", "machine_inventory"]
-        assert load_profile("general-ai", paths)["features"] == []
-        assert load_profile("security", paths)["features"] == []
-
-    def test_list_profiles(self):
-        assert set(list_profiles(resolve(self.EXAMPLES))) == {"security", "general-ai", "local-ai"}
 
 
 class TestValid:
@@ -121,14 +100,16 @@ class TestInvalid:
 
     def test_feed_without_url_and_bad_threshold(self, tmp_path):
         problems = _problems(_home(tmp_path, sources={"feeds": [{"name": "x"}]},
-                                   prompts={**PROMPTS, "filter": {"threshold": 12, "prompt": "x"}}))
+                                   reader={**READER, "threshold": 12}))
         assert any("feed #1 needs a `name` and a `url`" in p for p in problems)
-        assert any("`filter.threshold`" in p for p in problems)
+        assert any("`threshold` must be a number between 0 and 10" in p for p in problems)
 
-    def test_email_left_in_prompts_is_reported(self, tmp_path):
-        """The old layout must fail loudly, not send to a recipient read from nowhere."""
-        problems = _problems(_home(tmp_path, prompts={**PROMPTS, "email": {"recipient": "x"}}))
-        assert any("`email` now lives in profile.yaml" in p for p in problems)
+    def test_a_profile_left_with_prompts_yaml_is_refused(self, tmp_path):
+        """The old format must fail loudly with the way out (2026-12-03), not half-run."""
+        paths = _home(tmp_path)
+        (paths.profile_dir("p") / "prompts.yaml").write_text("filter: {}\n")
+        assert any("profiles no longer carry prompts" in p and "reader.yaml" in p
+                   for p in _problems(paths))
 
     def test_all_problems_reported_at_once(self, tmp_path):
         settings = {"ollama": {}, "pipeline": {}, "delivery": {"method": "file"}}
@@ -158,7 +139,8 @@ class TestFeatures:
         shutil.copy(FIXTURES / "regulatory_calendar.yaml", folder)
         shutil.copy(FIXTURES / "accounts.yaml", folder)
         nodes = set(build_graph(load_profile("mine", paths)).get_graph().nodes)
-        assert {"regulatory", "accounts", "grounding", "read", "brief"} <= nodes
+        assert {"regulatory", "accounts", "grounding", "read", "trend_digest"} <= nodes
+        assert not {"brief", "synthesize"} & nodes   # one writing path since 2026-12-03
         assert "audit" not in nodes  # audit follows settings, absent here
 
         plain = _home(tmp_path / "plain", name="local-ai")  # a built-in NAME, no features
@@ -166,7 +148,7 @@ class TestFeatures:
         assert not {"regulatory", "accounts"} & nodes
 
     def test_articles_are_read_before_the_filter(self, tmp_path):
-        """2026-11-30: dedup → read → filter → trends (2026-12-01) → [regulatory] → brief → synthesize."""
+        """dedup → read → filter → trends → [regulatory] → trend_digest (2026-12-03)."""
         from trendsonar.graph import build_graph
 
         def edges(profile):
@@ -174,13 +156,14 @@ class TestFeatures:
 
         plain = edges(load_profile("p", _home(tmp_path / "plain")))
         assert {("dedup", "read"), ("read", "filter"), ("filter", "trends"),
-                ("trends", "brief"), ("brief", "synthesize")} <= plain
+                ("trends", "trend_digest"), ("trend_digest", "grounding")} <= plain
         assert ("dedup", "filter") not in plain
 
         paths = _home(tmp_path, profile={"features": ["regulatory"]}, name="reg")
         shutil.copy(FIXTURES / "regulatory_calendar.yaml", paths.profile_dir("reg"))
         reg = edges(load_profile("reg", paths))
-        assert {("read", "filter"), ("trends", "regulatory"), ("regulatory", "brief")} <= reg
+        assert {("read", "filter"), ("trends", "regulatory"),
+                ("regulatory", "trend_digest")} <= reg
 
 
 class TestDigestLanguage:
@@ -206,28 +189,12 @@ class TestReviewFindings:
         problems = _problems(_home(tmp_path, profile={"features": [{"accounts": True}]}))
         assert any("unknown feature" in p for p in problems)
 
-    def test_profile_folder_missing_prompts_is_listed(self, tmp_path):
+    def test_profile_folder_missing_reader_is_listed(self, tmp_path):
         """--check must report the missing file, not skip the folder and say « ready »."""
         paths = _home(tmp_path)
-        (paths.profile_dir("p") / "prompts.yaml").unlink()
+        (paths.profile_dir("p") / "reader.yaml").unlink()
         assert list_profiles(paths) == ["p"]
-        assert any("prompts.yaml: file not found" in p for p in _problems(paths))
-
-
-class TestDegradedDigest:
-    """The « insufficient corpus » digest follows the profile's paths and display name."""
-
-    def test_archived_under_the_profile_home_with_its_display_name(self, tmp_path):
-        from trendsonar.nodes.synthesize import make_synthesize_node
-
-        paths = _home(tmp_path, profile={"display_name": "General AI"}, name="general-ai")
-        profile = load_profile("general-ai", paths)
-        out = make_synthesize_node(profile)({"articles_filtered": [], "run_date": "2026-11-28",
-                                             "errors": [], "run_log": []})
-        archive = paths.reports("general-ai") / "2026-11-28.html"
-        assert archive.is_file()
-        assert "<h1>General AI Watch</h1>" in archive.read_text()
-        assert "General AI Watch" in out["digest_html"]
+        assert any("reader.yaml: missing" in p for p in _problems(paths))
 
 
 class TestRunConfigError:
@@ -235,46 +202,17 @@ class TestRunConfigError:
         import trendsonar.main as main
 
         paths = _home(tmp_path)
-        (paths.profile_dir("p") / "prompts.yaml").write_text("filter: {}\n")
+        (paths.profile_dir("p") / "reader.yaml").write_text("reader: someone\n")
         monkeypatch.setattr(main, "make_send_node",
                             lambda p: pytest.fail("no email on a configuration error"))
         with pytest.raises(SystemExit) as exc:
             main.run("p", paths=paths)
         assert exc.value.code == 2
-        assert "`filter.prompt` is required" in capsys.readouterr().err
+        assert "`signals` is required" in capsys.readouterr().err
 
 
-class TestPromptPlaceholders:
-    """A stray {name} used to crash the run outside the nodes' safety net."""
-
-    def test_unknown_placeholder_in_synthesis_prompt(self, tmp_path):
-        prompts = {**PROMPTS, "synthesize": {"prompt": "Write {articles} for {audience}"}}
-        problems = _problems(_home(tmp_path, prompts=prompts))
-        assert any("unknown placeholder(s) {audience}" in p for p in problems)
-
-    def test_unbalanced_brace(self, tmp_path):
-        prompts = {**PROMPTS, "filter": {"threshold": 6, "prompt": "Rate {title"}}
-        assert any("malformed brace" in p for p in _problems(_home(tmp_path, prompts=prompts)))
-
-    def test_literal_braces_and_known_placeholders_accepted(self, tmp_path):
-        prompts = {"filter": {"threshold": 6, "prompt": "Rate {title} from {source}: {summary}"},
-                   "synthesize": {"prompt": 'Answer as JSON {{"k": 1}} in {language}: {articles} '
-                                            "{rankings}{inventory}{calendar} {min_sources}"}}
-        load_profile("p", _home(tmp_path, prompts=prompts))
-
-
-class TestTemplatesRunTimeFailures:
-    """Templates that pass a name check but would still raise when formatted (phase 4 review)."""
-
-    @pytest.mark.parametrize("prompt", ["{articles!x}", "{language:d}", "{articles.foo}",
-                                        "{articles:{width}}", "{articles[0]}"])
-    def test_rejected(self, tmp_path, prompt):
-        prompts = {**PROMPTS, "synthesize": {"prompt": prompt}}
-        assert any("synthesize.prompt" in p for p in _problems(_home(tmp_path, prompts=prompts)))
-
-    def test_number_format_on_min_sources_accepted(self, tmp_path):
-        prompts = {**PROMPTS, "synthesize": {"prompt": "{articles} {min_sources:d} sources"}}
-        load_profile("p", _home(tmp_path, prompts=prompts))
+class TestEmailSubject:
+    """A stray {name} in the subject used to fail every delivery (phase 4 review)."""
 
     def test_email_subject_placeholders(self, tmp_path):
         problems = _problems(_home(tmp_path, profile={"email": {"subject": "Weekly {profile} — {date}"}}))
@@ -282,47 +220,42 @@ class TestTemplatesRunTimeFailures:
         load_profile("p", _home(tmp_path / "ok", profile={"email": {"subject": "Digest — {date}"}}))
 
 
-class TestThemeSettings:
-    """`themes` in prompts.yaml and `ollama.model_embed` are optional, but typed (2026-12-01)."""
+class TestEmbedModel:
+    """`ollama.model_embed` is optional, but typed (2026-12-01)."""
 
-    def test_valid_themes_section_and_embed_model(self, tmp_path):
+    def test_valid_embed_model(self, tmp_path):
         settings = {**SETTINGS, "ollama": {**SETTINGS["ollama"], "model_embed": "bge-m3"}}
-        prompts = {**PROMPTS, "themes": {"domain": "local AI", "too_broad": "local AI in general"}}
-        profile = load_profile("p", _home(tmp_path, settings=settings, prompts=prompts))
-        assert profile["prompts"]["themes"]["domain"] == "local AI"
+        load_profile("p", _home(tmp_path, settings=settings))
 
-    def test_bad_values_named(self, tmp_path):
+    def test_bad_value_named(self, tmp_path):
         settings = {**SETTINGS, "ollama": {**SETTINGS["ollama"], "model_embed": ""}}
-        prompts = {**PROMPTS, "themes": {"domain": 3}}
-        problems = " ".join(_problems(_home(tmp_path, settings=settings, prompts=prompts)))
-        assert "ollama.model_embed" in problems and "themes.domain" in problems
-
-    def test_themes_must_be_a_mapping(self, tmp_path):
-        prompts = {**PROMPTS, "themes": "local AI"}
-        assert any("`themes` must be a mapping" in p
-                   for p in _problems(_home(tmp_path, prompts=prompts)))
+        assert any("ollama.model_embed" in p
+                   for p in _problems(_home(tmp_path, settings=settings)))
 
 
-class TestSummaryFocus:
-    """`summary.focus` in prompts.yaml is optional, but a non-empty string (2026-12-03)."""
+class TestReaderBrief:
+    """reader.yaml is validated with messages that say what each key is for (2026-12-03)."""
 
-    def test_valid_focus(self, tmp_path):
-        prompts = {**PROMPTS, "summary": {"focus": "VRAM, formats, tok/s"}}
-        profile = load_profile("p", _home(tmp_path, prompts=prompts))
-        assert profile["prompts"]["summary"]["focus"] == "VRAM, formats, tok/s"
+    def test_loaded_into_the_profile(self, tmp_path):
+        assert load_profile("p", _home(tmp_path))["reader"] == READER
 
-    def test_warned_without_the_trends_feature(self, tmp_path):
-        prompts = {**PROMPTS, "summary": {"focus": "VRAM"}}
-        profile = load_profile("p", _home(tmp_path, prompts=prompts))
-        assert any("summary.focus" in w for w in feature_warnings(profile))
-        profile["features"] = ["trends"]
-        assert not any("summary.focus" in w for w in feature_warnings(profile))
+    def test_missing_and_bad_keys_named_with_their_purpose(self, tmp_path):
+        brief = {**READER, "signals": [], "tone": 3, "colour": "blue"}
+        del brief["focus"]
+        problems = " ".join(_problems(_home(tmp_path, reader=brief)))
+        assert "`signals` must be a non-empty list" in problems
+        assert "`focus` is required — what the reader looks for" in problems
+        assert "`tone` must be a non-empty string" in problems
+        assert "unknown key(s) colour" in problems
 
-    def test_bad_values_named(self, tmp_path):
-        for i, bad in enumerate(["VRAM", {"focus": ""}, {"focus": 3}, {}]):
-            prompts = {**PROMPTS, "summary": bad}
-            assert any("`summary` must be a mapping" in p
-                       for p in _problems(_home(tmp_path / str(i), prompts=prompts))), bad
+    def test_angles_must_have_titles(self, tmp_path):
+        problems = _problems(_home(tmp_path, reader={**READER, "angles": [{"description": "x"}]}))
+        assert any("`angles` must be a list of {title, description}" in p for p in problems)
+
+    def test_not_a_mapping(self, tmp_path):
+        paths = _home(tmp_path)
+        (paths.profile_dir("p") / "reader.yaml").write_text("- a list\n")
+        assert any("must be a mapping of the reader brief keys" in p for p in _problems(paths))
 
 
 class TestFamilies:

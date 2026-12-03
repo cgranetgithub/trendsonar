@@ -92,17 +92,20 @@ cd ~/trendsonar && uv sync --extra test && uv run trendsonar check
 trendsonar init
 ```
 
-`init` copies the examples packaged with the code (`src/trendsonar/examples/config/`) to your
-configuration folder and creates the data folder:
+`init` copies the example settings packaged with the code (`src/trendsonar/examples/config/`)
+to your configuration folder and creates the data folder:
 
 | What | Default location |
 |---|---|
-| `settings.yaml`, `profiles/`, `.env.example` | `~/.config/trendsonar/` |
+| `settings.yaml`, `.env.example` | `~/.config/trendsonar/` |
 | Databases (`db/`) and archived digests (`reports/`) | `~/.local/share/trendsonar/` |
 | Credentials | `~/.config/trendsonar/.env` (you create it, see below) |
 
-Three example profiles are copied: `security`, `general-ai` and `local-ai`. `init` never
-overwrites: if the configuration folder is not empty, it copies nothing and exits with code 1.
+No example profile is copied: a profile describes its own reader (`reader.yaml`), and one
+written for someone else gives digests tuned for someone else. Write yours in
+`~/.config/trendsonar/profiles/<name>/` — see [writing-a-profile.md](writing-a-profile.md); an
+interactive `trendsonar configure` is planned. `init` never overwrites: if the configuration
+folder is not empty, it copies nothing and exits with code 1.
 
 The locations follow `XDG_CONFIG_HOME` / `XDG_DATA_HOME` when they are set. To keep everything in
 one folder instead, pass `--home DIR` (or set `TRENDSONAR_HOME=DIR`): configuration in
@@ -130,20 +133,19 @@ If you changed the models in `settings.yaml`, pull those instead.
 
 ```bash
 trendsonar check                      # every profile
-trendsonar check --profile security   # one profile
+trendsonar check --profile my-watch   # one profile
 ```
 
 `check` runs the same validation as a real run, plus the SMTP credentials (when
 `delivery.method` is `smtp`) and one attempt, without waiting, to reach Ollama and find the
-two models. Example output on a fresh configuration with Ollama stopped:
+two models. Example output with one profile written and Ollama stopped (on a fresh
+configuration with no profile yet, `check` says so and exits 1):
 
 ```
 Configuration: /home/you/.config/trendsonar (XDG)
 Data:          /home/you/.local/share/trendsonar
 Credentials:   /home/you/.config/trendsonar/.env (absent)
-✅ general-ai: 29 feeds, features: none
-✅ local-ai: 17 feeds, features: model_rankings, machine_inventory
-✅ security: 15 feeds, features: none
+✅ my-watch: 12 feeds, features: none
 ❌ ollama: unreachable at http://localhost:11434 — [Errno 111] Connection refused
 ❌ configuration not ready
 ```
@@ -166,31 +168,30 @@ The exit code is 0 when the last line is `✅ configuration ready`, 1 otherwise.
 ## First run
 
 ```bash
-trendsonar run --profile security
+trendsonar run --profile my-watch
 ```
 
 The shipped settings use `delivery.method: file`: no email is sent, and the digest is written to
 
 ```
-~/.local/share/trendsonar/reports/security/<YYYY-MM-DD>.html
+~/.local/share/trendsonar/reports/my-watch/<YYYY-MM-DD>.html
 ```
 
 with a Markdown copy (`<YYYY-MM-DD>.md`) next to it. Open the HTML file in a browser. The full
 run log is printed on the terminal at the end of the run; the digest carries its first part,
-up to `synthesize` (the later stages show up as boxes in the digest).
+up to `trend_digest` (the later stages show up as boxes in the digest).
 
-Expect a thin first digest. The synthesis works on a corpus accumulated over
-`pipeline.synthesis_window_days` (14 days): the first run has a single collection to work
-with. Below `pipeline.min_articles_for_synthesis` articles (5) no digest is written at all, and
-the report says so ("Not enough corpus to identify convergences"). A digest that says
-"nothing salient this week" is a valid result, not a failure.
+Expect a thin first digest. Trends are counted week by week over the corpus the profile
+accumulates: the first run has a single collection to work with, and nothing can rise yet
+(`trendsonar backfill-themes` tags an existing corpus to give the counts a history). A digest
+that says "nothing salient this week" is a valid result, not a failure.
 
 Two flags for testing:
 
 | Command | Effect |
 |---|---|
-| `trendsonar run --profile security --dry-run` | Whole pipeline, nothing delivered, nothing marked as seen; the digest is archived as `<date>-force-HHMM.html`. |
-| `trendsonar run --profile security --force` | Ignores the "seen" state, so already delivered articles are processed again; marks nothing as seen; written next to the day's digest (`-force-HHMM`) if one already exists. |
+| `trendsonar run --profile my-watch --dry-run` | Whole pipeline, nothing delivered, nothing marked as seen; the digest is archived as `<date>-force-HHMM.html`. |
+| `trendsonar run --profile my-watch --force` | Ignores the "seen" state, so already delivered articles are processed again; marks nothing as seen; written next to the day's digest (`-force-HHMM`) if one already exists. |
 
 ## Receive the digest by email
 
@@ -387,7 +388,8 @@ If you set up SearXNG, see its README for its unit and container.
 | `invalid configuration:` followed by a list; exit code 2, no email | `ConfigError`: each line names a file and a key. Fix them and run `trendsonar check`. An unknown profile name also exits with 2 and lists the profiles found. |
 | `send` line `delivery failed (…)` with an SMTP authentication error, not retried | The SMTP server refused the credentials. For Gmail, generate a new App Password and put it in `.env`. |
 | `❌ delivery smtp: environment variable(s) not set` | `.env` missing, in the wrong folder, or incomplete. The `Credentials:` line of `check` shows where it is expected. |
-| Digest says "Not enough corpus to identify convergences"; run log `insufficient corpus (N < 5)` | Fewer than `pipeline.min_articles_for_synthesis` articles passed the filter over the window. Normal on the first runs. Otherwise read the `collect` and `filter` lines of the run log: dead feeds, a filter error, or a `filter.threshold` too strict. |
+| `trend_digest` line `no article read in full in two weeks · no digest` | Nothing passed the filter recently. Normal on the first runs. Otherwise read the `collect` and `filter` lines of the run log: dead feeds, a filter error, or a `threshold` in `reader.yaml` too strict. |
+| `invalid configuration:` naming `prompts.yaml`, or `unknown feature 'trends'` | A profile written before 2026-12-03. Describe its reader in `reader.yaml` (see [writing-a-profile.md](writing-a-profile.md)), delete `prompts.yaml`, and remove `trends` from `features`. |
 | Run log `N refused (non-public address)` on the `read` line | The full-text reader only fetches public addresses. On machines whose DNS returns private addresses for public sites (some VPNs and transparent proxies) or that reach the web only through a proxy, full-text reading does not work; those articles are not scored and are retried on the next run. Since every article must be read before it is scored, such a machine collects nothing. |
 | `collect` line shows `failed: <source>` or `no entries: <source>` | The feed is dead, moved or blocks the request. Repair or remove it in `sources.yaml` (see [writing-a-profile.md](writing-a-profile.md)). |
 | `search unavailable (…)` | SearXNG is not running at `search.base_url`. The run continued on the RSS feeds. |

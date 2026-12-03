@@ -388,15 +388,17 @@ def init(paths: Paths) -> int:
     shutil.copytree(source, target, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     paths.data_dir.mkdir(parents=True, exist_ok=True)
-    profiles = ", ".join(list_profiles(paths))
+    # No example profile is shipped since 2026-12-03: a profile is a description of ITS
+    # reader (reader.yaml), and an example written for someone else gave digests tuned for
+    # someone else
     print(f"✅ Configuration created in {target} ({paths.origin})\n"
-          f"   Profiles: {profiles}\n"
           f"   Data:     {paths.data_dir}\n"
           f"Next steps:\n"
-          f"   1. ollama pull the two models named in {paths.settings_file}\n"
-          f"   2. trendsonar check\n"
-          f"   3. trendsonar run --profile security   (the digest is written under "
-          f"{paths.data_dir / 'reports'})\n"
+          f"   1. ollama pull the models named in {paths.settings_file}\n"
+          f"   2. create a profile in {paths.profiles_dir}/<name>/: profile.yaml, sources.yaml\n"
+          f"      and reader.yaml (see docs/configuration.md)\n"
+          f"   3. trendsonar check, then trendsonar run --profile <name>   (the digest is\n"
+          f"      written under {paths.data_dir / 'reports'})\n"
           f"   For email delivery: copy {target / '.env.example'} to {paths.dotenv}, fill it in,\n"
           f"   then set delivery.method: smtp")
     return 0
