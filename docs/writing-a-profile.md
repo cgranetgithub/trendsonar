@@ -14,7 +14,23 @@ the question a trend must answer) and asks about the weakest part, with concrete
 your domain. It warns when a subject is too narrow to ever show a trend. When the description
 is precise enough, it shows the brief; you accept it or say what to change. An empty line
 stops at any time. `trendsonar configure --profile NAME` refines an existing profile (the
-previous brief is kept as `reader.yaml.bak`). The feeds (step 2) are still yours to add.
+previous brief is kept as `reader.yaml.bak`).
+
+The interview then moves to the **sources**. The model names outlets it knows; when the local
+search engine is on (`search.enabled`), short headline-like queries find the sites that write
+about the subject now. Each candidate's feed is looked for (the page's feed link, then the
+usual paths), fetched through the same public-address check as the articles, and shown with
+its five latest titles: you keep it (Enter) or refuse it. A feed silent for 90 days is not
+shown, nor a feed without publication dates (its articles could not be counted by week).
+Feeds the model doubts are on your subject come last, with its reason, and Enter refuses
+them. You can paste the address of a site you already read, and ask for more proposals;
+Ctrl-D ends the step and keeps what you chose. `sources.yaml` gets the feeds you kept and,
+if it has none yet, 3 to 5 search queries (shown); an existing file keeps its feeds and its
+own queries, and is saved first as `sources.yaml.bak` — rewriting it drops its comments. `trendsonar configure --profile NAME --sources` runs this step
+alone. Most candidates fail — measured on 2026-12-03, 7 working feeds out of 40 candidates
+(invented domains, sites without a feed, home pages refused to scripts): the step says so
+rather than inventing addresses. Check what it wrote against step 2 below; the outlets that
+matter most to you are often the ones you name yourself.
 
 This tutorial builds a profile by hand, and explains what each key does — read it to edit
 what `configure` wrote. Every key is described in [configuration.md](configuration.md).

@@ -497,6 +497,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Interview that writes a profile's reader brief (reader.yaml)")
     configure_p.add_argument("--profile", default=None,
                              help="Refine this profile's brief (default: create a new profile)")
+    configure_p.add_argument("--sources", action="store_true",
+                             help="Only propose sources for an existing profile (--profile)")
     configure_p.add_argument("--llm", default=None, help=llm_help)
 
     sub.add_parser("init", parents=[home],
@@ -546,7 +548,8 @@ def main(argv: list[str] | None = None):
         sys.exit(init(paths))
     if args.command == "configure":
         from trendsonar.configure import configure
-        sys.exit(configure(paths, profile_name=args.profile, llm_spec=args.llm))
+        sys.exit(configure(paths, profile_name=args.profile, llm_spec=args.llm,
+                           sources_only=args.sources))
     if args.command == "run":
         run(args.profile, force=args.force, dry_run=args.dry_run, paths=paths,
             llm=args.llm, no_collect=args.no_collect)

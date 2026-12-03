@@ -29,6 +29,10 @@ a minor version may change the configuration format; such changes are listed her
   `reader.yaml` (and `profile.yaml`). Each round the model drafts the brief and scores six
   dimensions; the code shows the precision out of 10 and asks about the weakest part; a
   subject too narrow to show a trend is flagged. `--profile NAME` refines an existing brief.
+  A sources step follows: outlets named by the model and found by the local search engine,
+  each feed autodiscovered, fetched through the public-address check and shown with its
+  latest titles; the user keeps or refuses each one, and `sources.yaml` gets the kept feeds
+  and generated search queries. `--sources` runs that step alone.
 
 - **Claude backend for every LLM call** (`trendsonar/llm.py`, `settings.yaml > llm`):
   `backend: claude_code` sends the filter, brief, summary, writing, rankings and family
