@@ -142,9 +142,9 @@ trendsonar init
 ollama pull qwen3.8:27b   # model_filter and model_synthesize
 ollama pull bge-m3        # model_embed: theme shortlist
 
-# 4. Describe what you want to follow: an interview writes the profile's reader brief
+# 4. Describe what you want to follow: an interview writes the profile's reader brief,
+#    then proposes sources, checks their feeds, and you keep or refuse each one
 trendsonar configure
-#    then add the feeds to the profile's sources.yaml — see docs/writing-a-profile.md
 
 # 5. Validate files, Ollama and its models
 trendsonar check
@@ -201,7 +201,7 @@ example settings) and can be overridden per profile. How to write one:
 | `trendsonar run` | Run the pipeline once for a profile | `--profile NAME` (required), `--force` (ignore the "seen" state), `--dry-run` (whole pipeline, nothing delivered or marked seen, archive set apart), `--llm ollama\|claude:<model>` (which model answers every LLM call), `--no-collect` (read no feed, work on the stored corpus) |
 | `trendsonar check` | Validate configuration, credentials, Ollama and its models; exit 0 means ready | `--profile NAME` (default: all profiles) |
 | `trendsonar init` | Create a configuration folder with the example settings (no profile); never overwrites a non-empty one | — |
-| `trendsonar configure` | Interview, in the digest language, that writes a profile's reader brief: it scores how precise the description is and asks about its weakest part until it is precise enough | `--profile NAME` (refine an existing profile), `--llm` |
+| `trendsonar configure` | Interview, in the digest language, that writes a profile's reader brief (it scores how precise the description is and asks about its weakest part until it is precise enough), then proposes sources whose feeds it has checked, shown with their latest titles | `--profile NAME` (refine an existing profile), `--sources` (sources step only), `--llm` |
 | `trendsonar daemon` | Troubleshooting fallback: run a profile every day at `digest.schedule_hour` (production uses systemd timers) | `--profile NAME` (required) |
 | `trendsonar backfill-themes` | Tag the last months of a profile's corpus with themes, so trend counts have a history from day one; resumable, ~3 s per article; refuses to start without the embedding model; not while a run of the same profile is in progress | `--profile NAME` (required), `--months N` (default 3), `--limit N` |
 | `trendsonar draft-families` | Draft families from a profile's themes into `families.draft.yaml`, to review and rename `families.yaml` | `--profile NAME` (required) |

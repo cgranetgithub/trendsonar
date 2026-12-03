@@ -428,6 +428,7 @@ src/trendsonar/
   graph.py         build_graph: the LangGraph StateGraph
   reader.py        the reader brief (reader.yaml) and every prompt built from it
   configure.py     `trendsonar configure`: the interview that writes the reader brief
+  sources.py       Its sources step: proposals, feed discovery and checks, sources.yaml
   state.py         Article, LogEntry, WatchState
   themes.py        theme registry (bge-m3 shortlist), families classification (sync_families)
   trends.py        counting independent sources per theme and family, spike and rise detection
@@ -466,7 +467,7 @@ works too). `--home DIR` is accepted before or after the subcommand.
 | `trendsonar run --profile NAME [--force] [--dry-run]` | `main.run` | One pipeline run. `--force` ignores the seen state; `--dry-run` runs everything, delivers nothing, marks nothing seen, and archives apart (it implies `--force`). |
 | `trendsonar check [--profile NAME]` | `main.check` | Validates the configuration, the SMTP environment variables, and makes one attempt (no wait) at Ollama and its models; warns when the embedding model is missing or `families.yaml` is invalid. Exit 0 means ready. |
 | `trendsonar init` | `main.init` | Copies the example settings into the configuration folder (no profile); never overwrites a non-empty folder. |
-| `trendsonar configure` | `configure.configure` | Interview that writes `reader.yaml` (and `profile.yaml` for a new profile): one `model_synthesize` call per round (no thinking, JSON) drafts the brief and scores six dimensions; the code sums them and asks about the weakest. |
+| `trendsonar configure` | `configure.configure` | Interview that writes `reader.yaml` (and `profile.yaml` for a new profile): one `model_synthesize` call per round (no thinking, JSON) drafts the brief and scores six dimensions; the code sums them and asks about the weakest. Then `sources.choose_sources`: outlets proposed by the model and found through SearXNG, feeds autodiscovered and checked, kept or refused by the user, written to `sources.yaml`. |
 | `trendsonar daemon --profile NAME` | `main.daemon` | Troubleshooting only: an APScheduler loop running the profile every day at `digest.schedule_hour`. Production uses the systemd timers in `deploy/systemd/`. |
 | `trendsonar backfill-themes --profile NAME [--months N] [--limit N]` | `backfill.backfill_themes` | Tags the last N months (default 3) of the corpus with themes, so counts have a history; resumable. Not while a run of the same profile is in progress. |
 | `trendsonar draft-families --profile NAME` | `backfill.draft_families` | Writes a draft family list to `families.draft.yaml`, for the maintainer to review and rename `families.yaml`. |

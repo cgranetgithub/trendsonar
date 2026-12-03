@@ -695,3 +695,31 @@ translated once by the model, checked for lost placeholders and cached.
   `coverage`, `tone`); the previous file is kept as `reader.yaml.bak` (only the last one).
 - A model that stops answering mid-interview does not lose the answers: the last draft is
   shown for review.
+
+## 24. The configurator proposes sources; the user qualifies them
+
+**Context.** Feeds are hand-curated, and a new user does not know which outlets cover their
+subject or whether those outlets still have a feed. The maintainer asked the configurator to
+propose sources, check them, show the latest titles, and let the user accept or refuse.
+
+**Decision.** Candidates come from two places: the model's own list and, when the local
+SearXNG instance is on, the sites that answer short headline-like queries on the subject.
+Every candidate is checked by code (feed found, public address, published within 90 days)
+and shown with its five latest titles. The user decides each one. A lenient model pass only
+moves feeds it doubts to the end, with its reason, refused on Enter.
+
+**Why.**
+
+- The local model invents addresses: 1 to 2 working feeds out of 15 of its proposals on the
+  first real runs (2026-12-03). Search results are sites that exist and publish now; with
+  categories news+general they included the specialist sources the model never named.
+- Five titles are a small sample: a relevance judge asked "does this outlet publish on what
+  the reader looks for?" refused four real energy outlets out of four for an industrial-heat
+  reader. Hiding sources on that basis would decide for the user, so doubts are shown, not
+  applied.
+
+**Consequences.**
+
+- Most candidates fail (no feed, home page refused to scripts, invented domain); the step
+  says how many worked out of how many, and asks the user for the sites they already read.
+- Without SearXNG the step still works on the model's list alone, with fewer results.

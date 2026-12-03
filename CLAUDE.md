@@ -216,6 +216,7 @@ src/trendsonar/     # The package (`trendsonar` command, `python -m trendsonar`)
   llm.py           # Which model answers each LLM call: Ollama (default) or Claude Code
   reader.py        # The reader brief (reader.yaml) and every prompt built from it
   configure.py     # `trendsonar configure`: interview that writes the reader brief
+  sources.py       # Its sources step: proposals, search, feed discovery, sources.yaml
   paths.py         # Where config, data and .env live: --home > TRENDSONAR_HOME > checkout > XDG
   graph.py         # Builds the LangGraph pipeline (StateGraph)
   state.py         # TypedDicts: Article, LogEntry, WatchState
@@ -397,6 +398,24 @@ digests, so the tool must challenge the description until it is precise ("3/10, 
 - Refining keeps the keys the interview never asks about (`CARRIED_KEYS`: threshold, angles,
   coverage, tone); a model that stops answering mid-interview falls back to reviewing the
   last draft instead of losing the answers; a taken profile name is asked again.
+
+**Sources step** (`src/trendsonar/sources.py`, after the brief, or alone with `--sources`).
+The model proposes ~15 outlets plus search queries; when `search.enabled`, short
+"discovery" queries go to SearXNG (categories news+general, a year) and the result HOSTS
+become candidates (not `source_identity`, which folds every `*.asso.fr` or `*.gouv.fr` into
+one). Each candidate: feed found on the page or at the usual paths (also when the home page
+answers 403 — many sites refuse scripts there but serve their feed), every request through
+`_check_request` (public addresses only), silent > 90 days dropped, five latest titles shown,
+Enter keeps. A lenient model pass marks feeds about another field (`off_topic`): shown last
+with the reason, Enter refuses. The user qualifies sources, never the model. Measured on
+2026-12-03 (industrial-heat brief, local 27B): the model's own list gave 1-2 working feeds
+out of 15 (invented domains); news-only search gave mostly general press; news+general
+found the specialists (IEA heat-pump programme, solar-thermal trade body, food-industry
+technical centre) — 7 working feeds out of 40. A first relevance prompt ("does it publish on
+what this reader looks for?") refused 4 of 4 real energy outlets on five titles each; the
+current one still doubts general outlets (Le Monde, Carbon Brief), hence "shown, default
+no" rather than hidden. A domain the model invents raises `socket.gaierror` inside the
+guard hook, outside httpx: `check_source` catches everything.
 
 ## Optional features: accounts and regulatory
 
@@ -1007,6 +1026,7 @@ in turn, the search brings nothing more and says so.
 uv run trendsonar init                               # create ~/.config/trendsonar (settings only)
 uv run trendsonar configure                          # interview → a new profile's reader.yaml
 uv run trendsonar configure --profile local-ai --llm claude:haiku   # refine a brief
+uv run trendsonar configure --profile local-ai --sources            # sources step only
 uv run trendsonar check                              # validate config, Ollama, credentials
 uv run trendsonar run --profile security
 uv run trendsonar run --profile local-ai --force    # bypass dedup
