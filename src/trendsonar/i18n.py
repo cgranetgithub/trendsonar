@@ -29,10 +29,13 @@ PLACEHOLDER = re.compile(r"\{(\w+)\}")
 
 def formats(message: str, names: set) -> bool:
     """The message formats with its placeholders (a stray brace raises in str.format)."""
+    # numbers, as the callers pass them; any exception (a "{n:s}" or "{n.x}" a model wrote)
+    # is a message that cannot be used
     try:
+        message.format(**{n: 1 for n in names})
         message.format(**{n: "x" for n in names})
         return True
-    except (ValueError, KeyError, IndexError):
+    except Exception:
         return False
 
 
@@ -73,7 +76,10 @@ def load_cached(cache_file: Path | None, reference: dict) -> dict | None:
         return None
     # A catalog that gained a key since the translation was cached no longer validates: it
     # is translated again rather than half-used
-    return cached if valid_translation(reference, cached) else None
+    try:
+        return cached if valid_translation(reference, cached) else None
+    except Exception:
+        return None
 
 
 def save_cache(cache_file: Path | None, catalog: dict) -> None:

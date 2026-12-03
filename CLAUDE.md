@@ -28,14 +28,18 @@ English** — technical diagnostics built by every node; only the run log's titl
 "Total" and "Errors" are chrome. Catalog values are plain text with plain `{name}` fields
 (numbers formatted by the caller, no format spec), escaped before formatting (`html_text`).
 Prompts stay English (the regulatory calendar's prompt text included). Origin: a French digest
-opened on "Local AI Watch · 43 articles analyzed" — "ça fait vraiment pas très qualitatif".
+opened on "Local AI Watch · 43 articles analyzed" — "otherwise it really does not look
+professional", said the maintainer.
 Theme and family labels in the count box are stored in English (the registry must stay
 stable for the counts) and translated at display time by `localized_labels` — one filter
-call for the labels not yet seen, cached in `<data>/i18n/labels-*.json`, English on any
-failure. The footer names the model that wrote the digest (it said "Ollama" even under the
-Claude backend).
-Not covered: theme and family labels in the count box are data (the registry's, the
-maintainer's `families.yaml`).
+call for the labels not yet seen, answered as an object keyed by the original label (exact
+keys only: a reordered list would put a count under another subject's name), cached in
+`<data>/i18n/labels-*.json`, English on any failure. A Claude run has its own
+`i18n--<model>` folder (`Paths.data_suffix`), like its database. The footer names the model
+that wrote the digest (it said "Ollama" even under the Claude backend), and none on a
+degraded email. The grounding node no longer checks the count box (`count_box_md`): its
+"(independent sources per week…)" matched the trend vocabulary and was flagged on every
+digest.
 
 Strings that are **matched against digests or articles** are data, not code, and keep French
 alongside English: the grounding trend/hedge vocabulary, month names, the trigger words of

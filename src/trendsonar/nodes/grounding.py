@@ -464,6 +464,12 @@ def make_grounding_node(profile: dict):
         digest_md = state.get("digest_md", "")
         corpus    = state.get("corpus") or []
         html      = state.get("digest_html", "")
+        # The count box is Python's, not the model's: its "(independent sources per week…)"
+        # matched the trend vocabulary and was flagged "0 source" on every digest (review,
+        # 2026-12-03). Only the model's text is checked.
+        count_box = state.get("count_box_md") or ""
+        if count_box:
+            digest_md = digest_md.replace(count_box, "", 1)
 
         if not digest_md.strip() or not corpus:
             # No digest written: nothing to check, and that is not an anomaly.

@@ -107,6 +107,9 @@ def _digest(tmp_path, monkeypatch, language="fr", llm=None):
                        ("c", "S3", "2026-11-30")])
     llm = llm or FakeLLM()
     monkeypatch.setattr(td, "chat_model", lambda *a, **kw: llm)
+    # the theme-label translation imports chat_model from trendsonar.llm
+    monkeypatch.setattr(llm_mod, "chat_model", lambda *a, **kw: LabelsLLM(
+        json.dumps({"Agent identity": "Identité des agents"})))
     monkeypatch.setattr(td.reader, "synthesis_template", lambda brief: SYNTH)
     profile = {**_profile(tmp_path), "language": language}
     state = {"run_date": "2026-12-01", "trends": [SPIKE], "errors": ["boom"], "run_log": [],
@@ -122,8 +125,11 @@ def test_a_french_digest_has_no_english_chrome(tmp_path, monkeypatch):
     for french in ['<html lang="fr">', "Veille P", "1er décembre 2026", "3 articles analysés",
                    "RAPPORT D'EXÉCUTION", ">Étape<", ">Résumé<", ">Durée<",
                    "⚠️ Erreurs :", "Profil p",
-                   "Ce que le comptage a détecté", "3 sources cette semaine, ≈0.4 attendues"]:
+                   "Ce que le comptage a détecté", "3 sources cette semaine, ≈0.4 attendues",
+                   "Identité des agents"]:
         assert french in html, french
+    assert "Agent identity" not in html
+    assert not any("theme labels" in e for e in out["errors"])
     # the run-log lines themselves stay English diagnostics
     assert "signal(s)" in html
 
@@ -297,7 +303,8 @@ class LabelsLLM:
 
 def test_theme_labels_are_translated_once_and_cached(tmp_path, monkeypatch):
     profile = {**_profile(tmp_path), "language": "fr"}
-    llm = LabelsLLM(json.dumps({"labels": ["Entraînement RL des modèles de code agentiques"]}))
+    llm = LabelsLLM(json.dumps({"RL training for agentic coding models":
+                                "Entraînement RL des modèles de code agentiques"}))
     monkeypatch.setattr(llm_mod, "chat_model", lambda *a, **k: llm)
     got, warning = chrome_mod.localized_labels(profile, ["RL training for agentic coding models"])
     assert got == {"RL training for agentic coding models":
@@ -309,7 +316,7 @@ def test_theme_labels_are_translated_once_and_cached(tmp_path, monkeypatch):
 def test_theme_labels_stay_english_on_a_bad_answer_or_an_english_digest(tmp_path, monkeypatch):
     profile = {**_profile(tmp_path), "language": "fr"}
     monkeypatch.setattr(llm_mod, "chat_model",
-                        lambda *a, **k: LabelsLLM(json.dumps({"labels": []})))
+                        lambda *a, **k: LabelsLLM(json.dumps({"Another label": "Autre"})))
     got, warning = chrome_mod.localized_labels(profile, ["A label"])
     assert got == {"A label": "A label"} and "left in English" in warning
     english = {**_profile(tmp_path), "language": "en"}
@@ -321,3 +328,48 @@ def test_the_footer_names_the_model_that_wrote_the_digest():
     out = _render_html("x", "2026-12-03", 3, "p", "fr", t=CHROME_FR, model="claude-opus-5-5")
     assert "Profil p · rédigé par claude-opus-5-5" in out and "Ollama" not in out
     assert "Profile p<" in _render_html("x", "2026-12-03", 0, "p")   # alert emails: no model
+
+
+def test_labels_only_keep_exact_keys_and_survive_a_corrupt_cache(tmp_path, monkeypatch):
+    profile = {**_profile(tmp_path), "language": "fr"}
+    cache_dir = profile["paths"].data_dir / "i18n"
+    cache_dir.mkdir(parents=True)
+    (cache_dir / i18n.cache_name("French", "labels")).write_text('{"trunc')   # disk full
+    llm = LabelsLLM(json.dumps({"A": "Alpha", "b": "wrong case", "C": None}))
+    monkeypatch.setattr(llm_mod, "chat_model", lambda *a, **k: llm)
+    got, warning = chrome_mod.localized_labels(profile, ["A", "B", "C"])
+    assert got == {"A": "Alpha", "B": "B", "C": "C"} and warning == ""
+    cached = json.loads((cache_dir / i18n.cache_name("French", "labels")).read_text())
+    assert cached == {"A": "Alpha"}
+
+
+def test_a_claude_run_never_shares_the_translation_caches(tmp_path, monkeypatch):
+    local = {**_profile(tmp_path), "language": "fr"}
+    claude = {**local, "paths": Paths(tmp_path / "c", tmp_path / "d",
+                                      data_suffix="--claude-opus")}
+    monkeypatch.setattr(llm_mod, "chat_model",
+                        lambda *a, **k: LabelsLLM(json.dumps({"A": "Traduit par Claude"})))
+    chrome_mod.localized_labels(claude, ["A"])
+    monkeypatch.setattr(llm_mod, "chat_model",
+                        lambda *a, **k: LabelsLLM(json.dumps({"A": "Traduit en local"})))
+    assert chrome_mod.localized_labels(local, ["A"])[0] == {"A": "Traduit en local"}
+
+
+def test_regional_tags_use_the_built_in_catalogs(tmp_path):
+    assert chrome({**_profile(tmp_path), "language": "fr-FR"}) is CHROME_FR
+    assert display_date("2026-12-01", "fr-fr") == "1er décembre 2026"
+    assert chrome_mod.localized_labels({**_profile(tmp_path), "language": "en-GB"},
+                                       ["A"]) == ({"A": "A"}, "")
+
+
+def test_a_spec_placeholder_in_a_translation_is_refused():
+    assert not i18n.formats("{n} et {n:s}", {"n"})
+    assert not i18n.formats("{n.x}", {"n"})
+
+
+def test_grounding_does_not_check_the_count_box(tmp_path, monkeypatch):
+    out, profile = _digest(tmp_path, monkeypatch, "fr")
+    assert out["count_box_md"].startswith("**Ce que le comptage")
+    state = {**out, "run_log": [], "errors": []}
+    flagged = make_grounding_node(profile)(state)["grounding"]
+    assert not any("comptage" in f["excerpt"] for f in flagged)

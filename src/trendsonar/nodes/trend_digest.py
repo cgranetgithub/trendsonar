@@ -455,13 +455,15 @@ def make_trend_digest_node(profile: dict):
             # Ollama down, database locked…: the email still goes out and says why
             errors.append(f"trend_digest: digest not written — {e}")
             failed = True
+            count_box = ""
             shown_md = t["failed_all"].format(error=e)
         else:
-            labels, labels_warning = localized_labels(profile, [s["label"] for s in signals])
+            labels, labels_warning = (localized_labels(profile, [s["label"] for s in signals])
+                                      if corpus else ({}, ""))
             if labels_warning:
                 errors.append(labels_warning)
-            shown_md = ((box(signals, weeks, t, labels) + "\n\n" + body) if corpus
-                        else t["no_corpus"])
+            count_box = box(signals, weeks, t, labels) if corpus else ""
+            shown_md = (count_box + "\n\n" + body) if corpus else t["no_corpus"]
             if corpus and not body:
                 failed = True
                 errors.append("trend_digest: the model returned an empty digest")
@@ -503,7 +505,9 @@ def make_trend_digest_node(profile: dict):
                 errors.append(f"rankings: extraction failed — {e}")
 
         html = _render_html(shown_md, run_date, len(corpus), name, lang_code,
-                            display_name=display_name, model=model, t=t)
+                            display_name=display_name, t=t,
+                            # a degraded email was written by no model: no "written by"
+                            model=model if body else None)
         regulatory_html = state.get("regulatory_context", "")
         if regulatory_html:
             html = html.replace(AUDIT_SLOT, AUDIT_SLOT + regulatory_html)
@@ -521,6 +525,8 @@ def make_trend_digest_node(profile: dict):
             _save_markdown(shown_md, run_date, name, force, dry_run, reports_dir)
         placeholder = "[THE SIGNALS AND ARTICLES WERE HERE — see the corpus]"
         return {"digest_html": html, "digest_md": digest_md, "corpus": corpus,
+                # the Python box above the text: grounding must not check it as a claim
+                "count_box_md": count_box if body else "",
                 "prompt_context": prompt.replace(articles_text, " ") if articles_text else "",
                 "synthesis_instructions": ((prompt + continuity).replace(articles_text,
                                                                           placeholder)

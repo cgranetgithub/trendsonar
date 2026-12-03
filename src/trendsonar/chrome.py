@@ -6,7 +6,7 @@ the grounding, accounts, regulatory and audit boxes, the footer, the alert email
 Why (2026-12-03). The digest body is written in the user's language (`digest.language`,
 or `language:` in profile.yaml), but everything around it was English: a French digest
 opened on "Local AI Watch · 43 articles analyzed" and ended on "📋 EXECUTION REPORT".
-The maintainer: "sinon ça fait vraiment pas très qualitatif". So every reader-visible
+The maintainer: "otherwise it really does not look professional". So every reader-visible
 string goes through this module.
 
 How:
@@ -368,12 +368,12 @@ def display_date(iso_date: str, code: str = "en") -> str:
     A date as the reader reads it: "3 December 2026", "3 décembre 2026" ("1er" on the first,
     the French usage). ISO for any other language and for an unreadable date.
     """
-    months = MONTHS.get(code)
+    months = MONTHS.get(_primary(code or ""))
     m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", iso_date or "")
     if not months or not m or not 1 <= int(m.group(2)) <= 12:
         return iso_date
     day = int(m.group(3))
-    day_text = "1er" if code == "fr" and day == 1 else str(day)
+    day_text = "1er" if _primary(code or "") == "fr" and day == 1 else str(day)
     return f"{day_text} {months[int(m.group(2)) - 1]} {m.group(1)}"
 
 
@@ -398,12 +398,12 @@ def chrome_and_warning(profile: dict, translate: bool = True) -> tuple[dict, str
     still uses a translation already cached on disk or in this process.
     """
     code = language_code(profile)
-    if code in BUILTIN:
-        return BUILTIN[code], ""
+    if _primary(code) in BUILTIN:                # "fr-FR", "en-GB": the built-in catalog
+        return BUILTIN[_primary(code)], ""
     try:
         from trendsonar.nodes.synthesize import digest_language
         language = digest_language(profile)
-        cache_dir = profile_paths(profile).data_dir / "i18n"
+        cache_dir = _cache_dir(profile)
     except Exception as e:                    # no usable paths: English, said once
         return CHROME_EN, f"chrome: email labels left in English ({e})"
     key = (language.lower(), str(cache_dir))
@@ -419,8 +419,11 @@ def chrome_and_warning(profile: dict, translate: bool = True) -> tuple[dict, str
     try:
         from trendsonar.llm import chat_model
         # The synthesis model (the better writer), no thinking, JSON mode: one short call
-        llm = chat_model(profile.get("settings") or {}, "synthesize", temperature=0,
-                         reasoning=False, format="json", num_ctx=16_384)
+        settings = profile.get("settings") or {}
+        # the writer's num_ctx: the same model at another size is reloaded right after
+        llm = chat_model(settings, "synthesize", temperature=0, reasoning=False,
+                         format="json", num_ctx=(settings.get("ollama") or {})
+                         .get("num_ctx_synthesize", 32_768))
         translated = i18n.translate(CHROME_EN, language, llm, TRANSLATE_PROMPT)
     except Exception as e:
         warning = (f"chrome: no {language} translation of the email labels "
@@ -433,6 +436,22 @@ def chrome_and_warning(profile: dict, translate: bool = True) -> tuple[dict, str
     return _MEMO[key]
 
 
+def _primary(code: str) -> str:
+    """The primary subtag of a language code: "fr-fr" → "fr"."""
+    return code.split("-", 1)[0]
+
+
+def _cache_dir(profile: dict):
+    """
+    Where the translations of this profile's data live. A Claude run (`Paths.data_suffix`)
+    gets its own folder, like its database and archive: labels translated by Claude must
+    never show in a local digest, nor the reverse (review, 2026-12-03 — CLAUDE.md, "A
+    Claude run never touches the local history").
+    """
+    paths = profile_paths(profile)
+    return paths.data_dir / f"i18n{paths.data_suffix}"
+
+
 def chrome(profile: dict, translate: bool = True) -> dict:
     """The chrome catalog for the profile's digest language (English on any failure)."""
     return chrome_and_warning(profile, translate)[0]
@@ -442,8 +461,9 @@ def chrome(profile: dict, translate: bool = True) -> dict:
 
 LABELS_PROMPT = """Translate these short subject labels of a weekly trend newsletter into
 {language}. Keep product, model, company and project names, acronyms and numbers as they
-are; translate the rest naturally and briefly. Return a JSON object
-{{"labels": [...]}} with exactly one translation per label, in the same order.
+are; translate the rest naturally and briefly. Return a JSON object whose keys are the
+labels below, copied exactly, and whose values are their translations:
+{{"<label as given>": "<translation>", ...}}
 
 {labels}"""
 
@@ -458,36 +478,47 @@ def localized_labels(profile: dict, labels: list[str]) -> tuple[dict, str]:
     leaves the labels in English. Never raises.
     """
     identity = {label: label for label in labels}
-    if not labels or language_code(profile) == "en":
+    if not labels or _primary(language_code(profile)) == "en":
         return identity, ""
     try:
         from trendsonar.nodes.synthesize import digest_language
         language = digest_language(profile)
-        cache = profile_paths(profile).data_dir / "i18n" / i18n.cache_name(language, "labels")
-        known = {}
-        if cache.is_file():
-            loaded = json.loads(cache.read_text(encoding="utf-8"))
-            known = loaded if isinstance(loaded, dict) else {}
+        cache = _cache_dir(profile) / i18n.cache_name(language, "labels")
     except Exception as e:
         return identity, f"chrome: theme labels left in English ({e})"
+    known = {}
+    try:
+        loaded = json.loads(cache.read_text(encoding="utf-8")) if cache.is_file() else {}
+        # a corrupt or hand-edited cache is treated as missing, never as "off for good"
+        known = {k: v.strip() for k, v in (loaded if isinstance(loaded, dict) else {}).items()
+                 if isinstance(k, str) and isinstance(v, str) and v.strip()}
+    except (OSError, ValueError):
+        known = {}
     missing = [label for label in dict.fromkeys(labels) if label not in known]
     warning = ""
     if missing:
         try:
             from langchain_core.messages import HumanMessage
             from trendsonar.llm import chat_model, clean_json
+            # num_ctx as the summaries and the rankings of the same run: the same model at
+            # another context size is reloaded (17 GB on the reference card)
             llm = chat_model(profile.get("settings") or {}, "filter", temperature=0,
-                             reasoning=False, format="json", num_ctx=8_192)
+                             reasoning=False, format="json", num_ctx=16_384)
             prompt = LABELS_PROMPT.format(language=language, labels=json.dumps(
                 missing, ensure_ascii=False, indent=1))
             data = json.loads(clean_json(llm.invoke([HumanMessage(content=prompt)]).content))
-            got = data.get("labels") if isinstance(data, dict) else None
-            if (not isinstance(got, list) or len(got) != len(missing)
-                    or not all(isinstance(g, str) and g.strip() for g in got)):
-                raise ValueError("not one label per label")
-            known.update({m: g.strip() for m, g in zip(missing, got)})
+            # keyed by the ORIGINAL label, exact keys only: a list answered in another
+            # order would put each count under another subject's name, for good
+            got = {m: data[m].strip() for m in missing
+                   if isinstance(data, dict) and isinstance(data.get(m), str)
+                   and data[m].strip()}
+            if not got:
+                raise ValueError("no label translated")
+            known.update(got)
             cache.parent.mkdir(parents=True, exist_ok=True)
-            cache.write_text(json.dumps(known, ensure_ascii=False, indent=1), encoding="utf-8")
+            tmp = cache.with_name(cache.name + ".tmp")
+            tmp.write_text(json.dumps(known, ensure_ascii=False, indent=1), encoding="utf-8")
+            tmp.replace(cache)
         except Exception as e:
             warning = (f"chrome: theme labels left in English ({type(e).__name__}: "
                        f"{str(e)[:120]})")
