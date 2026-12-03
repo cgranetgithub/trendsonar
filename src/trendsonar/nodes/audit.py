@@ -36,6 +36,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from trendsonar import reader
 from trendsonar.paths import profile_paths
 
 
@@ -105,8 +106,7 @@ Use web search to check what the sector actually talked about over the period, a
 what the review missed. It is the only way to judge whether the corpus is representative."""
 
 
-def pipeline_description(settings: dict, trends_mode: bool = False,
-                         summary_focus: str = "") -> str:
+def pipeline_description(settings: dict, summary_focus: str = "") -> str:
     """
     How a digest is made, for the reviewer's diagnosis. Built from settings.yaml, the source
     of truth, so that a model change or a new cap is described as it is — an "observed"
@@ -133,7 +133,7 @@ def pipeline_description(settings: dict, trends_mode: bool = False,
 - Reading: every new article is downloaded and its main text extracted and cleaned of page
   chrome. A text under {min_chars:,} characters (a news brief, a micro-post, a release note)
   or an unreadable page (paywall, refusal) is dropped and never enters the corpus.
-{_trend_steps(filter_model, writer_model, summary_focus) if trends_mode else _classic_steps(filter_model, writer_model, pipe)}- Checks afterwards (deterministic, no model). They flag, they never edit the review:
+{_trend_steps(filter_model, writer_model, summary_focus)}- Checks afterwards (deterministic, no model). They flag, they never edit the review:
   - trend claims: for each SECTION (heading to heading) using trend vocabulary, count the
     distinct sources cited; flag it under {pipe.get("min_sources_per_trend", 3)}. Counted per
     section ON PURPOSE: digests state a thesis at the top of a section and cite in the detail
@@ -150,27 +150,8 @@ def pipeline_description(settings: dict, trends_mode: bool = False,
 """
 
 
-def _classic_steps(filter_model: str, writer_model: str, pipe: dict) -> str:
-    """The brief + synthesize pipeline (profiles without the `trends` feature)."""
-    return f"""\
-- Filter: {filter_model} (local) assesses each article alone, 0-10, on up to 12,000
-  characters of its full text, and tags its theme; articles at or above the threshold enter a
-  {pipe.get("synthesis_window_days", 14)}-day sliding corpus. The filter is deliberately
-  generous: it is an entry gate.
-- Selection: at most {pipe.get("max_articles_for_synthesis", 50)} articles, spread
-  round-robin over publication days (up to {pipe.get("synthesis_content_days", 42)} days
-  back), at most {pipe.get("max_per_source_in_synthesis", 5)} articles per source.
-- Brief: for each selected article, {filter_model} picks 3 to 6 sentences of its full text,
-  kept only if found verbatim in the article: this BRIEF (at most 900 characters) is all the
-  writing model sees of an article — never the full text. An article whose brief could not
-  be written is shown with its RSS summary and marked as not read.
-- Writing: {writer_model} (local, thinking on, 32K context) writes the review from the
-  briefs, following the instructions shown below.
-"""
-
-
 def _trend_steps(filter_model: str, writer_model: str, summary_focus: str = "") -> str:
-    """The `trends` feature: counting decides what a trend is, the model explains it."""
+    """Counting decides what a trend is, the model explains it (the only writing path)."""
     # The judge must know a focus steered what the summaries keep, or it blames the
     # summariser's rules (or calls it bias) for a detail the focus ranked lower (review,
     # 2026-12-03)
@@ -294,12 +275,13 @@ def _build_audit_prompt(digest_md: str, corpus: list, context: str = "",
                         language: str = "", instructions: str = "",
                         grounding: list | None = None, figures: list | None = None,
                         settings: dict | None = None, coverage: dict | None = None,
-                        trends_mode: bool = False, summary_focus: str = "") -> str:
+                        summary_focus: str = "") -> str:
     """
     Assembles the message submitted to the judge. Pure function: no network call, no state.
 
-    `context` comes from prompts.yaml and describes what good coverage means for this
-    profile (a security watch and an economic watch do not have the same expectations).
+    `context` comes from reader.yaml (reader.audit_context) and describes what good coverage
+    means for this profile (a security watch and an economic watch do not have the same
+    expectations).
 
     `language` is the language the digest is written in ("French"): the judge writes its
     whole report in that language, since it is displayed in the email right under a digest
@@ -329,7 +311,7 @@ def _build_audit_prompt(digest_md: str, corpus: list, context: str = "",
 {context_block}
 ## How this review was produced
 
-{pipeline_description(settings or {}, trends_mode, summary_focus)}{instructions_block}
+{pipeline_description(settings or {}, summary_focus)}{instructions_block}
 ## Results of the deterministic checks on this review
 
 {_format_checks(grounding, figures, coverage)}
@@ -889,7 +871,8 @@ def make_audit_node(profile: dict, run_audit=None):
     settings     = profile["settings"]
     profile_name = profile["name"]
     cfg          = settings.get("audit", {}) or {}
-    context      = (profile["prompts"].get("audit", {}) or {}).get("context", "")
+    # What good coverage means for this reader, built from reader.yaml (trendsonar/reader.py)
+    context      = reader.audit_context(profile["reader"])
     db_path      = profile_paths(profile).db(profile_name)
 
     # Two ways to reach the reviewer (settings.yaml > audit.backend):
@@ -968,9 +951,7 @@ def make_audit_node(profile: dict, run_audit=None):
             instructions=state.get("synthesis_instructions", ""),
             grounding=state.get("grounding"), figures=state.get("figures"),
             settings=settings, coverage=state.get("checks_coverage"),
-            trends_mode="trends" in (profile.get("features") or []),
-            summary_focus=(((profile.get("prompts") or {}).get("summary") or {})
-                           .get("focus") or "").strip())
+            summary_focus=reader.summary_focus(profile["reader"]))
 
         try:
             # 4 values (API) or 5 (claude_cli: + non-blocking notes such as login expiry)

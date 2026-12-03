@@ -1,19 +1,26 @@
+"""
+What every digest shares, whatever writes it: language, the memory of previous digests,
+the article formatting the writer reads, the machine inventory, token statistics, the
+Markdown-to-HTML rendering of the email, and where reports are archived.
+
+Until 2026-12-03 this module also held the classic `synthesize` node (a 50-article selection
+spread over publication days, briefed by the `brief` node, written with the profile's own
+prompt). It was removed when the trend digest (nodes/trend_digest.py) became the only writing
+path and profiles stopped carrying prompts (trendsonar/reader.py). The module keeps its name
+because its helpers are imported across the package.
+"""
+
 import html
 import re
-import time
-import sqlite3
 import subprocess
 
 import httpx
 from pathlib import Path
 
-from trendsonar.llm import backend as llm_backend, chat_model, model_name as llm_model_name
-from langchain_core.messages import HumanMessage
+from trendsonar.llm import backend as llm_backend, model_name as llm_model_name
 
-from trendsonar.config import has_feature
-from trendsonar.paths import profile_paths, resolve
+from trendsonar.paths import resolve
 from trendsonar.state import Article
-from trendsonar.nodes import rankings as _rankings
 
 
 # Context window for the synthesis.
@@ -37,418 +44,6 @@ AUDIT_SLOT = "<!--AUDIT_SLOT-->"
 # before the run log — the maintainer's choice, 2026-11-27. Same contract: inert comment, removed
 # by `send` whatever happened upstream.
 AUDIT_REPORT_SLOT = "<!--AUDIT_REPORT_SLOT-->"
-
-
-def _balanced_selection(rows: list, max_articles: int, max_per_source: int,
-                        horizon_days: int = 42) -> list:
-    """
-    Choose the articles sent to the synthesis LLM, covering the WHOLE window and capping
-    the weight of each source. Pure function, easy to test.
-
-    Why not simply take the best scores. The filter is deliberately generous — it is an
-    entry gate, "source diversity is a feature". It therefore gives 9/10 to a third of
-    the corpus. Sorting by score then by date amounted to taking "the 50 most recent
-    articles rated 9", and the 14-day sliding window collapsed into a snapshot: measured
-    on 2026-09-10, the general-ai synthesis corpus covered only 2 days out of 14, security
-    4 days. The whole point of the window — seeing a trend settle in over several weeks —
-    was lost.
-
-    Observable consequence: two general-ai runs ten hours apart shared only 23% of their
-    cited articles. The digest was not reading the corpus, it was cutting a different
-    snapshot out of it on every pass.
-
-    The spreading axis is the PUBLICATION date, not the collection date. The pipeline runs
-    only once a week per profile: over 14 days there are only 3 to 6 collection dates, but
-    33 to 42 publication dates. Spreading over collection would mean spreading over two or
-    three batches, which covers nothing. Publication really does spread the corpus over
-    several weeks — exactly the horizon at which an underlying trend becomes visible.
-
-    Method: round-robin over the publication days, from the most recent to the oldest,
-    taking the best remaining article of the day at each turn, and refusing any article
-    whose source has already reached its quota. Poor days naturally give their places to
-    rich days, with no single day monopolizing.
-    """
-    from collections import Counter, defaultdict
-
-    from datetime import date, timedelta
-    floor = (date.today() - timedelta(days=horizon_days)).isoformat()
-
-    by_day = defaultdict(list)
-    for r in rows:                      # rows already sorted by descending score
-        by_day[_publication_day(r, floor)].append(r)
-
-    days = sorted(by_day, reverse=True)   # from the most recent to the oldest
-    cursor = {d: 0 for d in days}
-    selected, per_source = [], Counter()
-
-    while len(selected) < max_articles:
-        progressed = False
-        for d in days:
-            if len(selected) >= max_articles:
-                break
-            bucket = by_day[d]
-            while cursor[d] < len(bucket):
-                a = bucket[cursor[d]]
-                cursor[d] += 1
-                if per_source[a["source"]] < max_per_source:
-                    selected.append(a)
-                    per_source[a["source"]] += 1
-                    progressed = True
-                    break
-        if not progressed:
-            break   # nothing eligible left: every source quota has been reached
-
-    # Presented by descending score: the lowest [N] are the most notable.
-    selected.sort(key=lambda a: (a["score"] or 0), reverse=True)
-    return selected
-
-
-def _publication_day(article: dict, floor: str = "") -> str:
-    """
-    Day used as the spreading bucket: the publication date, bounded by `floor`.
-
-    Falls back to the collection date when the publication date is missing or unreadable —
-    some RSS feeds provide none, and `collect` then puts the current time. Without the
-    fallback, those articles would form an empty bucket that would skew the round-robin.
-
-    The floor keeps an old article from claiming a place all by itself. Several feeds carry
-    posts that are a year old: without a bound, the selection went back to September 2025
-    for the security profile, each old date getting its own bucket and therefore its own
-    place. Brought back to the floor, those articles fight over a single bucket and weigh
-    together what one recent day weighs.
-    """
-    pub = (article.get("published") or "")[:10]
-    if not (len(pub) == 10 and pub[4] == "-" and pub[:4].isdigit()):
-        pub = (article.get("collected_at") or "")[:10]
-    return max(pub, floor) if floor else pub
-
-
-def _load_corpus(db_path: Path, window_days: int, max_articles: int,
-                 max_per_source: int = 5, horizon_days: int = 42,
-                 min_chars: int | None = None) -> list:
-    """
-    Load the corpus articles of the last window_days days, then select max_articles of
-    them, covering the window and capping each source.
-
-    Uses collected_at (collection date) and not published (publication date) for the
-    sliding window — we want what we discovered recently, not what was written recently.
-
-    Only articles READ IN FULL with a text of at least `min_chars` characters
-    (`pipeline.min_article_chars`, 1,500 by default) can be selected: since 2026-11-30 a
-    text shorter than that is a brief, not an article, and an article never read cannot be
-    judged. Rows collected before that date are read by the brief node's transition pass
-    before this selection is made. Both callers — the brief node and synthesize — pass the
-    same setting, so they compute the same selection.
-    """
-    if not db_path.exists():
-        return []
-    # Full-text columns: also created here, so that a database older than 2026-10-15 can be
-    # read even if the brief node has not run yet.
-    from trendsonar.nodes.fulltext import DEFAULT_MIN_ARTICLE_CHARS, init_fulltext_columns
-    if min_chars is None:
-        min_chars = DEFAULT_MIN_ARTICLE_CHARS
-    init_fulltext_columns(db_path)
-    with sqlite3.connect(db_path) as conn:
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            """
-            SELECT id, url, title, source, summary, published, score, collected_at,
-                   brief, full_text, fetch_status
-            FROM articles_corpus
-            WHERE collected_at >= datetime('now', ?)
-              AND fetch_status = 'ok' AND length(full_text) >= ?
-              -- An article the filter never scored was never vetted: not for the writer.
-              -- Happens in the data of a Claude model (llm.py seeds it without scores)
-              -- for rows the backfill does not reach, or an article Claude refused.
-              AND score IS NOT NULL
-            ORDER BY score DESC, collected_at DESC
-            """,
-            (f"-{window_days} days", min_chars),
-        ).fetchall()
-    return _balanced_selection([dict(r) for r in rows], max_articles,
-                               max_per_source, horizon_days)
-
-
-def make_synthesize_node(profile: dict):
-    """
-    Create the LLM synthesis node.
-    Uses the heavy model (`model_synthesize` in settings.yaml) to write the final digest
-    from the filtered articles. Converts the Markdown produced by the LLM into HTML for the
-    email and saves the report to disk. Adds an educational section at the bottom of the
-    digest with the hardware and token stats of the inference.
-    """
-    settings = profile["settings"]
-    profile_name = profile["name"]
-    prompt_template = profile["prompts"]["synthesize"]["prompt"]
-    model = llm_model_name(settings, "synthesize")
-    window_days  = settings["pipeline"].get("synthesis_window_days", 14)
-    min_articles = settings["pipeline"].get("min_articles_for_synthesis", 5)
-    min_sources  = settings["pipeline"].get("min_sources_per_trend", 3)
-    max_per_source = settings["pipeline"].get("max_per_source_in_synthesis", 5)
-    horizon_days   = settings["pipeline"].get("synthesis_content_days", 42)
-    # Minimum text length of a selectable article — same reader as the brief node, so both
-    # compute the same selection (local import: fulltext imports this module lazily too)
-    from trendsonar.nodes.fulltext import min_article_chars
-    min_chars      = min_article_chars(settings["pipeline"])
-    force        = profile.get("force", False)  # keeps a test from overwriting the archive
-    dry_run      = profile.get("dry_run", False)  # test without email: archive always set apart
-    max_articles = settings["pipeline"]["max_articles_for_synthesis"]
-    num_ctx      = settings["ollama"].get("num_ctx_synthesize") or NUM_CTX_SYNTHESIZE
-    paths        = profile_paths(profile)
-    display_name = profile.get("display_name") or _display_name(profile_name)
-    # The one thing the user chooses: the language the digest is written in. Everything
-    # else in the project (code, prompts, logs, email chrome) is English.
-    language = digest_language(profile)
-    # ISO code for <html lang="…">: screen readers and mail clients pick the right voice and
-    # hyphenation. An unknown free-form language falls back to "en".
-    lang_code = next((c for c, n in LANGUAGE_NAMES.items() if n == language), "en")
-
-    # Heavy model for the writing — thinking enabled (no reasoning=False) to maximize
-    # quality. Generous num_ctx because thinking consumes a lot of tokens: with 8,192 (old
-    # setting) + 30 articles (~4K input tokens), the context ran out during thinking →
-    # empty answer. 32,768 leaves the necessary margin without overflowing.
-    llm = chat_model(
-        settings, "synthesize",
-        temperature=0.3,             # a bit of variety in the writing, but not too much
-        num_ctx=num_ctx,  # 32K by default — everything fits in VRAM (~30 tok/s); beyond
-                          # that, the KV cache spills into RAM and generation drops to 4 tok/s
-    )
-
-    # Community ranking of the best models (feature `model_rankings`):
-    # The SQLite DB accumulates the mentions extracted from each digest. Before each
-    # synthesis, the top 3 per category are injected into the prompt — fixed volume
-    # whatever the age. After the synthesis, a second light LLM call extracts the new
-    # mentions and inserts them into the DB.
-    use_rankings  = has_feature(profile, "model_rankings")
-    use_inventory = has_feature(profile, "machine_inventory")
-    db_path = paths.db(profile_name)
-    llm_extract = None
-    if use_rankings:
-        _rankings.init_rankings_db(db_path)
-        # Same light model as the filter, reasoning=False: JSON extraction, no need for thinking
-        llm_extract = chat_model(
-            settings, "filter",
-            temperature=0,
-            reasoning=False,
-            # 50 articles truncated to 250 characters ≈ 4.5K tokens: 16K leaves the
-            # necessary margin for the prompt and the JSON answer.
-            num_ctx=16_384,
-        )
-
-    def synthesize(state: dict) -> dict:
-        """
-        Load the corpus of the last window_days days and write the digest.
-        The synthesis no longer depends on today's articles alone — it detects
-        convergences over the sliding window. Guard: < min_articles → empty digest.
-        """
-        today_articles: list[Article] = state["articles_filtered"]  # today's articles (stats only)
-        run_date: str = state["run_date"]
-
-        # Load the sliding-window corpus from the DB
-        corpus = _load_corpus(db_path, window_days, max_articles,
-                              max_per_source, horizon_days, min_chars)
-
-        # Anti-hallucination guard: a single article cannot reveal trends.
-        # The LLM must work on convergences, not invent from a lone article.
-        if len(corpus) < min_articles:
-            note = (
-                f"_Not enough corpus to identify convergences: "
-                f"{len(corpus)} article(s) available over {window_days} days "
-                f"(minimum {min_articles}). Digest not generated._"
-            )
-            # Even empty, the digest must explain itself: the execution log and the
-            # errors are attached (e.g. filter model missing → 0 articles scored).
-            # Without that, an empty digest looks like "nothing interesting this week"
-            # while the pipeline is broken upstream.
-            run_log = list(state.get("run_log", [])) + [{
-                "node":       "synthesize",
-                "icon":       "✍️",
-                "summary":    f"insufficient corpus ({len(corpus)} < {min_articles}) · digest not generated",
-                "duration_s": 0.0,
-            }]
-            html = _render_html(note, run_date, 0, profile_name, lang_code,
-                                display_name=display_name)
-            html = html.replace(
-                '<div class="footer">',
-                f'{_render_run_log(run_log, state.get("errors", []))}\n  <div class="footer">'
-            )
-            _save_report(html, run_date, profile_name, force, dry_run,
-                         paths.reports(profile_name))
-            # empty digest_md: no digest was written, the audit node will pass its turn
-            return {"digest_html": html, "digest_md": "", "run_log": run_log}
-
-        t0 = time.monotonic()
-        articles_text    = _format_articles(corpus)
-        rankings_context = _rankings.load_rankings_context(db_path) if use_rankings else ""
-        inventory        = _local_inventory(settings) if use_inventory else ""
-        # Verified regulatory calendar (`regulatory` feature): the prompt
-        # receives it to date an implication without inventing a date. The other profiles'
-        # prompts have no {calendar} placeholder; format() ignores the argument.
-        calendar         = state.get("regulatory_prompt", "")
-        # min_sources is passed to the prompt so that the instruction and the grounding
-        # node's check talk about the same number: one setting, two uses.
-        prompt           = prompt_template.format(articles=articles_text,
-                                                  rankings=rankings_context,
-                                                  inventory=inventory,
-                                                  calendar=calendar,
-                                                  language=language,
-                                                  min_sources=min_sources)
-        # What the prompt gives the model OUTSIDE the articles (profile instructions,
-        # machine inventory, ranking, calendar). The grounding node accepts its figures:
-        # "24 GB", "RTX 3090" or "27B" describe the user's setup, which the local-ai digest
-        # rightly comments on — they will never come from the cited article.
-        # False positives seen on almost every local-ai digest from 2026-10-16 to 2026-11-20.
-        # Computed before the continuity block: the titles of past digests must not
-        # legitimize a figure that an old digest might have invented.
-        prompt_context = prompt.replace(articles_text, " ")
-        # Memory of the previous digests + rigor rules shared by all profiles.
-        # Added at the end of the prompt, after the articles: it is the last instruction read.
-        prompt += _continuity_block(_previous_trends(profile_name, run_date,
-                                                     reports_dir=paths.reports(profile_name)))
-        # What the local model was actually told, minus the articles (the audit gets those as
-        # its own corpus). Passed to the audit node so the reviewer can tie a defect to an
-        # instruction — or to the lack of one — instead of guessing how the digest was made.
-        synthesis_instructions = _synthesis_instructions(prompt, articles_text)
-        try:
-            response = llm.invoke([HumanMessage(content=prompt)])
-        except Exception as e:
-            # Ollama went down during generation, model unloaded, VRAM saturated…
-            # An email is sent anyway: it explains the failure and shows the log.
-            # The articles stay in articles_corpus, so the next digest will pick them up.
-            msg = f"synthesize: generation impossible with {model} — {e}"
-            print(f"[{profile_name}] ❌ {msg}")
-            errors = list(state.get("errors", [])) + [msg]
-            note = (
-                f"## ⚠️ Synthesis impossible\n\n"
-                f"The model `{model}` could not generate the digest: `{e}`\n\n"
-                f"The {len(corpus)} corpus articles are kept — "
-                f"they will be picked up again on the next run."
-            )
-            run_log = list(state.get("run_log", [])) + [{
-                "node":       "synthesize",
-                "icon":       "❌",
-                "summary":    f"generation failed ({model}) · {len(corpus)} articles kept",
-                "duration_s": time.monotonic() - t0,
-            }]
-            html = _render_html(note, run_date, 0, profile_name, lang_code,
-                                display_name=display_name)
-            html = html.replace(
-                '<div class="footer">',
-                f'{_render_run_log(run_log, errors)}\n  <div class="footer">'
-            )
-            _save_report(html, run_date, profile_name, force, dry_run,
-                         paths.reports(profile_name))
-            # empty digest_md: nothing was written, the audit node will pass its turn
-            return {"digest_html": html, "digest_md": "", "errors": errors, "run_log": run_log}
-
-        digest_md     = response.content
-        duration      = time.monotonic() - t0
-
-        # ── Source stats: raw size of the corpus sent to the LLM ──
-        article_chars  = [len(a['title']) + len(a.get('brief') or (a.get('summary') or '')[:400])
-                          for a in corpus]
-        source_stats   = {
-            'n_articles':         len(corpus),
-            'total_chars':        sum(article_chars),
-            'avg_chars':          sum(article_chars) // len(article_chars),
-            'prompt_total_chars': len(prompt),
-        }
-
-        # ── Token stats (metadata returned by Ollama in response_metadata) ──
-        token_stats = _extract_token_stats(response, num_ctx)
-
-        # ── Hardware snapshot right after the LLM call (GPU + RAM + CPU at peak load) ──
-        hw_stats = _get_hardware_snapshot()
-
-        # Readable summary: corpus + today's new articles
-        new_today = len(today_articles)
-        new_note  = f" · {new_today} new" if new_today else " · 0 new"
-        log_entry = {
-            "node":       "synthesize",
-            "icon":       "✍️",
-            "summary":    (f"{len(corpus)} corpus articles ({window_days}d){new_note} · "
-                          f"{model} · {token_stats['gen_tps']} tok/s"),
-            "duration_s": duration,
-        }
-        run_log = list(state.get("run_log", [])) + [log_entry]
-
-        # Extraction and saving of model mentions in the DB (local-ai only).
-        # Done AFTER the hardware snapshot so as not to skew the synthesis GPU stats.
-        if use_rankings and llm_extract:
-            t1 = time.monotonic()
-            # Extraction from THE CORPUS, not from the digest: reading our own prose would
-            # create a loop where the ranking confirms itself. See the docstring of
-            # extract_and_save_rankings.
-            new_entries = _rankings.extract_and_save_rankings(
-                corpus, db_path, run_date, llm_extract
-            )
-            # Always logged, even at zero: an extraction that finds nothing for weeks
-            # must be visible in the email.
-            run_log = run_log + [{
-                "node":       "rankings",
-                "icon":       "🏆",
-                "summary":    f"{len(new_entries)} model mention(s) extracted from the corpus → DB",
-                "duration_s": time.monotonic() - t1,
-            }]
-
-        # ── HTML assembly ──────────────────────────────────────────────────────────
-        html = _render_html(digest_md, run_date, len(corpus), profile_name, lang_code,
-                            display_name=display_name)
-
-        # Regulatory deadlines (`regulatory` feature) — right AFTER the slot reserved under
-        # the digest. grounding, accounts and audit insert their boxes before this slot:
-        # the grounding alert thus stays glued to the text it challenges, and the calendar
-        # comes next, before the list of sources.
-        regulatory_html = state.get("regulatory_context", "")
-        if regulatory_html:
-            html = html.replace(AUDIT_SLOT, AUDIT_SLOT + regulatory_html)
-
-        # Sources section — numbered list of the corpus articles used by the LLM
-        # The LLM cites [1], [2]... in its text: this section resolves the references
-        html = html.replace(
-            '<div class="footer">',
-            f'{_render_sources(corpus)}\n  <div class="footer">'
-        )
-
-        # Execution log (all nodes), preceded by the slot of the full audit report
-        html = html.replace(
-            '<div class="footer">',
-            f'{AUDIT_REPORT_SLOT}\n{_render_run_log(run_log, state.get("errors", []))}'
-            f'\n  <div class="footer">'
-        )
-
-        # Hardware & token stats section — educational, specific to the synthesis. Decorative:
-        # a rendering failure drops the section, never the digest.
-        try:
-            stats_html = _render_stats_section(token_stats, hw_stats, source_stats, model, num_ctx)
-        except Exception as e:
-            print(f"[{profile_name}] ⚠️ stats section not rendered: {e}")
-            stats_html = ""
-        html = html.replace(
-            '<div class="footer">',
-            f'{stats_html}\n  <div class="footer">'
-        )
-
-        reports_dir = paths.reports(profile_name)
-        report_path = _save_report(html, run_date, profile_name, force, dry_run, reports_dir)
-        _save_markdown(digest_md, run_date, profile_name, force, dry_run, reports_dir)
-
-        # digest_md is passed on for the audit node: it is the text to be reviewed, not
-        # the HTML weighed down by styles, the log and the stats tables.
-        return {"digest_html": html, "digest_md": digest_md, "corpus": corpus,
-                "prompt_context": prompt_context,
-                "synthesis_instructions": synthesis_instructions,
-                "report_path": str(report_path or ""), "run_log": run_log}
-
-    return synthesize
-
-
-def _synthesis_instructions(prompt: str, articles_text: str) -> str:
-    """The synthesis prompt as sent, with the articles replaced by a placeholder: what the
-    audit reviewer needs to tie a defect to an instruction, without the corpus twice."""
-    if not articles_text:
-        return prompt
-    return prompt.replace(articles_text, "[THE SELECTED ARTICLES WERE HERE — see the corpus]")
 
 
 # ── Digest language ───────────────────────────────────────────────────────────
@@ -573,6 +168,18 @@ def _continuity_block(previous: list[tuple[str, str]]) -> str:
     return "\n".join(lines)
 
 
+def _publication_day(article: dict) -> str:
+    """
+    The article's publication day (YYYY-MM-DD), falling back on its collection date when the
+    publication date is missing or unreadable — some RSS feeds provide none, and `collect`
+    then puts the current time.
+    """
+    pub = (article.get("published") or "")[:10]
+    if not (len(pub) == 10 and pub[4] == "-" and pub[:4].isdigit()):
+        pub = (article.get("collected_at") or "")[:10]
+    return pub
+
+
 def _format_articles(articles: list) -> str:
     """
     Format the corpus as structured text for the LLM prompt.
@@ -588,8 +195,8 @@ def _format_articles(articles: list) -> str:
         # Fall back on collected_at: some RSS feeds do not date their entries
         date_str = _publication_day(a)
         date_note = f" | Published: {date_str}" if date_str else ""
-        # Brief drawn from the full text (brief node) when the article could be read;
-        # otherwise the feed summary, and the model is warned it knows nothing more.
+        # The trend digest's summary of the full text (stored under `brief`); otherwise the
+        # feed summary, and the model is warned it knows nothing more.
         if a.get("brief"):
             content = f"Brief (article read in full): {a['brief']}"
         else:

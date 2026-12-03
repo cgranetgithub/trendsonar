@@ -5,13 +5,12 @@ from trendsonar.state import WatchState
 from trendsonar.nodes.collect import make_collect_node
 from trendsonar.nodes.dedup import make_dedup_node
 from trendsonar.nodes.filter import make_filter_node
-from trendsonar.nodes.synthesize import make_synthesize_node
 from trendsonar.nodes.send import make_send_node
 from trendsonar.nodes.audit import make_audit_node
 from trendsonar.nodes.grounding import make_grounding_node
 from trendsonar.nodes.accounts import make_accounts_node
 from trendsonar.nodes.regulatory import make_regulatory_node
-from trendsonar.nodes.fulltext import make_brief_node, make_read_node
+from trendsonar.nodes.fulltext import make_read_node
 from trendsonar.nodes.trends import make_trends_node
 from trendsonar.nodes.trend_digest import make_trend_digest_node
 
@@ -21,10 +20,10 @@ def build_graph(profile: dict):
     Build the LangGraph graph for a given profile.
 
     Standard pipeline:
-        collect → dedup → read → filter → trends → brief → synthesize → grounding → send
+        collect → dedup → read → filter → trends → trend_digest → grounding → send
 
     Optional stages, switched on by the profile's `features` (profile.yaml) or by settings:
-        … → read → filter → trends → [regulatory] → brief → synthesize → grounding → [accounts] → [audit] → send
+        … → read → filter → trends → [regulatory] → trend_digest → grounding → [accounts] → [audit] → send
 
     - read: every new article is downloaded and read in full BEFORE the filter, which scores
       it on its text; a text under pipeline.min_article_chars does not go on (2026-11-30);
@@ -35,11 +34,11 @@ def build_graph(profile: dict):
     - audit (settings.yaml > audit.enabled): review by a frontier model, last before send.
 
     The other two features (model_rankings, machine_inventory) are not nodes: they change
-    what the synthesize node puts in its prompt.
+    what the trend digest puts in its prompt.
 
     The graph is strictly linear: no conditional exit. Even if dedup or filter leave no
-    article, we go all the way to synthesize, which works on the accumulated corpus and
-    decides for itself whether it has enough material.
+    article, we go all the way to the trend digest, which works on the accumulated corpus
+    and handles a week without signal itself.
     """
     graph = StateGraph(WatchState)
 
@@ -47,19 +46,15 @@ def build_graph(profile: dict):
     graph.add_node("collect", make_collect_node(profile))
     graph.add_node("dedup", make_dedup_node(profile))
     graph.add_node("filter", make_filter_node(profile))
-    # Feature `trends` (2026-12-01): the digest is written one section per signal counted
-    # by the trends node, from the full texts behind it (trend_digest), instead of the
-    # brief + synthesize pair over a 50-article selection. Same output contract.
-    writer = "trend_digest" if has_feature(profile, "trends") else "synthesize"
-    if writer == "trend_digest":
-        graph.add_node("trend_digest", make_trend_digest_node(profile))
-    else:
-        graph.add_node("synthesize", make_synthesize_node(profile))
+    # The digest is built on the signals counted by the trends node (trend_digest). Since
+    # 2026-12-03 it is the only writing path: the classic brief + synthesize pair over a
+    # 50-article selection was removed with the profiles' own prompts (trendsonar/reader.py).
+    writer = "trend_digest"
+    graph.add_node(writer, make_trend_digest_node(profile))
     graph.add_node("send", make_send_node(profile))
 
-    # Pipeline: always up to synthesize, even with few articles today.
-    # The synthesis loads the corpus of the last N days — it handles the "not enough
-    # material" case itself rather than short-circuiting here.
+    # Pipeline: always up to the digest, even with few articles today — it works on the
+    # accumulated corpus and handles the "not enough material" case itself.
     graph.set_entry_point("collect")
     graph.add_edge("collect", "dedup")
 
@@ -70,15 +65,6 @@ def build_graph(profile: dict):
     graph.add_edge("dedup", "read")
     graph.add_edge("read", "filter")
 
-    # The brief node (the `fulltext` node until 2026-11-30, which also downloaded the
-    # selection) writes the extractive brief of each article synthesize is going to receive,
-    # right before it: without briefs, the synthesis only saw 250 characters of RSS summary
-    # per article (measured on 2026-10-15). See make_brief_node in nodes/fulltext.py.
-    if writer == "synthesize":
-        graph.add_node("brief", make_brief_node(profile))
-        graph.add_edge("brief", "synthesize")
-    after_trends = "brief" if writer == "synthesize" else "trend_digest"
-
     # The trends node counts independent sources per theme and family, week by week, and
     # passes the week's signals on (state["trends"]). Pure Python, instant, never fatal.
     # See trendsonar/trends.py.
@@ -86,15 +72,14 @@ def build_graph(profile: dict):
     graph.add_edge("filter", "trends")
 
     if has_feature(profile, "regulatory"):
-        # Slot the regulatory calendar in between trends and brief.
+        # Slot the regulatory calendar in between trends and the digest.
         # Deterministic, no LLM — the dates come from the official texts, see
         # src/trendsonar/nodes/regulatory.py and the profile's regulatory_calendar.yaml.
         graph.add_node("regulatory", make_regulatory_node(profile))
         graph.add_edge("trends", "regulatory")
-        graph.add_edge("regulatory", after_trends)
+        graph.add_edge("regulatory", writer)
     else:
-        # For the other profiles: trends → brief (or trend_digest) directly
-        graph.add_edge("trends", after_trends)
+        graph.add_edge("trends", writer)
 
     # The grounding node checks that the trend claims are backed by enough INDEPENDENT
     # sources. Always active: deterministic, local, instant, free.

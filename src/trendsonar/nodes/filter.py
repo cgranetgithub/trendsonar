@@ -9,6 +9,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from trendsonar.llm import ClaudeAnswerError, chat_model, model_name as llm_model_name
 
 from trendsonar.state import Article
+from trendsonar import reader
 from trendsonar.paths import profile_paths
 from trendsonar.themes import ThemeRegistry, embed_texts, init_theme_tables, sync_families
 
@@ -158,15 +159,6 @@ Answer ONLY with JSON:
 "press_release": true or false}}"""
 
 
-def criteria_of(prompt_template: str) -> str:
-    """
-    The scoring criteria of the profile: its filter prompt up to "Title:". The profile
-    prompts keep their historical format (criteria, then Title/Source/Summary placeholders,
-    then the answer instruction) — only the criteria are reused here.
-    """
-    return prompt_template.split("\nTitle:")[0].strip()
-
-
 def parse_assessment(content: str, allowed_ids: list[int]) -> dict | None:
     """
     Parses the filter model's JSON answer. Returns None when no usable score is found
@@ -230,14 +222,13 @@ def make_filter_node(profile: dict):
     must not create a theme. See trendsonar/themes.py for the registry.
     """
     settings = profile["settings"]
-    filter_cfg = profile["prompts"]["filter"]
+    brief = profile["reader"]                        # reader.yaml: the criteria come from it
     db_path = profile_paths(profile).db(profile['name'])  # same DB as dedup
     model_name = llm_model_name(settings, "filter")
     embed_model = settings["ollama"].get("model_embed", "bge-m3")
 
     llm = make_filter_llm(settings)
-    threshold = filter_cfg.get("threshold", 6)       # minimum score to pass the filter
-    prompt_template = filter_cfg["prompt"]            # prompt defined in the profile's prompts.yaml
+    threshold = reader.threshold(brief)               # minimum score to pass the filter
     max_out = settings["pipeline"]["max_articles_for_synthesis"]  # max number sent to the synthesis LLM
     domain, too_broad = theme_scope(profile)
     families = profile.get("families")
@@ -285,7 +276,7 @@ def make_filter_node(profile: dict):
 
         themes_before = len(registry)
         try:
-            stats = _assess_all(llm, registry, articles, prompt_template, threshold,
+            stats = _assess_all(llm, registry, articles, brief, threshold,
                                 domain, too_broad)
         except LLMUnavailableError as e:
             # Loud failure: `articles_scored` stays empty → nothing marked seen, every
@@ -403,13 +394,11 @@ def open_registry(profile: dict, db_path: Path) -> ThemeRegistry:
 
 
 def theme_scope(profile: dict) -> tuple[str, str]:
-    """`themes.domain` and `themes.too_broad` of the profile, with their defaults."""
-    cfg = profile["prompts"].get("themes") or {}
-    domain = cfg.get("domain") or profile.get("display_name") or profile["name"]
-    return domain, cfg.get("too_broad") or f"{domain} in general"
+    """`domain` and `too_broad` of the profile's reader brief, with their default."""
+    return reader.theme_scope(profile["reader"])
 
 
-def _assess_all(llm, registry: ThemeRegistry, articles: list[Article], prompt_template: str,
+def _assess_all(llm, registry: ThemeRegistry, articles: list[Article], brief: dict,
                 threshold: float, domain: str, too_broad: str, progress=None,
                 on_scored=None) -> dict:
     """
@@ -424,7 +413,8 @@ def _assess_all(llm, registry: ThemeRegistry, articles: list[Article], prompt_te
     `on_scored(article)`, if given, is called as soon as an article has a reliable score —
     the backfill persists it at once, so an interrupted run leaves no article half done.
     """
-    criteria = criteria_of(prompt_template)
+    criteria = reader.filter_criteria(brief)
+    fallback_prompt = reader.fallback_score_prompt(brief)
     stats = {"reused": 0, "untagged": 0, "already": 0, "tok_in": 0, "tok_out": 0,
              "db_errors": []}
     ordered = sorted(articles, key=lambda a: a.get("published") or "")
@@ -444,8 +434,8 @@ def _assess_all(llm, registry: ThemeRegistry, articles: list[Article], prompt_te
         verdict = parse_assessment(response.content, candidates)
 
         if verdict is None:
-            # Malformed JSON: score with the profile's plain prompt, no themes
-            article["score"] = _score(llm, article, prompt_template)
+            # Malformed JSON: score with the plain criteria prompt, no themes
+            article["score"] = _score(llm, article, fallback_prompt)
             article["_scored"] = article["score"] is not None
             if article["_scored"]:
                 if on_scored:
@@ -505,14 +495,13 @@ def _invoke(llm, prompt: str):
 
 def _score(llm, article: Article, prompt_template: str) -> float | None:
     """
-    Plain score of an article with the profile's own filter prompt — the fallback when the
-    assessment JSON is unusable. The article is then kept without theme.
+    Plain score of an article with the reader's criteria (reader.fallback_score_prompt) —
+    the fallback when the assessment JSON is unusable. The article is then kept without theme.
 
     Returns None if the LLM returns no usable number: the caller does not impose 5.0, which
     would silently reject the article. Raises LLMUnavailableError if the call itself fails.
 
-    The `{summary}` placeholder of the profile prompts is filled with the article's FULL
-    TEXT (since 2026-11-30); the configuration format does not change.
+    The `{summary}` placeholder is filled with the article's FULL TEXT (since 2026-11-30).
     """
     prompt = prompt_template.format(
         title=article["title"],

@@ -41,6 +41,7 @@ from trendsonar.nodes import filter as flt
 from trendsonar.config import validate_families
 from trendsonar.nodes.fulltext import (REJECTED_FINAL, _download_all, gate_text,
                                        init_fulltext_columns, min_article_chars)
+from trendsonar import reader
 from trendsonar.paths import profile_paths
 from trendsonar.themes import sync_families
 
@@ -95,7 +96,7 @@ def backfill_themes(profile: dict, months: int = 3, limit: int | None = None,
     settings = profile["settings"]
     db_path = profile_paths(profile).db(profile["name"])
     min_chars = min_article_chars(settings["pipeline"])
-    threshold = profile["prompts"]["filter"].get("threshold", 6)
+    threshold = reader.threshold(profile["reader"])
     registry = flt.open_registry(profile, db_path)
     init_fulltext_columns(db_path)
     # Without embeddings the shortlist falls back to "most used themes": reuse gets poor and
@@ -141,7 +142,7 @@ def backfill_themes(profile: dict, months: int = 3, limit: int | None = None,
 
     domain, too_broad = flt.theme_scope(profile)
     llm = flt.make_filter_llm(settings)
-    stats = flt._assess_all(llm, registry, articles, profile["prompts"]["filter"]["prompt"],
+    stats = flt._assess_all(llm, registry, articles, profile["reader"],
                             threshold, domain, too_broad, progress=progress,
                             on_scored=persist)
 

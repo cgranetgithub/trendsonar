@@ -49,9 +49,7 @@ delivery:
 
 pipeline:
   max_articles_per_source: 8     # cap per source — keeps a prolific source from monopolizing the digest
-  max_articles_for_synthesis: 50 # max articles sent to the synthesis LLM (top scores of the corpus)
-  synthesis_window_days: 14      # sliding corpus window (days) — wider = better convergences
-  min_articles_for_synthesis: 5  # below this threshold: no digest generated, avoids hallucinating on a single article
+  max_articles_for_synthesis: 50 # cap on the articles of one run passed on after the filter (all are kept in the corpus)
 
   # Minimum length of an article, in characters of cleaned text. Every new article is read
   # in full BEFORE the filter, which scores the text, not the title and RSS summary. A text
@@ -65,19 +63,6 @@ pipeline:
   # See the doctrine at the top of CLAUDE.md: we look for underlying trends, not news.
   # Raising this threshold makes digests rarer and safer — that is the intended direction.
   min_sources_per_trend: 3
-
-  # Maximum number of articles from the SAME source in the corpus sent to the synthesis LLM.
-  # On 10/09/2026, Nature Machine Learning took 13 of the 50 general-ai slots, while
-  # the digest counted them — rightly — as a single source. A quarter of the synthesis
-  # budget went to a source that weighs as one in the convergence count.
-  max_per_source_in_synthesis: 5
-
-  # PUBLICATION horizon over which the selection is spread, in days. The collection window
-  # (synthesis_window_days) says what we discovered recently; this horizon says how deep
-  # into the news we want to see a trend settle in. Six weeks: wide enough
-  # for an underlying movement to take shape, bounded enough that a year-old post,
-  # dragged along by a poorly maintained RSS feed, does not claim a slot all by itself.
-  synthesis_content_days: 42
 
 # Counter-review of the digest by a frontier model — DISABLED by default.
 #
