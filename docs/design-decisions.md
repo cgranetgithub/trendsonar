@@ -56,8 +56,8 @@ it costs more or produces less: raising `pipeline.min_sources_per_trend`, adding
 complementary searches, removing a section rather than filling it weakly.
 
 **Consequences.** This rule overrides every other decision. It is why the `grounding` node
-exists (decision 2), why the synthesis refuses to run on fewer than
-`min_articles_for_synthesis` articles, and why most of the decisions below remove material
+exists (decision 2), why the digest develops only the trends the counting found
+(decision 21), and why most of the decisions below remove material
 rather than add it. Digests are shorter and sometimes empty, by design.
 
 ## 2. Grounding: count independent sources per section, flag but never censor

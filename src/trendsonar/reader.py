@@ -77,14 +77,17 @@ def validate_reader(brief, where: Path) -> list[str]:
             problems.append(f"{where}: `{key}` must be a non-empty list of strings — {what}")
         elif kind == "angles" and (not isinstance(value, list) or not all(
                 isinstance(a, dict) and isinstance(a.get("title"), str) and a["title"].strip()
-                and isinstance(a.get("description", ""), str) for a in value)):
+                and isinstance(a.get("description", ""), str)
+                # a typo such as `descripton` would silently drop the description
+                and set(a) <= {"title", "description"} for a in value)):
             problems.append(f"{where}: `{key}` must be a list of {{title, description}} — "
                             f"{what}")
         elif kind == "number" and (isinstance(value, bool) or not isinstance(value, (int, float))
                                    or not 0 <= value <= 10):
             problems.append(f"{where}: `{key}` must be a number between 0 and 10, "
                             f"got {value!r}")
-    unknown = sorted(set(brief) - set(FIELDS))
+    # str() so a YAML key such as `2026:` (an int) is reported, not a TypeError
+    unknown = sorted(str(k) for k in set(brief) - set(FIELDS))
     if unknown:
         problems.append(f"{where}: unknown key(s) {', '.join(unknown)} "
                         f"(known: {', '.join(FIELDS)})")

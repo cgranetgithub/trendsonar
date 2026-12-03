@@ -1,6 +1,7 @@
 """
-The `trend_digest` node (feature `trends`): the digest of a profile whose trends are decided
-by COUNTING (trendsonar/trends.py) and written with the profile's OWN editorial line.
+The `trend_digest` node, the only writer since 2026-12-03: the digest of a profile whose
+trends are decided by COUNTING (trendsonar/trends.py), written with the synthesis prompt the
+package builds from the profile's reader brief (trendsonar/reader.py).
 
 History, all measured on 2026-12-01:
   1. The classic synthesis gets 50 extractive briefs of 900 characters and finds the trends
@@ -25,8 +26,8 @@ History, all measured on 2026-12-01:
      the last of the largest signal group) until the estimate leaves room for the thinking
      and the answer. The business-profile mock-up exceeded 32K and came back empty before.
 
-The output keeps the contract of `synthesize`: grounding, accounts, audit and send are
-unchanged.
+The output (digest_md, digest_html, corpus, prompt_context, synthesis_instructions,
+report_path) is what grounding, accounts, audit and send read.
 """
 
 import datetime as dt
@@ -176,7 +177,7 @@ How to use them:
 - Write an ANALYSIS: the thesis, the evidence that supports it (each fact with its [N]), what
   distinguishes it from a coincidence, and what it concretely changes for the reader. Do not
   walk through the articles one by one and do not list who said what.
-- The other articles below serve the other sections (the angles).
+- The other articles below serve the other sections of the digest.
 - Each article is given as a SUMMARY written from its full text, often followed by passages
   copied word for word from the article. Rely on what they say, including their caveats and
   conditions; do not attribute to an article what they do not say. Put quotation marks only

@@ -98,3 +98,16 @@ def test_validation_of_kinds(tmp_path):
     where.write_text("reader: [unclosed\n")
     problems = []
     assert reader.load_reader(where, problems) == {} and "cannot be read" in problems[0]
+
+
+def test_validation_reports_odd_keys_instead_of_crashing(tmp_path):
+    """A YAML key like `2026:` is an int: it must be reported, not raise a TypeError."""
+    problems = reader.validate_reader({**READER, 2026: "x"}, tmp_path / "r.yaml")
+    assert any("unknown key(s) 2026" in p for p in problems)
+
+
+def test_a_typo_in_an_angle_is_reported():
+    """`descripton` would otherwise pass and the description would be silently lost."""
+    brief = {**READER, "angles": [{"title": "A", "descripton": "lost"}]}
+    assert any("`angles` must be a list of {title, description}" in p
+               for p in reader.validate_reader(brief, Path("r.yaml")))

@@ -180,22 +180,17 @@ Next steps:
 - Optional: an SMTP account for email delivery, a local SearXNG instance for complementary
   search, Claude Code or an Anthropic API key for the audit.
 
-## Example profiles
+## Profiles
 
-Three example profiles ship with the package (`src/trendsonar/examples/config/profiles/`) and
-are copied by `trendsonar init`:
-
-| Profile | Theme | Sources |
-|---|---|---|
-| `security` | CVE, CERT-FR, threat intel, application security | 15 feeds + 4 search queries |
-| `general-ai` | General AI, research, strategy & economics | 29 feeds + 5 search queries |
-| `local-ai` | Local inference, open-weight model releases, measurements on a single GPU | 17 feeds + 4 search queries |
-
-A profile's `sources.yaml` is a hand-curated list of RSS feeds, plus a few search queries used
-only when SearXNG search is enabled. Nothing is generated from the prompts: the prompts decide
-how collected articles are scored and written up, the feeds decide what is collected. The
-digest language is set by `digest.language` (English in the examples) and can be overridden per
-profile. How to build your own: [docs/writing-a-profile.md](docs/writing-a-profile.md).
+No profile ships with the package: a profile is written for its reader, and one written for
+someone else gives digests tuned for someone else. A profile is a folder of three files:
+`profile.yaml` (name, language, optional features, email), `sources.yaml` (a hand-curated
+list of RSS feeds, plus a few search queries used only when SearXNG search is enabled) and
+`reader.yaml` (who reads, what counts for them, what is noise, what they look for in an
+article). The feeds decide what is collected; the reader brief decides how it is scored,
+summarised and written up. The digest language is set by `digest.language` (English in the
+example settings) and can be overridden per profile. How to write one:
+[docs/writing-a-profile.md](docs/writing-a-profile.md).
 
 ## Commands
 

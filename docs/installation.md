@@ -133,20 +133,19 @@ If you changed the models in `settings.yaml`, pull those instead.
 
 ```bash
 trendsonar check                      # every profile
-trendsonar check --profile security   # one profile
+trendsonar check --profile my-watch   # one profile
 ```
 
 `check` runs the same validation as a real run, plus the SMTP credentials (when
 `delivery.method` is `smtp`) and one attempt, without waiting, to reach Ollama and find the
-two models. Example output on a fresh configuration with Ollama stopped:
+two models. Example output with one profile written and Ollama stopped (on a fresh
+configuration with no profile yet, `check` says so and exits 1):
 
 ```
 Configuration: /home/you/.config/trendsonar (XDG)
 Data:          /home/you/.local/share/trendsonar
 Credentials:   /home/you/.config/trendsonar/.env (absent)
-✅ general-ai: 29 feeds, features: none
-✅ local-ai: 17 feeds, features: model_rankings, machine_inventory
-✅ security: 15 feeds, features: none
+✅ my-watch: 12 feeds, features: none
 ❌ ollama: unreachable at http://localhost:11434 — [Errno 111] Connection refused
 ❌ configuration not ready
 ```
@@ -389,7 +388,8 @@ If you set up SearXNG, see its README for its unit and container.
 | `invalid configuration:` followed by a list; exit code 2, no email | `ConfigError`: each line names a file and a key. Fix them and run `trendsonar check`. An unknown profile name also exits with 2 and lists the profiles found. |
 | `send` line `delivery failed (…)` with an SMTP authentication error, not retried | The SMTP server refused the credentials. For Gmail, generate a new App Password and put it in `.env`. |
 | `❌ delivery smtp: environment variable(s) not set` | `.env` missing, in the wrong folder, or incomplete. The `Credentials:` line of `check` shows where it is expected. |
-| Digest says "Not enough corpus to identify convergences"; run log `insufficient corpus (N < 5)` | Fewer than `pipeline.min_articles_for_synthesis` articles passed the filter over the window. Normal on the first runs. Otherwise read the `collect` and `filter` lines of the run log: dead feeds, a filter error, or a `filter.threshold` too strict. |
+| `trend_digest` line `no article read in full in two weeks · no digest` | Nothing passed the filter recently. Normal on the first runs. Otherwise read the `collect` and `filter` lines of the run log: dead feeds, a filter error, or a `threshold` in `reader.yaml` too strict. |
+| `invalid configuration:` naming `prompts.yaml`, or `unknown feature 'trends'` | A profile written before 2026-12-03. Describe its reader in `reader.yaml` (see [writing-a-profile.md](writing-a-profile.md)), delete `prompts.yaml`, and remove `trends` from `features`. |
 | Run log `N refused (non-public address)` on the `read` line | The full-text reader only fetches public addresses. On machines whose DNS returns private addresses for public sites (some VPNs and transparent proxies) or that reach the web only through a proxy, full-text reading does not work; those articles are not scored and are retried on the next run. Since every article must be read before it is scored, such a machine collects nothing. |
 | `collect` line shows `failed: <source>` or `no entries: <source>` | The feed is dead, moved or blocks the request. Repair or remove it in `sources.yaml` (see [writing-a-profile.md](writing-a-profile.md)). |
 | `search unavailable (…)` | SearXNG is not running at `search.base_url`. The run continued on the RSS feeds. |

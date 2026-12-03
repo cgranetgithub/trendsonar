@@ -169,8 +169,8 @@ def _trend_steps(filter_model: str, writer_model: str, summary_focus: str = "") 
   predicts; a RISE is a family whose share of active sources grew over the last 4 weeks.
   The numbers and weekly curves in the box above the text are written by this program, not
   by a model. A week without signal is a correct outcome.
-- Writing: ONE call to {writer_model} (local, thinking on, 32K context) with the watch's own
-  synthesis instructions (shown below). It receives the counted signals as the trends to
+- Writing: ONE call to {writer_model} (local, thinking on, 32K context) with synthesis
+  instructions built by the package from the watch's reader brief (shown below). It receives the counted signals as the trends to
   build on (it may decline one that is a single event covered by several outlets), and each
   article as a SUMMARY that {filter_model} wrote from the full text: 700-1,000 characters of
   prose, then 3-6 passages kept only if found word for word in the article.{focus}
@@ -187,15 +187,15 @@ def _format_corpus(corpus: list) -> str:
 
     Each article carries its full text (capped at MAX_FULL_TEXT_CHARS) when the read node
     could read it, otherwise its RSS summary — and the block SAYS which one it is. The
-    synthesis was given the same distinction (brief vs "article NOT read"): the judge must
+    writer was given the same distinction (summary vs "article NOT read"): the judge must
     know that an unread article could only be cited for what its summary says, or it will
     blame the digest for not knowing what was behind a paywall.
 
-    "Read" follows the synthesis's rule exactly (`_format_articles` in synthesize.py): an
-    article counts as read when it has a BRIEF, because the brief is what the synthesis got.
-    Having a full text is not enough: if the light model fails while writing briefs, the
-    remaining downloaded articles keep their full text but get no brief, and the synthesis
-    only sees their summary. Labelling those "read in full" would make the judge blame the
+    "Read" follows the writer's rule exactly (`_format_articles` in synthesize.py): an
+    article counts as read when it has a `brief` — the key under which trend_digest stores the
+    summary it wrote from the full text (the classic `brief` node, removed on 2026-12-03,
+    stored its extractive excerpt there). Having a full text is not enough: an article whose
+    summary was not given would only be known to the writer by its RSS summary. Labelling those "read in full" would make the judge blame the
     digest for facts it was never given (found by the independent review, 2026-11-27).
     """
     blocks = []
@@ -630,7 +630,7 @@ _AMBER_LIGHT  = "#f8f4ea"
 
 
 def _bar(rating: float | None, width: int = 14) -> str:
-    """Monospace progress bar for a rating out of 10 (same spirit as _progress_bar)."""
+    """Monospace progress bar for a rating out of 10."""
     if rating is None:
         return "—"
     filled = round((rating / 10) * width)

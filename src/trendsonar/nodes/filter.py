@@ -229,7 +229,7 @@ def make_filter_node(profile: dict):
 
     llm = make_filter_llm(settings)
     threshold = reader.threshold(brief)               # minimum score to pass the filter
-    max_out = settings["pipeline"]["max_articles_for_synthesis"]  # max number sent to the synthesis LLM
+    max_out = settings["pipeline"]["max_articles_for_synthesis"]  # cap of the run's kept articles passed on ("kept today")
     domain, too_broad = theme_scope(profile)
     families = profile.get("families")
 

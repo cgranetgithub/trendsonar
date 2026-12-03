@@ -1,6 +1,6 @@
 """
 What every digest shares, whatever writes it: language, the memory of previous digests,
-the article formatting the writer reads, the machine inventory, token statistics, the
+the article formatting the writer reads, the machine inventory, the
 Markdown-to-HTML rendering of the email, and where reports are archived.
 
 Until 2026-12-03 this module also held the classic `synthesize` node (a 50-article selection
@@ -12,7 +12,6 @@ because its helpers are imported across the package.
 
 import html
 import re
-import subprocess
 
 import httpx
 from pathlib import Path
@@ -213,53 +212,6 @@ def _format_articles(articles: list) -> str:
 
 # ── Token & hardware stats ───────────────────────────────────────────────────
 
-def _extract_token_stats(response, num_ctx: int) -> dict:
-    """
-    Extract the token metrics from response_metadata (filled in automatically by Ollama
-    after each call).
-
-    Key points:
-    - prompt_eval_count  : tokens of the prompt sent (articles + instructions)
-    - eval_count         : GENERATED tokens = thinking + answer (Ollama mixes them)
-    - Thinking is not separated by langchain-ollama: it is estimated by subtraction
-      (eval_count − approximate length of the textual answer)
-    - The speeds (tok/s) reveal whether the KV cache fits in VRAM or spills into RAM:
-      VRAM → 20-40 tok/s, RAM overflow → 2-8 tok/s
-    """
-    meta = getattr(response, 'response_metadata', {}) or {}
-
-    # `or 0`, not a default: a key present with a None value (seen with an Ollama-compatible
-    # server, independent review of 2026-11-28) made `None > 0` raise after the digest was
-    # written, outside the node's try — the whole run was lost for a statistics table.
-    tokens_in  = meta.get('prompt_eval_count') or 0
-    tokens_out = meta.get('eval_count') or 0        # thinking + answer mixed
-
-    # Estimate of the net answer tokens: len(content) / ~4 chars per token
-    response_tokens_approx = max(0, len(response.content or '') // 4)
-    thinking_tokens_approx = max(0, tokens_out - response_tokens_approx)
-
-    prompt_dur_ns = meta.get('prompt_eval_duration') or 0
-    eval_dur_ns   = meta.get('eval_duration') or 0
-    # prefill = parallel reading of the prompt on the GPU → always fast (~500-2000 tok/s)
-    prefill_tps = round(tokens_in  / (prompt_dur_ns / 1e9)) if prompt_dur_ns > 0 else 0
-    # generation = sequential token-by-token decoding → sensitive to the KV cache location
-    gen_tps     = round(tokens_out / (eval_dur_ns   / 1e9)) if eval_dur_ns   > 0 else 0
-
-    tokens_total = tokens_in + tokens_out
-
-    return {
-        'tokens_in':       tokens_in,
-        'tokens_out':      tokens_out,              # thinking + answer
-        'tokens_thinking': thinking_tokens_approx,  # estimate
-        'tokens_response': response_tokens_approx,  # estimate
-        'tokens_total':    tokens_total,
-        'num_ctx':         num_ctx,
-        'ctx_pct':         round(tokens_total / num_ctx * 100, 1) if num_ctx else 0,
-        'prefill_tps':     prefill_tps,
-        'gen_tps':         gen_tps,
-    }
-
-
 def _local_inventory(settings: dict) -> str:
     """
     Describe what REALLY runs on the machine: the models installed in Ollama, and those the
@@ -339,58 +291,6 @@ def _local_inventory(settings: dict) -> str:
         f"- Filtering model: {filt}\n"
     )
 
-
-def _get_hardware_snapshot() -> dict:
-    """
-    Capture a snapshot of the hardware resources right after the LLM call
-    (when the GPU/RAM load is at its maximum):
-    - GPU: VRAM used/free/total + utilization rate (nvidia-smi)
-    - System RAM, swap, CPU (psutil)
-
-    Returns an empty dict on error so as not to block the pipeline.
-    """
-    stats = {}
-
-    # GPU via nvidia-smi — name + memory + utilization
-    try:
-        out = subprocess.run(
-            ['nvidia-smi',
-             '--query-gpu=name,memory.used,memory.free,memory.total,utilization.gpu',
-             '--format=csv,noheader,nounits'],
-            capture_output=True, text=True, timeout=5
-        ).stdout.strip()
-        # format: "NVIDIA GeForce RTX 3090 Ti, 20000, 4000, 24564, 12"
-        # the name may contain commas, so we split from the end
-        parts = out.rsplit(',', 4)
-        stats.update({
-            'gpu_name':      parts[0].strip(),
-            'vram_used_mb':  int(parts[1].strip()),
-            'vram_free_mb':  int(parts[2].strip()),
-            'vram_total_mb': int(parts[3].strip()),
-            'gpu_util_pct':  int(parts[4].strip()),
-        })
-    except Exception:
-        pass
-
-    # RAM, swap and CPU via psutil
-    try:
-        import psutil
-        vm = psutil.virtual_memory()
-        sw = psutil.swap_memory()
-        stats.update({
-            'ram_used_gb':  vm.used   / 1024**3,
-            'ram_total_gb': vm.total  / 1024**3,
-            'ram_pct':      vm.percent,
-            'swap_used_gb': sw.used   / 1024**3,
-            'cpu_pct':      psutil.cpu_percent(interval=0.5),
-        })
-    except Exception:
-        pass
-
-    return stats
-
-
-# ── HTML rendering ────────────────────────────────────────────────────────────────
 
 def _render_html(digest_md: str, run_date: str, article_count: int, profile_name: str,
                  lang: str = "en", display_name: str | None = None) -> str:
@@ -569,208 +469,6 @@ def _parse_tables(text: str) -> str:
             result.append(lines[i])
             i += 1
     return "\n".join(result)
-
-
-def _progress_bar(pct: float, width: int = 14) -> str:
-    """
-    Inline Unicode progress bar for emails.
-    Uses █ (full) and ░ (empty) blocks, readable in any mail client.
-    """
-    filled = round(max(0.0, min(100.0, pct)) / 100 * width)
-    return (
-        f'<span style="font-family:monospace;letter-spacing:1px;color:#666">'
-        f'{"█" * filled}{"░" * (width - filled)}'
-        f'</span>'
-    )
-
-
-def _render_stats_section(
-    token_stats: dict, hw_stats: dict, source_stats: dict, model: str, num_ctx: int
-) -> str:
-    """
-    Generate the HTML "Hardware & token stats" section added at the bottom of each digest.
-
-    Designed to be educational: each line explains what the metric measures and what it
-    reveals about how local AI works (VRAM, KV cache, thinking, generation speed...).
-
-    100% inline styles (Gmail compatibility).
-    """
-    if not token_stats and not hw_stats:
-        return ""
-
-    ts   = "border-collapse:collapse;width:100%;margin:8px 0;font-size:0.82em;"
-    th_s = ("background:#1a3a1a;color:#8fcc8f;padding:7px 10px;text-align:left;"
-            "border:1px solid #2a5a2a;font-weight:600;font-size:0.88em;")
-    td_k = ("padding:6px 10px;border:1px solid #e0f0e0;color:#444;"
-            "white-space:nowrap;width:190px;font-weight:500;")
-    td_v = "padding:6px 10px;border:1px solid #e0f0e0;color:#111;font-family:monospace;"
-    td_c = "padding:6px 10px;border:1px solid #e0f0e0;color:#888;font-size:0.88em;"
-
-    def row(key, val, comment=""):
-        return (
-            f"<tr>"
-            f"<td style='{td_k}'>{key}</td>"
-            f"<td style='{td_v}'>{val}</td>"
-            f"<td style='{td_c}'>{comment}</td>"
-            f"</tr>"
-        )
-
-    def section_header(title):
-        return f"<tr><th colspan='3' style='{th_s}'>{title}</th></tr>"
-
-    rows = []
-
-    # ── Source: raw size of the articles sent ────────────────────────────
-    if source_stats:
-        rows.append(section_header("📰 Articles sent to the LLM"))
-        rows.append(row(
-            "Number of articles",
-            f"{source_stats['n_articles']}",
-            "articles kept after scoring — not all the collected articles"
-        ))
-        rows.append(row(
-            "Total articles size",
-            f"{source_stats['total_chars']:,} chars",
-            "title + brief (full text) or RSS summary of each article kept"
-        ))
-        rows.append(row(
-            "Full prompt sent",
-            f"{source_stats['prompt_total_chars']:,} chars",
-            "articles + system instructions sent to the LLM"
-        ))
-
-    # ── Tokens ────────────────────────────────────────────────────────────────
-    if token_stats:
-        rows.append(section_header("🔢 Tokens"))
-        rows.append(row(
-            "Prompt (input)",
-            f"{token_stats['tokens_in']:,} tokens",
-            "articles + instructions sent to the model"
-        ))
-        rows.append(row(
-            "Thinking (estimated)",
-            f"~{token_stats['tokens_thinking']:,} tokens",
-            "qwen3 internal reasoning — not shown in the digest, but counts in GPU costs"
-        ))
-        rows.append(row(
-            "Answer (estimated)",
-            f"~{token_stats['tokens_response']:,} tokens",
-            "the digest as written — what you receive"
-        ))
-        rows.append(row(
-            "Total generated",
-            f"{token_stats['tokens_out']:,} tokens",
-            "thinking + answer (Ollama counts them together in eval_count)"
-        ))
-        ctx_bar = _progress_bar(token_stats['ctx_pct'])
-        rows.append(row(
-            "Context used",
-            f"{token_stats['tokens_total']:,}&nbsp;/&nbsp;{token_stats['num_ctx']:,} "
-            f"&nbsp;({token_stats['ctx_pct']}%)&nbsp; {ctx_bar}",
-            "input + output over the configured window — if 100% → context exhausted → empty answer"
-        ))
-        # Speed diagnosis: reliable indicator of where the KV cache lives
-        # (more reliable than the VRAM % which varies with the model size)
-        gen = token_stats['gen_tps']
-        if gen < 10:
-            speed_note = "⚠️ slow — KV cache probably spilled into RAM"
-        elif gen < 18:
-            speed_note = "OK — KV cache in VRAM (normal for a 27B)"
-        else:
-            speed_note = "fast — KV cache well in VRAM ✓"
-        rows.append(row(
-            "Generation speed",
-            f"{gen:,} tok/s",
-            f"{speed_note} · <10 tok/s = KV cache in RAM, >10 = in VRAM"
-        ))
-        rows.append(row(
-            "Prefill speed",
-            f"{token_stats['prefill_tps']:,} tok/s",
-            "prompt reading — GPU-parallelized, always fast (500-2000 tok/s)"
-        ))
-
-    # ── GPU ───────────────────────────────────────────────────────────────────
-    if hw_stats.get('vram_total_mb'):
-        gpu_label = hw_stats.get('gpu_name', 'GPU')
-        rows.append(section_header(f"🖥️ {gpu_label}"))
-        vram_pct = round(hw_stats['vram_used_mb'] / hw_stats['vram_total_mb'] * 100, 1)
-        vram_bar = _progress_bar(vram_pct)
-        rows.append(row(
-            "VRAM used",
-            f"{hw_stats['vram_used_mb']:,}&nbsp;/&nbsp;{hw_stats['vram_total_mb']:,} MB "
-            f"&nbsp;({vram_pct}%)&nbsp; {vram_bar}",
-            "model + KV cache + Ollama overhead"
-        ))
-        rows.append(row(
-            "GPU utilization",
-            f"{hw_stats['gpu_util_pct']}%",
-            "low during sequential decoding, peak during prefill"
-        ))
-        # KV cache diagnosis based on the measured generation speed.
-        # The VRAM % alone is misleading: a heavy model naturally occupies 80%+ even in VRAM.
-        gen = token_stats.get('gen_tps', 0)
-        if gen > 0 and gen < 10:
-            kv_note = "⚠️ probable spill into RAM (speed < 10 tok/s)"
-        else:
-            kv_note = "in VRAM ✓"
-        rows.append(row(
-            "KV cache",
-            kv_note,
-            f"num_ctx = {num_ctx:,} tokens allocated when the model is loaded"
-        ))
-
-    # ── System RAM ───────────────────────────────────────────────────────────
-    if hw_stats.get('ram_total_gb'):
-        rows.append(section_header("💾 System RAM"))
-        ram_bar = _progress_bar(hw_stats['ram_pct'])
-        rows.append(row(
-            "RAM used",
-            f"{hw_stats['ram_used_gb']:.1f}&nbsp;/&nbsp;{hw_stats['ram_total_gb']:.1f} GB "
-            f"&nbsp;({hw_stats['ram_pct']}%)&nbsp; {ram_bar}",
-            "if VRAM is saturated, the KV cache spills here — slow but functional"
-        ))
-        swap_gb = hw_stats.get('swap_used_gb', 0)
-        if swap_gb > 0.05:
-            swap_val  = f"{swap_gb:.2f} GB"
-            swap_note = "⚠️ disk swap in use — very slow, to be avoided"
-        else:
-            swap_val  = "0 GB"
-            swap_note = "no disk access ✓"
-        rows.append(row("Swap (disk)", swap_val, swap_note))
-        rows.append(row(
-            "CPU",
-            f"{hw_stats['cpu_pct']}%",
-            "high if the KV cache is offloaded out of VRAM (the CPU then handles the overflow layers)"
-        ))
-
-    # ── Model ────────────────────────────────────────────────────────────────
-    rows.append(section_header("🤖 Synthesis model"))
-    rows.append(row(
-        "Model",
-        model,
-        "LLM used to write this digest"
-    ))
-    rows.append(row(
-        "Context window",
-        f"{num_ctx:,} tokens",
-        "configured max input+output — the KV cache is allocated at this size at startup"
-    ))
-
-    header = (
-        f"<thead><tr>"
-        f"<th style='{th_s}'>Metric</th>"
-        f"<th style='{th_s}'>Value</th>"
-        f"<th style='{th_s}'>What it measures</th>"
-        f"</tr></thead>"
-    )
-
-    return (
-        f"<div style='margin-top:40px;border-top:1px solid #c0ddc0;padding-top:16px'>"
-        f"<h3 style='color:#2a7a2a;font-size:0.85em;font-weight:600;"
-        f"margin:0 0 8px;letter-spacing:0.05em'>📊 HARDWARE &amp; TOKEN STATS</h3>"
-        f"<table style='{ts}'>{header}<tbody>{''.join(rows)}</tbody></table>"
-        f"</div>"
-    )
 
 
 def _render_sources(articles: list[Article]) -> str:

@@ -81,16 +81,3 @@ class TestHeader:
     def test_display_name_is_escaped(self):
         out = _render_html("x", "2026-10-07", 3, "p", display_name="<b>R&D</b>")
         assert "&lt;b&gt;R&amp;D&lt;/b&gt; Watch" in out and "<b>R&D" not in out
-
-
-class TestTokenStats:
-    def test_none_metadata_values_do_not_raise(self):
-        """An Ollama-compatible server sent the keys with None: the run used to crash."""
-        from types import SimpleNamespace
-
-        from trendsonar.nodes.synthesize import _extract_token_stats
-        resp = SimpleNamespace(content="digest", response_metadata={
-            "prompt_eval_count": None, "eval_count": None,
-            "prompt_eval_duration": None, "eval_duration": None})
-        stats = _extract_token_stats(resp, 32768)
-        assert stats["gen_tps"] == 0 and stats["tokens_total"] == 0
