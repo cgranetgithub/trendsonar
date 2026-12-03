@@ -336,3 +336,37 @@ within the noise described above. **A is kept on the targeted check, not on the 
   fact, scores and speeds confused) and one summary omission (DaisyRose's lineage). Not
   confirmed on the GPU yet: per the maintainer's plan, qwen comes back once the Haiku
   iterations reach a good level.
+
+## Reader brief (2026-12-03) — non-regression of moving the prompts into the package
+
+**Question.** Decision 22 replaced each profile's `prompts.yaml` by a reader brief
+(`reader.yaml`) from which the package builds every prompt, and removed the classic writer.
+Does a brief equivalent to the local-ai `prompts.yaml` of the "A focus" runs above give the
+same digests? Not an attempt to raise the score: a check that nothing was lost in the move.
+
+Same protocol as above (Haiku 5.5 for every call, `local-ai`, copies of the same sandbox,
+`--dry-run --no-collect`, summary cache cleared, judge Opus 5.5). The brief is
+`tests/fixtures/reader-local-ai.yaml`, written by hand from the live prompts: same reader,
+signals, noise, focus, implication, tone, seven angles and coverage; the `trends` feature
+dropped from `profile.yaml` (the trend digest is now the only writer).
+
+| Run | Overall | Grounding | Over-interp. | Repr. | Diversity | Neutrality | Summary-stage defects | High defects | Five-model facts in the summary | In the digest |
+|---|---|---|---|---|---|---|---|---|---|---|
+| A focus 1 | 6 | 6 | 8 | 7 | 7 | 8 | 2 | 2 | Q2_0, 7.67, Ollama | Q2_0, Ollama |
+| A focus 2 | 6 | 7 | 6 | 5 | 5 | 8 | 2 | 1 | Q2_0, 7.67, 12.7, Ollama | Q2_0, Ollama |
+| A focus 3 | 7 | 8 | 9 | 5 | 6 | 9 | 1 | 0 | Q2_0, 7.67, 12.7, Ollama | Q2_0, Ollama |
+| brief 1 | 6 | 7 | 5 | 4 | 5 | 7 | 2 | 1 | Q2_0, 7.67, 12.7, Ollama | Ollama |
+| brief 2 | 6 | 6 | 8 | 6 | 6 | 6 | 3 | 1 | Q2_0, 7.67, 12.7, Ollama | Q2_0, Ollama |
+| brief 3 | 7 | 7 | 8 | 6 | 6 | 8 | 1 | 1 | Q2_0, 7.67, 12.7, Ollama | Ollama |
+
+Means: overall **6.33 both**; summary-stage defects A 1.67, brief 2.0; high-severity defects
+A 1.0, brief 1.0. Every brief run summarised the same 12 articles with no figure foreign to
+the article, and all three summaries of the five-model test keep the four facts the focus
+asks for (A: 2 of 3 complete). **No regression: kept.**
+
+- The digests mention the Q2_0 file under Ollama in 1 brief run out of 3 against 3 of 3 for
+  A — the summaries carry it every time, so the loss is at the writer stage. Three runs are
+  within the run-to-run noise described above; to watch in the next measurements, not acted
+  on.
+- The audits' remaining defects are the same kind as A's: a warning or a measurement
+  re-labelled by the writer ("unverified scores"), DaisyRose's lineage dropped by one summary.
