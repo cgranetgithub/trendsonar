@@ -4,9 +4,20 @@ A profile is one watch theme: a folder of `<configuration>/profiles/` (by defaul
 `~/.config/trendsonar/profiles/`) holding `profile.yaml`, `sources.yaml` and `reader.yaml`.
 `reader.yaml` describes the reader — who they are, what counts for them, what is noise — and
 the code builds every prompt from it: the rules of the digest (underlying trends, structure,
-rigor) live in the package, so they improve with it. This tutorial builds a profile by hand;
-an interactive `trendsonar configure` that interviews you is planned. Every key is described
-in [configuration.md](configuration.md).
+rigor) live in the package, so they improve with it.
+
+**The quick way: `trendsonar configure`.** An interview, in the language of your digest,
+writes `reader.yaml` and `profile.yaml` for you. You say what you want to follow; each round
+the tool shows how precise the description is (out of 10, from six parts: who you are, where
+the subject stops, what counts as news, what you do not want, what you look for in an article,
+the question a trend must answer) and asks about the weakest part, with concrete options from
+your domain. It warns when a subject is too narrow to ever show a trend. When the description
+is precise enough, it shows the brief; you accept it or say what to change. An empty line
+stops at any time. `trendsonar configure --profile NAME` refines an existing profile (the
+previous brief is kept as `reader.yaml.bak`). The feeds (step 2) are still yours to add.
+
+This tutorial builds a profile by hand, and explains what each key does — read it to edit
+what `configure` wrote. Every key is described in [configuration.md](configuration.md).
 
 ## The rule behind every choice
 

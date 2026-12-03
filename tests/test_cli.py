@@ -55,7 +55,7 @@ class TestInit:
         assert paths.settings_file.is_file() and paths.data_dir.is_dir()
         assert not list(paths.config_dir.rglob("__pycache__"))
         out = capsys.readouterr().out
-        assert "reader.yaml" in out and "trendsonar check" in out
+        assert "trendsonar configure" in out and "trendsonar check" in out
 
     def test_never_overwrites_an_existing_configuration(self, tmp_path, capsys):
         paths = resolve(tmp_path)

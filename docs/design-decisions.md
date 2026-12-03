@@ -659,7 +659,34 @@ with the maintainer, who chose to rewrite his own profiles rather than migrate t
 
 - An improvement to the prompts reaches every profile with an upgrade.
 - The brief is short and written in the reader's terms, which makes it something a tool can
-  ask for: `trendsonar configure`, an interview that builds the brief, is the next step.
+  ask for: `trendsonar configure` (decision 23) interviews the user to write it.
+
+## 23. The configurator scores precision per dimension and lets the code decide
+
+**Context.** A brief is only useful if it is precise, and its author cannot see that it is
+vague. The maintainer asked for a tool that challenges the description ("your request is 3 out
+of 10, 5, 7…") until it is precise enough, with questions that offer concrete options
+("fund raisings? new medical device approvals?").
+
+**Decision.** `trendsonar configure` runs one model call per round. It drafts the brief from
+what the user said, scores six dimensions 0-10 against one anchored rubric (reader, scope,
+signals, noise, focus, implication) and judges whether the subject is too narrow to show a
+trend. The code combines the scores (weighted mean, signals weighing most), decides when the
+brief is ready (mean ≥ 7, no dimension under 5, not too narrow) and picks the next question:
+widening a too-narrow subject first, then the largest weighted gap. Everything the user reads
+is in the digest language: English and French catalogs are built in, and any other language is
+translated once by the model, checked for lost placeholders and cached.
+
+**Consequences.**
+
+- A model asked for one overall grade drifts; six anchored judgments combined by code are
+  stable and say what is missing.
+- Measured on 2026-12-03 with the local qwen3.8:27b (about 12 s a round) and a simulated
+  reader: a vague first answer ("I want to follow AI") scored 2/10, rose to 7 then 8 in two
+  questions, and ended in a brief with concrete signals and exclusions. The first rubric gave
+  9/10 to a detailed first answer without asking anything; "be demanding" anchors were added.
+- The draft holds what the user said or accepted. The model still tends to propose an
+  implication the user never stated; it is shown in the draft before saving.
 - Removed with the `brief` node: the transition that read corpus rows collected before
   2026-11-30 and the re-cleaning of cached texts on every run. Rows never read in full are
   simply never given to the writer.

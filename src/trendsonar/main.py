@@ -395,8 +395,8 @@ def init(paths: Paths) -> int:
           f"   Data:     {paths.data_dir}\n"
           f"Next steps:\n"
           f"   1. ollama pull the models named in {paths.settings_file}\n"
-          f"   2. create a profile in {paths.profiles_dir}/<name>/: profile.yaml, sources.yaml\n"
-          f"      and reader.yaml (see docs/configuration.md)\n"
+          f"   2. trendsonar configure — an interview writes the profile's reader brief\n"
+          f"      (or write {paths.profiles_dir}/<name>/ by hand, see docs/writing-a-profile.md)\n"
           f"   3. trendsonar check, then trendsonar run --profile <name>   (the digest is\n"
           f"      written under {paths.data_dir / 'reports'})\n"
           f"   For email delivery: copy {target / '.env.example'} to {paths.dotenv}, fill it in,\n"
@@ -492,6 +492,13 @@ def build_parser() -> argparse.ArgumentParser:
                              help="Validate the configuration, credentials and Ollama")
     check_p.add_argument("--profile", help="Only this profile (default: all)")
 
+    configure_p = sub.add_parser(
+        "configure", parents=[home],
+        help="Interview that writes a profile's reader brief (reader.yaml)")
+    configure_p.add_argument("--profile", default=None,
+                             help="Refine this profile's brief (default: create a new profile)")
+    configure_p.add_argument("--llm", default=None, help=llm_help)
+
     sub.add_parser("init", parents=[home],
                    help="Create a configuration folder from the shipped examples")
 
@@ -537,6 +544,9 @@ def main(argv: list[str] | None = None):
         sys.exit(check([args.profile] if args.profile else [], paths))
     if args.command == "init":
         sys.exit(init(paths))
+    if args.command == "configure":
+        from trendsonar.configure import configure
+        sys.exit(configure(paths, profile_name=args.profile, llm_spec=args.llm))
     if args.command == "run":
         run(args.profile, force=args.force, dry_run=args.dry_run, paths=paths,
             llm=args.llm, no_collect=args.no_collect)
