@@ -211,7 +211,8 @@ def _format_articles(articles: list, start: int = 1) -> str:
         # feed summary, and the model is warned it knows nothing more.
         if a.get("background"):
             # a background document (trendsonar/context.py): context, never evidence
-            content = f"Background notes (page read in full): {a['brief']}"
+            content = (f"Background notes for the subject \"{a.get('subject', '')}\" "
+                       f"(page read in full): {a['brief']}")
         elif a.get("brief"):
             content = f"Brief (article read in full): {a['brief']}"
         else:

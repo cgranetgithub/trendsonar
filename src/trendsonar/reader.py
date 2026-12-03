@@ -243,8 +243,8 @@ THE LETTER
 
 Which subjects: the counted signals listed above, strongest first, AT MOST 3, often fewer.
 If there is no signal, or none rests on {{min_sources}} independent sources, the letter
-develops ONE subject: the strongest fact of the period, presented as the fact of the week —
-told with the same care, but WITHOUT any trend vocabulary.
+develops ONE subject: the fact of the week named above the articles — told with the same
+care, but WITHOUT any trend vocabulary.
 
 Each developed subject follows this movement (as flowing prose, not as labelled parts):
 1. THE FACT — what has just happened, who did it, in two or three sentences.

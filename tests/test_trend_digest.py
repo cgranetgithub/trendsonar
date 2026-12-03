@@ -529,3 +529,10 @@ def test_background_is_trimmed_before_the_articles(tmp_path, monkeypatch):
     kinds = [bool(a.get("background")) for a in out["corpus"]]
     assert kinds and not kinds[0] and kinds.count(False) >= 1
     assert kinds.count(True) < 6
+
+
+def test_a_weak_week_names_the_fact_of_the_week(tmp_path, monkeypatch):
+    _corpus(tmp_path, [("a", "S1", "2026-11-29"), ("other", "S9", "2026-11-25")])
+    out, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}])
+    synth = [p for p in llm.prompts if p.startswith("You write")][0]
+    assert "FACT OF THE WEEK" in synth and "] Title other" in synth.split("FACT OF THE WEEK")[1]

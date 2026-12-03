@@ -172,7 +172,7 @@ how many INDEPENDENT sources write about each subject (press releases excluded).
 printed in the dossier, under your text.
 
 {signals}
-
+{fact}
 How to use them:
 - The subjects your letter develops are THESE signals (strongest first). With no signal, or
   none resting on enough independent sources, follow the rule for a weak week: ONE fact of
@@ -183,8 +183,9 @@ How to use them:
   to the dossier.
 - The other articles below give the context of these subjects and the one-line items.
 - The BACKGROUND DOCUMENTS at the end were found by web search to give the context of this
-  week's subjects (what the object is, where it comes from, what happened before). Use them
-  for context only: they are NEVER evidence that a subject is a trend and never count among
+  week's subjects (what the object is, where it comes from, what happened before); each says
+  which subject it is for. When a developed subject has background documents, its context
+  paragraph draws on them, with their [N]. Use them for context only: they are NEVER evidence that a subject is a trend and never count among
   its sources. Cite them [N] like the articles when you use a fact from them.
 - Each article is given as a SUMMARY written from its full text, often followed by passages
   copied word for word from the article. Rely on what they say, including their caveats and
@@ -413,6 +414,7 @@ def make_trend_digest_node(profile: dict):
         # Background documents for the subjects the letter is likely to develop: real
         # pages found by search (trendsonar/context.py), never the model's memory
         t_ctx = time.monotonic()
+        fact = _context.fact_of_the_week(signals, groups, extra, min_sources)
         try:
             subjects = _context.pick_subjects(signals, groups, extra, min_sources,
                                               _context.settings_of(settings)["max_subjects"])
@@ -456,8 +458,14 @@ def make_trend_digest_node(profile: dict):
                                 "; NO ARTICLE READABLE — do not develop it, mention it in "
                                 "one line at most"))
             corpus.extend(a for a in extra if a not in corpus)
+            fact_line = ""
+            if fact is not None and fact in corpus:
+                fact_line = (f"FACT OF THE WEEK — no signal rests on {min_sources} independent "
+                             f"sources, so the letter develops THIS fact (chosen by the "
+                             f"program: the best-rated recent article): "
+                             f"[{corpus.index(fact) + 1}] {fact['title']}\n")
             articles_text = SIGNALS_BLOCK.format(
-                signals="\n".join(lines) or "(no signal this week)",
+                signals="\n".join(lines) or "(no signal this week)", fact=fact_line,
                 language=language) + _format_articles(corpus)
             if background:
                 # numbered after the articles: the letter cites them [N] like any article

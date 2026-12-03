@@ -115,6 +115,21 @@ def subject_key(label: str) -> str:
     return hashlib.sha256(" ".join(label.lower().split()).encode()).hexdigest()[:16]
 
 
+def fact_of_the_week(signals: list, groups: list, extra: list, min_sources: int) -> dict | None:
+    """
+    The article the letter tells as the fact of the week, or None when a signal rests on
+    `min_sources` independent sources. Chosen by the program — the best-rated recent article
+    outside the signals — so that the letter and its background are about the same thing
+    (the writer, left to choose, developed llama.cpp while the background was about another
+    subject: 2026-12-03 measurement). Pure function.
+    """
+    if any(g and s.get("label") and len({a.get("source") for a in g}) >= min_sources
+           for s, g in zip(signals, groups)):
+        return None
+    titled = [a for a in extra if a.get("title")]
+    return max(titled, key=lambda a: a.get("score") or 0) if titled else None
+
+
 def pick_subjects(signals: list, groups: list, extra: list, min_sources: int,
                   max_subjects: int) -> list[tuple[str, list]]:
     """
@@ -129,11 +144,8 @@ def pick_subjects(signals: list, groups: list, extra: list, min_sources: int,
         return subjects
     # A weak week: the letter develops ONE subject, the fact of the week, and must leave
     # the weak signals out — their background would invite it to fill them (review)
-    titled = [a for a in extra if a.get("title")]
-    if not titled:
-        return []
-    best = max(titled, key=lambda a: a.get("score") or 0)
-    return [(str(best["title"]), [best])]
+    best = fact_of_the_week(signals, groups, extra, min_sources)
+    return [(str(best["title"]), [best])] if best else []
 
 
 def parse_queries(answer: str, n: int) -> list[str]:
