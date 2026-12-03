@@ -67,7 +67,12 @@ infinitely better than a rich digest that embroiders.
 **A week without a trend is a legitimate result, not a failure.** It is the most frequent
 case in reality. Since 2026-12-03 (maintainer's choice) such a week still gets a letter: the
 strongest fact of the period, told as **the fact of the week**, with its context and why it
-matters — and without any trend vocabulary. What stays forbidden is calling it a trend. Only
+matters — and without any trend vocabulary. **The program chooses it**
+(`context.fact_of_the_week`): no signal counted at `min_sources_per_trend` → the theme with
+the most independent outlets over 14 days outside the signals (press releases excluded),
+its articles named to the writer. Left to choose, the writer developed a subject the
+background had not been searched for; the best-rated single article picked a model tested
+on other hardware while another was covered by four outlets. What stays forbidden is calling it a trend. Only
 when no article was read in full in 14 days does the email say "nothing salient".
 
 What is forbidden:
@@ -139,7 +144,8 @@ on 2026-12-02; until then the rule was absolute with the audit as its single exc
   that this digest was written by the cloud model. **A Claude run never touches the local
   history**: it reads and writes its own database and archive, `<profile>--<model>`
   (`Paths.data_suffix`), seeded on first use from the local database with everything a
-  model produced wiped (scores, themes, families, briefs, summaries, rankings, audits) —
+  model produced wiped (scores, themes, families, briefs, summaries, rankings, audits,
+  background notes) —
   then `backfill-themes --llm claude:<model>` redoes the history. The seed is built in a
   temp file and renamed (a half-wiped copy must never pass for a finished one); the archive
   is not copied (local headings would become Claude's memory); the seen state keeps only
@@ -186,7 +192,9 @@ RSS sources (+ SearXNG search if search.enabled)
     ↓ trends       — counts independent sources per theme and family, week by week;
                      spikes and rises → state["trends"] (pure Python, NO LLM)
     ↓ regulatory*  — verified regulatory deadlines, countdown (pure Python, NO LLM)
-    ↓ trend_digest — the counted signals + a summary (model_filter, cached) of each article
+    ↓ trend_digest — background pages found by search for each likely subject (context
+                     step, if search.enabled; notes by model_filter, cached 28 days);
+                     the counted signals + a summary (model_filter, cached) of each article
                      behind them and of a few other recent ones → ONE synthesis call
                      (model_synthesize) with the prompt built from reader.yaml
                      → a LETTER for a new reader + a DOSSIER (claims → articles,
@@ -252,6 +260,7 @@ src/trendsonar/     # The package (`trendsonar` command, `python -m trendsonar`)
   i18n.py          # Catalog validation, translate-once and cache (chrome + configure)
   sources.py       # Its sources step: proposals, search, feed discovery, sources.yaml
   validate.py      # Its check on real articles: filter scores, user disagreements
+  context.py       # Background pages found by search for the letter's subjects
   paths.py         # Where config, data and .env live: --home > TRENDSONAR_HOME > checkout > XDG
   graph.py         # Builds the LangGraph pipeline (StateGraph)
   state.py         # TypedDicts: Article, LogEntry, WatchState
@@ -667,6 +676,26 @@ say which source brings which angle, to flag weak sources in the text, to state 
 period), not from the model. The doctrine is unchanged; its justification moved out of the
 prose. A missing marker gives a letter-only email with a warning; a model that opens with
 the marker gets what follows shown as the letter.
+
+**Context comes from real pages, never the model's memory** (`trendsonar/context.py`,
+since 2026-12-03; the maintainer: "always real facts, searched on the Internet, not
+inventions"). Before writing, the likely subjects — the strongest signals, plus the
+best-scored recent article on a weak week — get 2 background queries each from the filter
+model, SearXNG answers in category `general` with no time range (reference pages, unlike
+the news search of `collect`, whose "general" results were judged SEO noise), the pages are
+read by `read_articles` (public addresses only) and noted by the filter model with
+verbatim-checked passages. Up to 3 documents per subject, cached in `background_docs` for
+`context.refresh_days` (28; a Claude run has its own database, hence its own cache). They
+join the corpus as `background: True`, numbered after the articles; **they are never
+evidence of a trend**: `_cited_sources` skips them, the writer and the audit are told so,
+rankings ignore them, nothing marks them seen or stores them in `articles_corpus`. Their
+figures are checked like an article's. Without search, or on any failure, the letter takes
+its context from the week's articles only. Review of 2026-12-03: when the prompt is too long
+the background goes first (trimming the articles first left a letter written from one web
+page), a corpus of background pages alone is never written from, an empty result is never
+cached (SearXNG down would have meant no background for 28 days), on a weak week only the
+fact of the week gets background (the weak signals must not be developed), press-release
+URLs are refused like in `collect`, and a bad `context:` setting falls back on the defaults.
 
 **Each section starts with a `## ` heading, and the letter has no global `# ` title.**
 The global title is specified nowhere and the model invented it: « Digest cybersécurité »

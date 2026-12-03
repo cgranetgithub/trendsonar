@@ -399,3 +399,27 @@ counter-views (run 1, fixed in the prompt for run 2), then an invented causal li
 licence clause read too broadly, a file size taken for VRAM (run 2). Run 1's audits also
 blamed reservations "removed" that were in the dossier, which the judge does not see yet
 (lot 3).
+
+## Background documents (2026-12-03) — context from pages found by search
+
+**Change.** The context step (design decision 27): background pages found by SearXNG for the
+letter's subjects, read in full and noted, cited for context, never counted as trend sources.
+Then the fact of the week chosen by the program (the most covered theme outside the signals)
+so that the letter and its background are about the same subject.
+
+**Protocol.** As above: `qwen3.8:27b`, dry-runs on copies of the two databases, Opus 5.5 audit.
+
+| Run | local-ai | Background | Letter subject | general-ai | Background |
+|---|---|---|---|---|---|
+| context, writer chooses the weak-week subject | 5 | 3 docs, unused | llama.cpp 1.1.0 | 4 | 9 docs, 1 cited |
+| + background labelled by subject, best-rated article as fact of the week | 4 | 3 docs, unused | Nemotron Bolt (best score) | 4 | 9 docs, cited for NIST's standards |
+| + weak week read from the count, fact = most covered theme | 4 | 3 docs, 1 cited | Inkling 2 Mini and Nemotron (5-6 outlets) | — | — |
+
+**Reading.** No audit change (4-5 throughout, the noise of one audit). What changed is what
+the maintainer asked for: general-ai's post-quantum section opens on "to place it: NIST
+finalised three post-quantum standards after eight years" from two background pages, and
+local-ai now writes about the subject the period actually covered, compared with the reader's
+own model. The audits keep blaming the local model's reasoning (a measurement taken out of
+its context, a vendor's 32 GB recommendation dropped, two figures merged) and **summaries
+without prose** ([1], [10], [11]: verbatim passages only, so figures without model names) —
+the next lever is the summary stage, not the letter's form.

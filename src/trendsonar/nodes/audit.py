@@ -179,6 +179,10 @@ def _trend_steps(filter_model: str, writer_model: str, summary_focus: str = "") 
   prose, then 3-6 passages kept only if found word for word in the article.{focus}
   The corpus below shows, per article, that summary and the full text: judge whether a
   defect comes from the summary or from the writing.
+- Context: before writing, background pages are searched for the likely subjects (SearXNG,
+  read in full, notes by {filter_model} with verbatim passages). They are marked BACKGROUND in
+  the corpus, numbered after the articles, citable for context; the grounding check never
+  counts them as sources of a trend.
 """
 
 
@@ -220,8 +224,10 @@ def _format_corpus(corpus: list) -> str:
         blocks.append(
             f"[{i}] {a.get('title', '')}\n"
             f"    Source: {a.get('source', '')} · published {(a.get('published') or '')[:10]} "
-            f"· local score {a.get('score', 0):.1f}/10\n"
-            f"{body}"
+            + ("· BACKGROUND page found by web search for context — never evidence of a "
+               "trend\n" if a.get("background")
+               else f"· local score {a.get('score') or 0:.1f}/10\n")
+            + f"{body}"
         )
     return "\n\n".join(blocks)
 
@@ -232,6 +238,8 @@ def _source_distribution(corpus: list) -> str:
     Gives the judge what it needs to measure diversity without counting itself.
     """
     counts: dict[str, int] = {}
+    # background pages (context step) are not sources of the digest's claims
+    corpus = [a for a in corpus if not a.get("background")]
     for a in corpus:
         s = a.get("source") or "unknown"
         counts[s] = counts.get(s, 0) + 1

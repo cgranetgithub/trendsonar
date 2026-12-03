@@ -192,7 +192,7 @@ def _publication_day(article: dict) -> str:
     return pub
 
 
-def _format_articles(articles: list) -> str:
+def _format_articles(articles: list, start: int = 1) -> str:
     """
     Format the corpus as structured text for the LLM prompt.
 
@@ -203,20 +203,26 @@ def _format_articles(articles: list) -> str:
     which a pattern can be told from a coincidence.
     """
     parts = []
-    for i, a in enumerate(articles, 1):
+    for i, a in enumerate(articles, start):
         # Fall back on collected_at: some RSS feeds do not date their entries
         date_str = _publication_day(a)
         date_note = f" | Published: {date_str}" if date_str else ""
         # The trend digest's summary of the full text (stored under `brief`); otherwise the
         # feed summary, and the model is warned it knows nothing more.
-        if a.get("brief"):
+        if a.get("background"):
+            # a background document (trendsonar/context.py): context, never evidence
+            content = (f"Background notes for the subject \"{a.get('subject', '')}\" "
+                       f"(page read in full): {a['brief']}")
+        elif a.get("brief"):
             content = f"Brief (article read in full): {a['brief']}"
         else:
             content = f"Feed summary (article NOT read): {(a.get('summary') or '')[:400]}"
         parts.append(
             f"[{i}] {a['title']}\n"
-            f"Source: {a['source']} | Score: "
-            f"{'?' if a.get('score') is None else format(a['score'], '.1f')}{date_note}\n"
+            f"Source: {a['source']} | "
+            + ("BACKGROUND" if a.get("background") else
+               f"Score: {'?' if a.get('score') is None else format(a['score'], '.1f')}")
+            + f"{date_note}\n"
             f"URL: {a['url']}\n"
             f"{content}\n"
         )
@@ -517,6 +523,9 @@ def _render_sources(articles: list[Article], t: dict | None = None) -> str:
         title = html.escape(a.get('title', '') or '')
         source = html.escape(a.get('source', '') or '')
         score = a.get('score', 0) or 0
+        # a background page (context step) has no filter score: it is labelled instead
+        rating = (html.escape(t["background_label"]) if a.get("background")
+                  else f"{score:.1f}/10")
         safe_url = html.escape(url, quote=True) if url.startswith(("http://", "https://")) else ""
         link = (f'<a href="{safe_url}" style="color:#0f3460;text-decoration:none">{title}</a>'
                 if safe_url else title)
@@ -524,7 +533,7 @@ def _render_sources(articles: list[Article], t: dict | None = None) -> str:
             f"<li style='{li_s}'>"
             f"<span style='{num_s}'>[{i}]</span> "
             f"{link} "
-            f"<span style='{src_s}'>— {source} · {score:.1f}/10</span>"
+            f"<span style='{src_s}'>— {source} · {rating}</span>"
             f"</li>"
         )
 

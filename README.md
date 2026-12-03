@@ -35,7 +35,7 @@ flowchart TD
     read --> filter["filter - LLM, one call per article<br/>score + ONE theme + press-release flag"]
     filter --> trends["trends - Python<br/>independent sources per theme and family,<br/>week by week: spikes and rises"]
     trends --> regulatory["regulatory - optional<br/>verified deadlines"]
-    regulatory --> trend_digest["trend_digest - LLM<br/>one synthesis for the profile's reader, built on<br/>the counted signals and article summaries"]
+    regulatory --> trend_digest["trend_digest - LLM<br/>background pages found by search for each subject,<br/>then one letter + its dossier, built on<br/>the counted signals and article summaries"]
     trend_digest --> grounding["grounding - Python<br/>sources and figures checked"]
     grounding --> accounts["accounts - optional<br/>signals on followed companies"]
     accounts --> audit["audit - optional, cloud<br/>frontier-model review"]
@@ -70,9 +70,11 @@ edge skips it.
   signals and on summaries of the articles behind them (written by the filter model from the
   full texts, steered by what the reader looks for). It answers with **a letter** — written
   for a new reader, publishable as is: for each subject the fact, its context, why it is a
-  trend, why it matters — and **a dossier** under it, for whoever checks: what each claim
-  rests on, how sure it is, what was set aside. The counts and weekly curves are written by
-  Python, in the dossier.
+  trend, why it matters — and **a dossier** under it. The context comes from **background
+  pages found by search** (SearXNG, read in full, noted with verified passages), never from
+  the model's memory; they are cited like articles but never count as sources of a trend.
+  The dossier is for whoever checks: what each claim rests on, how sure it is, what was set
+  aside. The counts and weekly curves are written by Python, in the dossier.
 
 **A profile describes its reader, not prompts.** Its `reader.yaml` says who reads, what
 counts for them, what is noise and what they look for in an article; the code builds the

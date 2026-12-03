@@ -489,3 +489,61 @@ def test_the_digest_memory_reads_only_the_letter_headings(tmp_path, monkeypatch)
     _run(tmp_path, monkeypatch, [SPIKE], llm=FakeLLM(reply=reply))
     trends = _previous_trends("p", "2026-12-09", reports_dir=tmp_path / "d" / "reports" / "p")
     assert trends == [("2026-12-01", "La thèse")]
+
+
+def test_background_documents_follow_the_articles(tmp_path, monkeypatch):
+    _corpus(tmp_path, [("a", "S1", "2026-11-29"), ("b", "S2", "2026-11-30"),
+                       ("c", "S3", "2026-11-30")])
+    doc = {"title": "Qwen - Wikipedia", "url": "https://en.wikipedia.org/wiki/Qwen",
+           "source": "wikipedia.org", "published": "", "full_text": "Qwen is made by Alibaba.",
+           "brief": "Qwen is a model family made by Alibaba.", "background": True,
+           "subject": "Agent identity", "id": "bg-1"}
+    seen = {}
+
+    def fake(settings, db_path, today, subjects, urls, min_chars, llm):
+        seen["subjects"] = [s for s, _ in subjects]
+        return [doc], {"subjects": 1, "docs": 1, "cached": 0, "queries": 2}, []
+    monkeypatch.setattr(td._context, "gather_background", fake)
+    out, llm = _run(tmp_path, monkeypatch, [SPIKE])
+    synth = [p for p in llm.prompts if p.startswith("You write")][0]
+    assert "BACKGROUND DOCUMENTS" in synth
+    assert "[4] Qwen - Wikipedia\nSource: wikipedia.org | BACKGROUND" in synth
+    assert out["corpus"][-1]["background"] and len(out["corpus"]) == 4
+    assert "3 articles analysés" in out["digest_html"]       # background pages not counted
+    assert any(e["node"] == "context" for e in out["run_log"])
+    assert "contexte" in out["digest_html"]                   # labelled in the sources list
+    assert seen["subjects"][0] == "Agent identity"
+
+
+def test_background_is_trimmed_before_the_articles(tmp_path, monkeypatch):
+    """A tight context must never leave a letter written from background pages alone."""
+    rows = [(f"r{k}", f"S{k}", "2026-11-30") for k in range(6)]
+    _corpus(tmp_path, rows)
+    docs = [{"title": f"Wiki {k}", "url": f"https://w.example/{k}", "source": "w.example",
+             "published": "", "full_text": "x", "brief": "B" * 3_000, "background": True,
+             "subject": "s", "id": f"bg-{k}"} for k in range(6)]
+    monkeypatch.setattr(td._context, "gather_background",
+                        lambda *a: (list(docs), {"subjects": 1, "docs": 6, "cached": 0,
+                                                 "queries": 1}, []))
+    out, _ = _run(tmp_path, monkeypatch, [], num_ctx=12_000 + 4_000)
+    kinds = [bool(a.get("background")) for a in out["corpus"]]
+    assert kinds and not kinds[0] and kinds.count(False) >= 1
+    assert kinds.count(True) < 6
+
+
+def test_a_weak_week_names_the_fact_of_the_week(tmp_path, monkeypatch):
+    _corpus(tmp_path, [("a", "S1", "2026-11-29"), ("other", "S9", "2026-11-25")])
+    out, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"], "observed": 2}])
+    synth = [p for p in llm.prompts if p.startswith("You write")][0]
+    assert "FACT OF THE WEEK" in synth and "] Title other" in synth.split("FACT OF THE WEEK")[1]
+
+
+def test_a_signal_counted_under_the_threshold_still_gets_a_fact_of_the_week(tmp_path, monkeypatch):
+    # three outlets among its articles, but counted at 2 independent sources this week
+    _corpus(tmp_path, [("a", "S1", "2026-11-29"), ("b", "S2", "2026-11-30"),
+                       ("c", "S3", "2026-11-30"), ("other", "S9", "2026-11-25")])
+    out, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "observed": 2}])
+    synth = [p for p in llm.prompts if p.startswith("You write")][0]
+    assert "FACT OF THE WEEK" in synth
+    out, llm = _run(tmp_path, monkeypatch, [SPIKE])               # observed 3: strong
+    assert "FACT OF THE WEEK" not in [p for p in llm.prompts if p.startswith("You write")][0]

@@ -55,6 +55,7 @@ flowchart TD
     trends --> regulatory["regulatory<br/>verified deadlines - feature"]
     trends -.->|"without the regulatory feature"| writer
     regulatory --> writer["trend_digest<br/>counted signals + article summaries,<br/>prompt built from reader.yaml - model_synthesize"]
+    context["context step, inside trend_digest<br/>background queries, SearXNG general,<br/>pages read in full, notes - search.enabled"] --> writer
     writer --- rankings["rankings extraction, inside trend_digest<br/>model_filter, feature model_rankings"]
     writer --> grounding["grounding<br/>independent sources + figures"]
     grounding --> accounts["accounts<br/>signals on followed companies - feature"]
@@ -69,17 +70,19 @@ flowchart TD
     classDef det fill:#dbeafe,stroke:#1d4ed8,color:#000
     classDef optional stroke-dasharray: 5 5
     classDef cloud fill:#f3e8ff,stroke:#7e22ce,color:#000
-    class filter,writer,rankings llm
+    class filter,writer,rankings,context llm
     class collect,dedup,read,trends,regulatory,grounding,accounts,send det
     class audit cloud
-    class regulatory,rankings,accounts,audit optional
+    class regulatory,rankings,accounts,audit,context optional
 ```
 
 Legend: orange nodes call a local LLM through Ollama; blue nodes are deterministic Python;
 the purple node calls a cloud model; a dashed border marks a stage that only exists when a
 feature or setting enables it. Dotted arrows show the edge `build_graph` adds instead when an
 optional stage is absent. `rankings` is not a node: it is a second LLM call made by
-`trend_digest` after the digest is written, with its own run-log line.
+`trend_digest` after the digest is written, with its own run-log line. The context step is
+not a node either: `trend_digest` runs it (`trendsonar/context.py`) before writing, when
+search is enabled, with its own run-log line ("🧭 context").
 
 ### What each node does
 
@@ -269,7 +272,25 @@ the same evening, after a mock-up he preferred to both.
   for a new reader, citations kept, no meta talk. The dossier (`dossier_md`) lists each
   claim's articles and confidence and what was set aside; it is rendered under the letter
   in a grey block with the count box and `DOSSIER_SLOT`, where grounding puts its boxes.
-  A weak week develops the strongest fact as the fact of the week, without trend words.
+  A weak week (no signal counted at `min_sources_per_trend`) develops the fact of the
+  week, without trend words: chosen by the program as the theme with the most independent
+  outlets over 14 days outside the signals (`context.fact_of_the_week`), its articles named
+  in the prompt and placed first among the other articles.
+- **Background (context step, since 2026-12-03).** Before writing, `context.gather_background`
+  finds pages that place the subjects for a new reader: for the strongest signals (at most
+  `context.max_subjects`, 3), plus the best-scored recent article when no signal reaches
+  `min_sources_per_trend` (the likely fact of the week), the filter model writes 2 background
+  queries; SearXNG answers in category `general` with no time range; the pages go through
+  `read_articles` (public addresses only, cleaned, the same length gate) and the filter model
+  writes notes (400-800 characters, the page's own facts, passages kept only if found word
+  for word; notes with a figure the page lacks keep only the passages). At most 3 documents
+  per subject, cached in `background_docs` for `context.refresh_days` (28). They join the
+  corpus as `background: True`, numbered after the articles under "BACKGROUND DOCUMENTS",
+  and are listed in the sources as "background". Grounding never counts them as sources of a
+  trend; the figure check reads their full text like any cited article; rankings ignore them;
+  they are never stored in `articles_corpus` nor marked seen. Trimmed before the signal
+  articles when the prompt is too long. Every failure gives fewer documents, never an
+  exception.
 - **Numbers by Python.** A short box in the dossier lists the signals with their counts
   and weekly sparkline; the model is told never to restate them in the letter.
 - **Audit.** The corpus passed on carries each article's summary (as `brief`) and full text,
