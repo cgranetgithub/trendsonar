@@ -102,9 +102,8 @@ to your configuration folder and creates the data folder:
 | Credentials | `~/.config/trendsonar/.env` (you create it, see below) |
 
 No example profile is copied: a profile describes its own reader (`reader.yaml`), and one
-written for someone else gives digests tuned for someone else. Write yours in
-`~/.config/trendsonar/profiles/<name>/` — see [writing-a-profile.md](writing-a-profile.md); an
-interactive `trendsonar configure` is planned. `init` never overwrites: if the configuration
+written for someone else gives digests tuned for someone else. `trendsonar configure` interviews
+you and writes it (see [writing-a-profile.md](writing-a-profile.md)). `init` never overwrites: if the configuration
 folder is not empty, it copies nothing and exits with code 1.
 
 The locations follow `XDG_CONFIG_HOME` / `XDG_DATA_HOME` when they are set. To keep everything in

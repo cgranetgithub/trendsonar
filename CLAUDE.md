@@ -214,6 +214,8 @@ src/trendsonar/     # The package (`trendsonar` command, `python -m trendsonar`)
   main.py          # CLI: trendsonar run|check|init|daemon|audit-report|backfill-themes|
                    # draft-families, --home; preflight, alerts
   llm.py           # Which model answers each LLM call: Ollama (default) or Claude Code
+  reader.py        # The reader brief (reader.yaml) and every prompt built from it
+  configure.py     # `trendsonar configure`: interview that writes the reader brief
   paths.py         # Where config, data and .env live: --home > TRENDSONAR_HOME > checkout > XDG
   graph.py         # Builds the LangGraph pipeline (StateGraph)
   state.py         # TypedDicts: Article, LogEntry, WatchState
@@ -269,7 +271,7 @@ profile name, and the repository ships no live configuration: `trendsonar init` 
 example `settings.yaml` and `.env.example` from `src/trendsonar/examples/config/` (it never
 overwrites a non-empty folder). Since 2026-12-03 no example profile ships: a profile is
 written for its reader (`reader.yaml`), and one written for someone else gives digests tuned
-for someone else; `trendsonar configure`, an interview that builds the brief, is in progress. Since phase 3 the code is the `trendsonar` package
+for someone else; `trendsonar configure` interviews the user and writes it (see « Configurator »). Since phase 3 the code is the `trendsonar` package
 (standard src layout) and installs as a command: `uv tool install --editable <checkout>` (a `git pull` then updates it;
 without `--editable`, `uv tool install --reinstall` after every update).
 
@@ -362,6 +364,39 @@ brief used by the tests and the regression runs; it is not shipped.
   (a professional-body feed repeated under each post the box of a 2025 article, and a digest
   cited it as a September 2026 source). The WordPress mention « L'article … est apparu en
   premier sur … » ("The article … first appeared on …") is stripped from all summaries.
+
+## Configurator (`trendsonar configure`, since 2026-12-03)
+
+An interview that writes a profile's `reader.yaml` (and `profile.yaml` for a new one),
+`src/trendsonar/configure.py`. Origin: the maintainer — a badly written profile gives bad
+digests, so the tool must challenge the description until it is precise ("3/10, 5/10,
+7/10…", questions offering concrete options from the user's domain).
+
+- **One model call per round** (`model_synthesize`, no thinking, JSON, ~12 s on the reference
+  card): it drafts the brief from what the user said, scores six dimensions 0-10 on one
+  anchored rubric (reader, scope, signals, noise, focus, implication), says whether the
+  subject is too narrow to ever show a trend, and writes a question for each weak dimension.
+- **The code decides**: precision = weighted mean (signals 2, reader and scope 1.5, others 1),
+  ready at ≥ 7 with no dimension under 5 and not too narrow; next question = widen first,
+  then the largest weighted gap (a plain lowest score asked about exclusions after "I want
+  to follow AI"). A model asked for an overall grade drifts; do not hand the decision back.
+- **The draft holds only what the user said or accepted**, in their own words for the role
+  (the filter sorts for exactly this person). The first rubric gave 9/10 to a detailed first
+  answer without a single question: the "be demanding" anchors are deliberate.
+- **Language**: asked first; everything shown afterwards is in the digest language. English
+  and French catalogs are built in (`MESSAGES_EN`, `MESSAGES_FR`, same keys and placeholders,
+  tested); another language is translated once by the model, refused if a placeholder is
+  lost, cached in `<data>/i18n/`.
+- **Writes only a valid brief** (`validate_reader`), keeps the previous one as
+  `reader.yaml.bak`, never touches an existing `profile.yaml`. Ctrl-D cancels.
+- qwen3.8:27b returns some sentence fields as lists (`focus`, `too_broad`): `clean_brief`
+  joins them; a string `"false"` verdict is read as false (`_true`).
+- **Prompts go as a message list** (`ask_model`): ClaudeCodeChat joins its messages, and a
+  bare string reached `--llm claude:*` split into characters (review, 2026-12-03). The test
+  fake refuses a bare string.
+- Refining keeps the keys the interview never asks about (`CARRIED_KEYS`: threshold, angles,
+  coverage, tone); a model that stops answering mid-interview falls back to reviewing the
+  last draft instead of losing the answers; a taken profile name is asked again.
 
 ## Optional features: accounts and regulatory
 
@@ -970,6 +1005,8 @@ in turn, the search brings nothing more and says so.
 ```bash
 # From the checkout (uv run manages the venv); installed with `uv tool install`, drop `uv run`
 uv run trendsonar init                               # create ~/.config/trendsonar (settings only)
+uv run trendsonar configure                          # interview → a new profile's reader.yaml
+uv run trendsonar configure --profile local-ai --llm claude:haiku   # refine a brief
 uv run trendsonar check                              # validate config, Ollama, credentials
 uv run trendsonar run --profile security
 uv run trendsonar run --profile local-ai --force    # bypass dedup

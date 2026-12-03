@@ -25,6 +25,11 @@ a minor version may change the configuration format; such changes are listed her
 
 ### Added
 
+- **`trendsonar configure`**: an interview, in the digest language, that writes a profile's
+  `reader.yaml` (and `profile.yaml`). Each round the model drafts the brief and scores six
+  dimensions; the code shows the precision out of 10 and asks about the weakest part; a
+  subject too narrow to show a trend is flagged. `--profile NAME` refines an existing brief.
+
 - **Claude backend for every LLM call** (`trendsonar/llm.py`, `settings.yaml > llm`):
   `backend: claude_code` sends the filter, brief, summary, writing, rankings and family
   calls to ONE Claude model through headless Claude Code (`claude -p`) on the user's own

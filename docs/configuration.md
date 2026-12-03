@@ -435,4 +435,5 @@ feature data files (warnings), the SMTP variables, and Ollama with its two model
 | `trendsonar run` | Digest delivered (it may be a degraded digest that explains itself). | Ollama unreachable after 5 minutes or a model missing (alert report delivered instead); delivery failed after retries; unexpected error ("Run interrupted" report). | Invalid configuration or unknown profile; nothing is delivered (the delivery settings may be what is wrong). |
 | `trendsonar check` | Configuration ready. | Anything not ready, including an invalid configuration. | — |
 | `trendsonar init` | Configuration created. | Target folder not empty; nothing copied. | — |
+| `trendsonar configure` | Profile saved. | No `settings.yaml`, the user stopped or cancelled (Ctrl-D), the model never answered usably; nothing written. | — |
 | `trendsonar daemon` | — | — | Invalid configuration or unknown profile. |
