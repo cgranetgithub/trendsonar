@@ -261,6 +261,24 @@ def init_summary_column(db_path):
             conn.execute("ALTER TABLE articles_corpus ADD COLUMN digest_summary TEXT")
 
 
+def _themes_of(db_path, ids: list) -> tuple[dict, set]:
+    """({article id: theme label}, {ids of press releases}) — empty on any database error."""
+    if not ids:
+        return {}, set()
+    try:
+        with sqlite3.connect(db_path) as conn:
+            marks = ",".join("?" * len(ids))
+            themes = dict(conn.execute(
+                f"SELECT at.article_id, t.label FROM article_themes at "
+                f"JOIN themes t ON t.id = at.theme_id WHERE at.article_id IN ({marks})", ids))
+            press = {r[0] for r in conn.execute(
+                f"SELECT id FROM articles_corpus WHERE press_release = 1 AND id IN ({marks})",
+                ids)}
+        return themes, press
+    except sqlite3.Error:
+        return {}, set()
+
+
 def _load_rows(db_path, min_chars: int) -> dict:
     with sqlite3.connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
@@ -413,10 +431,21 @@ def make_trend_digest_node(profile: dict):
 
         # Background documents for the subjects the letter is likely to develop: real
         # pages found by search (trendsonar/context.py), never the model's memory
+        # A weak week (no signal on min_sources independent outlets): the program names the
+        # fact of the week — the most covered theme of the period outside the signals
+        strong = any(len({a.get("source") for a in g}) >= min_sources for g in groups)
+        fact = None
+        if not strong:
+            candidates = [r for r in rows.values() if r["id"] not in chosen_ids
+                          and (r.get("published") or r.get("collected_at") or "")[:10] >= cut]
+            themes, press = _themes_of(db_path, [r["id"] for r in candidates])
+            fact = _context.fact_of_the_week(candidates, themes, press, ARTICLES_PER_SIGNAL)
+            if fact:
+                # its articles lead the other articles: trimmed last
+                extra[:] = fact[1] + [a for a in extra if a not in fact[1]]
         t_ctx = time.monotonic()
-        fact = _context.fact_of_the_week(signals, groups, extra, min_sources)
         try:
-            subjects = _context.pick_subjects(signals, groups, extra, min_sources,
+            subjects = _context.pick_subjects(signals, groups, fact,
                                               _context.settings_of(settings)["max_subjects"])
             background, ctx_stats, ctx_errors = _context.gather_background(
                 settings, db_path, state["run_date"], subjects,
@@ -459,11 +488,14 @@ def make_trend_digest_node(profile: dict):
                                 "one line at most"))
             corpus.extend(a for a in extra if a not in corpus)
             fact_line = ""
-            if fact is not None and fact in corpus:
+            nums = [corpus.index(a) + 1 for a in (fact[1] if fact else []) if a in corpus]
+            if nums:
                 fact_line = (f"FACT OF THE WEEK — no signal rests on {min_sources} independent "
-                             f"sources, so the letter develops THIS fact (chosen by the "
-                             f"program: the best-rated recent article): "
-                             f"[{corpus.index(fact) + 1}] {fact['title']}\n")
+                             f"sources, so the letter develops ONE subject, chosen by the "
+                             f"program as the most covered of the period: \"{fact[0]}\", "
+                             f"articles {''.join(f'[{n}]' for n in nums)}. Tell its most "
+                             f"important new fact, with its context, without trend "
+                             f"vocabulary.\n")
             articles_text = SIGNALS_BLOCK.format(
                 signals="\n".join(lines) or "(no signal this week)", fact=fact_line,
                 language=language) + _format_articles(corpus)

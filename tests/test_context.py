@@ -57,17 +57,28 @@ RESULTS = [{"url": "https://en.wikipedia.org/wiki/Qwen", "title": "Qwen - Wikipe
            {"url": "https://qwenlm.github.io/blog/", "title": "Qwen blog"}]
 
 
+def test_the_fact_of_the_week_is_the_most_covered_theme():
+    arts = [{"id": "n", "title": "Nemotron Bolt", "source": "kingy", "score": 9.0},
+            {"id": "i1", "title": "Inkling 2 Mini", "source": "hf", "score": 8.0},
+            {"id": "i2", "title": "Run Inkling", "source": "kdnuggets", "score": 8.0},
+            {"id": "i3", "title": "Inkling released", "source": "ott", "score": 8.0},
+            {"id": "pr", "title": "Inkling PR", "source": "wire", "score": 9.5},
+            {"id": "x", "title": "Ternary", "source": "decoder", "score": 9.0}]
+    themes = {"i1": "MoE models", "i2": "MoE models", "i3": "MoE models", "pr": "MoE models",
+              "n": "Big models", "x": "Ternary"}
+    label, chosen = ctx.fact_of_the_week(arts, themes, {"pr"})
+    assert label == "MoE models" and {a["id"] for a in chosen} <= {"i1", "i2", "i3", "pr"}
+    # without themes: the best-rated article alone
+    assert ctx.fact_of_the_week(arts[:2], {}, set()) == ("Nemotron Bolt", [arts[0]])
+    assert ctx.fact_of_the_week([], {}, set()) is None
+
+
 def test_pick_subjects_takes_only_the_fact_of_the_week_on_a_weak_week():
     weak = [{"label": "Open-weight landscape"}]
-    group = [{"source": "A", "title": "a"}, {"source": "B", "title": "b"}]
-    extra = [{"title": "Inkling 2 Mini", "score": 9.0}, {"title": "other", "score": 6.0}]
-    # the weak signal must not be developed: no background for it
-    assert [s for s, _ in ctx.pick_subjects(weak, [group], extra, 3, 3)] == ["Inkling 2 Mini"]
-    strong = group + [{"source": "C", "title": "c"}]
-    assert [s for s, _ in ctx.pick_subjects(weak, [strong], extra, 3, 3)] == \
-        ["Open-weight landscape"]
-    assert [s for s, _ in ctx.pick_subjects([], [], extra, 3, 3)] == ["Inkling 2 Mini"]
-    assert ctx.pick_subjects([], [], [], 3, 3) == []
+    group = [{"source": "A", "title": "a"}]
+    fact = ("MoE models", [{"title": "Inkling"}])
+    assert ctx.pick_subjects(weak, [group], fact, 3) == [fact]
+    assert [s for s, _ in ctx.pick_subjects(weak, [group], None, 3)] == ["Open-weight landscape"]
 
 
 def test_bad_context_settings_fall_back_on_defaults():
