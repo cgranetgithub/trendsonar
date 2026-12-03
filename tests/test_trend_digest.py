@@ -489,3 +489,25 @@ def test_the_digest_memory_reads_only_the_letter_headings(tmp_path, monkeypatch)
     _run(tmp_path, monkeypatch, [SPIKE], llm=FakeLLM(reply=reply))
     trends = _previous_trends("p", "2026-12-09", reports_dir=tmp_path / "d" / "reports" / "p")
     assert trends == [("2026-12-01", "La thèse")]
+
+
+def test_background_documents_follow_the_articles(tmp_path, monkeypatch):
+    _corpus(tmp_path, [("a", "S1", "2026-11-29")])
+    doc = {"title": "Qwen - Wikipedia", "url": "https://en.wikipedia.org/wiki/Qwen",
+           "source": "wikipedia.org", "published": "", "full_text": "Qwen is made by Alibaba.",
+           "brief": "Qwen is a model family made by Alibaba.", "background": True,
+           "subject": "Agent identity", "id": "bg-1"}
+    seen = {}
+
+    def fake(settings, db_path, today, subjects, urls, min_chars, llm):
+        seen["subjects"] = [s for s, _ in subjects]
+        return [doc], {"subjects": 1, "docs": 1, "cached": 0, "queries": 2}, []
+    monkeypatch.setattr(td._context, "gather_background", fake)
+    out, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}])
+    synth = [p for p in llm.prompts if p.startswith("You write")][0]
+    assert "BACKGROUND DOCUMENTS" in synth
+    assert "[2] Qwen - Wikipedia\nSource: wikipedia.org | BACKGROUND" in synth
+    assert out["corpus"][-1]["background"] and len(out["corpus"]) == 2
+    assert any(e["node"] == "context" for e in out["run_log"])
+    assert "contexte" in out["digest_html"]                   # labelled in the sources list
+    assert seen["subjects"][0] == "Agent identity"

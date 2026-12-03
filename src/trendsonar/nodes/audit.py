@@ -220,8 +220,10 @@ def _format_corpus(corpus: list) -> str:
         blocks.append(
             f"[{i}] {a.get('title', '')}\n"
             f"    Source: {a.get('source', '')} · published {(a.get('published') or '')[:10]} "
-            f"· local score {a.get('score', 0):.1f}/10\n"
-            f"{body}"
+            + ("· BACKGROUND page found by web search for context — never evidence of a "
+               "trend\n" if a.get("background")
+               else f"· local score {a.get('score') or 0:.1f}/10\n")
+            + f"{body}"
         )
     return "\n\n".join(blocks)
 

@@ -154,6 +154,19 @@ search:
     - "einpresswire."
     - "accessnewswire."
 
+# Background of the letter's subjects (trendsonar/context.py): for each subject the letter is
+# likely to develop, the filter model writes a few background queries, SearXNG finds pages
+# (category "general", no time range), they are read in full and turned into notes the
+# writer may cite for CONTEXT — never as evidence of a trend. Works only with search
+# enabled above. A subject's documents are reused for refresh_days.
+context:
+  enabled: true
+  max_subjects: 3           # the strongest signals (plus the fact of the week on a weak week)
+  queries_per_subject: 2
+  results_per_query: 5      # results looked at per query
+  docs_per_subject: 3       # background documents kept per subject, at most
+  refresh_days: 28          # a recurring subject searches again after this many days
+
 digest:
   # Language the digest is written in — the only user-facing language setting. Code,
   # prompts, logs and email chrome are English. A profile can override it with a

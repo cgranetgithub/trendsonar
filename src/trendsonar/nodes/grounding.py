@@ -127,6 +127,10 @@ def _cited_sources(block: str, corpus: list) -> set[str]:
         for n in re.split(r"\s*[,;]\s*", group):
             i = int(n) - 1
             if 0 <= i < len(corpus):
+                if corpus[i].get("background"):
+                    # a background page found for context (trendsonar/context.py): it
+                    # explains a subject, it is never evidence that it is a trend
+                    continue
                 src = (corpus[i].get("source") or "").strip()
                 if src:
                     sources.add(src)

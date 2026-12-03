@@ -52,6 +52,7 @@ CHROME_EN = {
     "log_total": "Total",
     "log_errors": "⚠️ Errors:",
     # The dossier under the letter (trend_digest, since 2026-12-03)
+    "background_label": "background",
     "dossier_title": "📒 BEHIND THIS LETTER",
     "dossier_intro": "For whoever wants to check: what each claim rests on, how sure it is, "
                      "and what was set aside.",
@@ -199,6 +200,7 @@ CHROME_FR = {
     "log_duration": "Durée",
     "log_total": "Total",
     "log_errors": "⚠️ Erreurs :",
+    "background_label": "contexte",
     "dossier_title": "📒 LES COULISSES DE CETTE LETTRE",
     "dossier_intro": "Pour qui veut vérifier : sur quoi repose chaque affirmation, avec quel "
                      "degré de confiance, et ce qui a été écarté.",

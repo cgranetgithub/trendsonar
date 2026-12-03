@@ -54,6 +54,7 @@ from trendsonar.nodes.synthesize import (AUDIT_REPORT_SLOT, AUDIT_SLOT, DOSSIER_
                                          _format_articles, _local_inventory, _previous_trends,
                                          _render_html, _render_run_log, _render_sources,
                                          _save_markdown, _save_report, digest_language)
+from trendsonar import context as _context
 from trendsonar import reader
 from trendsonar.paths import profile_paths
 from trendsonar.trends import trend_settings
@@ -181,6 +182,10 @@ How to use them:
 - Never restate the counts, percentages or the number of sources in the letter: they belong
   to the dossier.
 - The other articles below give the context of these subjects and the one-line items.
+- The BACKGROUND DOCUMENTS at the end were found by web search to give the context of this
+  week's subjects (what the object is, where it comes from, what happened before). Use them
+  for context only: they are NEVER evidence that a subject is a trend and never count among
+  its sources. Cite them [N] like the articles when you use a fact from them.
 - Each article is given as a SUMMARY written from its full text, often followed by passages
   copied word for word from the article. Rely on what they say, including their caveats and
   conditions; do not attribute to an article what they do not say. Put quotation marks only
@@ -193,6 +198,12 @@ How to use them:
 # table, French and English) until 2026-12-03: they are reader-visible chrome and now come
 # from trendsonar/chrome.py like every other label of the email.
 
+
+BACKGROUND_HEADER = """
+BACKGROUND DOCUMENTS — found by web search for the context of this week's subjects. Context
+only: never evidence of a trend, never a source of a trend.
+
+"""
 
 # The writer's marker line, tolerant of what a model adds around it ("**=== DOSSIER ===**")
 # or a bare "DOSSIER" line with markup ("### Dossier", "**DOSSIER**"); never spans two lines
@@ -329,6 +340,7 @@ def make_trend_digest_node(profile: dict):
     tag = summary_tag(focus)
 
     summary_errors: list = []
+    context_log: list = []          # the context step's run-log line, appended by the node
     # For the run log: summaries written this run, asked again for an unknown figure, and
     # reduced to their verified passages because the second answer still had one
     summary_stats = {"written": 0, "retried": 0, "passages_only": 0}
@@ -397,6 +409,25 @@ def make_trend_digest_node(profile: dict):
         continuity = _continuity_block(_previous_trends(name, state["run_date"],
                                                         reports_dir=paths.reports(name)))
 
+        # Background documents for the subjects the letter is likely to develop: real
+        # pages found by search (trendsonar/context.py), never the model's memory
+        t_ctx = time.monotonic()
+        subjects = _context.pick_subjects(signals, groups, extra, min_sources,
+                                          _context.settings_of(settings)["max_subjects"])
+        background, ctx_stats, ctx_errors = _context.gather_background(
+            settings, db_path, state["run_date"], subjects,
+            {a["url"] for g in groups for a in g} | {a["url"] for a in extra},
+            min_chars, summariser)
+        summary_errors.extend(ctx_errors)
+        context_log.clear()
+        if not ctx_stats.get("off"):
+            context_log.append({
+                "node": "context", "icon": "🧭" if background else "⚠️",
+                "summary": (f"{ctx_stats['docs']} background document(s) for "
+                            f"{ctx_stats['subjects']} subject(s) · {ctx_stats['cached']} from "
+                            f"the cache · {ctx_stats['queries']} search(es)"),
+                "duration_s": time.monotonic() - t_ctx})
+
         def assemble():
             corpus, lines = [], []
             for s, group in zip(signals, groups):
@@ -422,6 +453,11 @@ def make_trend_digest_node(profile: dict):
             articles_text = SIGNALS_BLOCK.format(
                 signals="\n".join(lines) or "(no signal this week)",
                 language=language) + _format_articles(corpus)
+            if background:
+                # numbered after the articles: the letter cites them [N] like any article
+                articles_text += (BACKGROUND_HEADER
+                                  + _format_articles(background, start=len(corpus) + 1))
+                corpus = corpus + background
             prompt = template.format(articles=articles_text, rankings=rankings,
                                      inventory=inventory,
                                      calendar=state.get("regulatory_prompt", ""),
@@ -440,6 +476,8 @@ def make_trend_digest_node(profile: dict):
         while len(prompt) + len(continuity) > budget_chars:
             if extra:
                 extra.pop()
+            elif background:
+                background.pop()
             else:
                 largest = max(groups, key=len, default=[])
                 if len(largest) <= 1:
@@ -487,6 +525,7 @@ def make_trend_digest_node(profile: dict):
         corpus, body, prompt, articles_text, continuity, failed = [], "", "", "", "", False
         dossier, count_box = "", ""
         summary_errors.clear()
+        context_log.clear()
         summary_stats.update(written=0, retried=0, passages_only=0)
         try:
             corpus, prompt, articles_text, continuity = build(signals, state)
@@ -530,7 +569,7 @@ def make_trend_digest_node(profile: dict):
                                   f"· {model}")
         else:
             icon, summary = "✍️", "no article read in full in two weeks · no digest"
-        run_log = list(state.get("run_log", [])) + [{
+        run_log = list(state.get("run_log", [])) + context_log + [{
             "node": "trend_digest", "icon": icon, "summary": summary,
             "duration_s": time.monotonic() - t0}]
 
@@ -541,8 +580,10 @@ def make_trend_digest_node(profile: dict):
                 t1 = time.monotonic()
                 extractor = chat_model(settings, "filter", temperature=0, reasoning=False,
                                        num_ctx=16_384)
-                found = _rankings.extract_and_save_rankings(corpus, db_path, run_date,
-                                                            extractor)
+                # background pages are not the sources' talk of the week
+                found = _rankings.extract_and_save_rankings(
+                    [a for a in corpus if not a.get("background")], db_path, run_date,
+                    extractor)
                 run_log.append({"node": "rankings", "icon": "🏆",
                                 "summary": f"{len(found)} model mention(s) extracted from "
                                            f"the corpus → DB",

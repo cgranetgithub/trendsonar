@@ -251,8 +251,8 @@ Each developed subject follows this movement (as flowing prose, not as labelled 
 2. THE CONTEXT — what the reader needs to place it: what the object is (who makes it, what
    kind of thing it is, what it is for), what happened before on this subject. Assume the
    reader knows the field in general but not this subject. Take context ONLY from the
-   articles you received: if they do not give it, keep the context short rather than fill it
-   from memory.
+   articles and the background documents you received (cite them): if they do not give it,
+   keep the context short rather than fill it from memory.
 3. WHY IT IS A TREND — in plain words: that the subject has come back for weeks, from
    different actors, and what they have in common ("since the autumn, several labs…"). Never
    source counts, thresholds, sparklines or a list of outlets: the dossier holds them. (Not
