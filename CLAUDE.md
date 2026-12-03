@@ -676,8 +676,10 @@ drowned the model, headings were English labels. **Current version (hybrid, same
 after a mock-up he preferred):** ONE call with the profile's own synthesis prompt
 (inventory, rankings, continuity included), the counted signals given first as the trends
 to build on (thesis headings, analysis, may decline "one event, several outlets"), each
-article as a 900-1,200-character summary by the filter model (cached in
-`digest_summary`), the prompt fitted to leave 12K tokens free (the business mock-up
+article as a summary by the filter model (cached in `digest_summary`; v2 since 2026-12-03:
+700-1,000 characters of prose under rules against merged figures, paraphrased mechanisms
+and invented caveats, plus 3-6 passages kept only if found word for word, the prose's
+figures checked against the article — see docs/score-experiments.md), the prompt fitted to leave 12K tokens free (the business mock-up
 overflowed 32K and came back empty), the counts in a Python box above the text. Same
 output contract, so grounding, audit and send are unchanged. Do not go back to per-signal
 sections or raw full texts in the writer's prompt.

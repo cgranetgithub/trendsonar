@@ -225,3 +225,53 @@ dropped. A cached summary is reused by every later run, so one wrong summary rep
 every digest. And a thin corpus (12 summarised articles behind one signal) caps
 representativeness at 4-6 whatever the writer does. The next lever is the fidelity of the
 summaries, not the memory.
+
+## Summary v2 (2026-12-03) — faithful per-article summaries for the trend digest
+
+**Change.** The per-article summary (`trend_digest.SUMMARY_PROMPT`) asked for 900-1,200
+characters of prose "with the caveats". The six audits of the memory experiment blamed it for
+four recurring defects: figures of several models merged into one range, a mechanism
+paraphrased ambiguously and then read the wrong way round (the MoE expert cache), caveats the
+article never states, and key facts of multi-model articles dropped. v2: 700-1,000 characters
+of prose with targeted rules (one figure = one subject, one sentence per tested model,
+mechanisms in the article's words, only stated caveats), plus 3-6 passages copied word for
+word and kept only if found in the article; a prose figure absent from the article asks the
+summary once more, then keeps only the passages; input raised from 12,000 to 24,000
+characters; the writer may put quotation marks only around those passages.
+
+**Protocol.** On the cloud (maintainer's choice, 2026-12-03: iterate fast on Haiku, confirm on
+the GPU once a good level is reached). Every LLM call on Haiku 5.5, `local-ai`,
+`run --dry-run --no-collect` on copies of the same database, same run date, summary cache
+emptied in every sandbox so each run writes its own summaries. 2 baseline runs (v1), 4 v2
+runs (the last two after the review's fixes: truncated versions and short-year ranges no
+longer flagged, both answers' passages kept). One qwen baseline run on the GPU, started
+before the switch to the cloud, is given for reference.
+
+| Run | Overall | G | O | R | D | N | Defects the audit traced to the summary stage |
+|---|---|---|---|---|---|---|---|
+| v1 Haiku 1 | 5 | 6 | 6 | 6 | 5 | 7 | 2 |
+| v1 Haiku 2 | 6 | 5 | 8 | 5 | 6 | 8 | 3 |
+| v2 Haiku 1 | 6 | 6 | 8 | 6 | 6 | 7 | 2 |
+| v2 Haiku 2 | 6 | 6 | 7 | 7 | 7 | 6 | 3 |
+| v2 Haiku 3 | 5 | 5 | 8 | 6 | 6 | 6 | 1 |
+| v2 Haiku 4 | 6 | 6 | 8 | 6 | 7 | 8 | 2 |
+| v1 qwen (GPU, reference) | 6 | 6 | 8 | 6 | 7 | 7 | 3 |
+
+Means: overall 5.5 → 5.75, summary-stage defects 2.5 → 2.0. **Kept**, on its own merits more
+than on the score, which stays within noise:
+
+- **The targeted defects are gone.** No merged range in any v2 summary (the two ranges found
+  are verbatim passages: "78.2–80.5 tokens per second", one model). The MoE cache is
+  described in the article's words and its line is quoted verbatim; the pooling condition is
+  kept; no invented caveat was traced by any v2 audit. The figure check never fired (0
+  retries in 48 summaries): Haiku did not write a figure absent from the article. It is a
+  guard for the local model, untested on it yet.
+- **What remains is selection.** Every run, v1 and v2, misses that Bonsai 2.5 runs under
+  Ollama in Q2_0 (7.67 GB, 12.7 GB of VRAM, the `:Q2_0` pull trap): the summary of a
+  five-model test spends its 1,000 characters on the Japanese prompts and the agent scores,
+  not on what the reader of this profile needs (does it run on my machine, in which format).
+  Two v2 audits also trace figures attributed to the wrong article by the writer (DaisyRose's
+  21.2 GB given to Bonsai), a writer-stage defect.
+- Next lever: tell the summariser what the profile's reader looks for (a per-profile summary
+  focus: runtimes, formats, VRAM, tok/s for local-ai), so a multi-topic article keeps the
+  facts that matter to this reader.

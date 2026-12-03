@@ -254,10 +254,14 @@ the same evening, after a mock-up he preferred to both.
   recent first — 7 days for a spike, 4 weeks for a rise — one per outlet before any second,
   then 1 older one to show the change), plus up to 8 other articles kept in the last 14 days
   for the profile's other sections.
-- **Summaries.** Each article is given to the writer as a 900-1,200-character summary that
-  `model_filter` writes from its full text (what is claimed, by whom, the figures with what
-  they measure, the date, the article's own caveats, vendor claim vs measurement). Cached in
-  `articles_corpus.digest_summary`.
+- **Summaries.** Each article is given to the writer as a summary that `model_filter`
+  writes from its full text (up to 24,000 characters): 700-1,000 characters of prose (what is
+  claimed, by whom, each figure attached to one subject, the date, only the caveats the
+  article states, vendor claim vs measurement), then 3-6 passages copied from the article and
+  kept only if found word for word (`verified_sentences`). A figure of the prose absent from
+  the article (`grounding.figures_not_in`) gets the summary asked once more, then reduced to
+  its verified passages. Cached in `articles_corpus.digest_summary` with a `[summary v2]` tag
+  (an untagged v1 summary is written again). The writer may quote only those passages.
 - **One synthesis call** with the profile's `synthesize.prompt` (tone, sections, and
   `{inventory}` / `{rankings}` when the profile has those features) and the continuity block
   of the previous digests. The articles placeholder receives a "counted signals" block first:
