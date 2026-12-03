@@ -58,10 +58,8 @@ jobs:
               sys.exit(f'expected one wheel, found {wheels}')
           names = zipfile.ZipFile(wheels[0]).namelist()
           base = 'trendsonar/examples/config/'
-          wanted = [base + 'settings.yaml', base + '.env.example'] + [
-              f'{base}profiles/{p}/{f}.yaml'
-              for p in ('security', 'general-ai', 'local-ai')
-              for f in ('profile', 'sources', 'prompts')]
+          # no example profile ships since 2026-12-03 (reader.yaml replaced prompts.yaml)
+          wanted = [base + 'settings.yaml', base + '.env.example']
           missing = [w for w in wanted if w not in names]
           if missing:
               sys.exit(f'missing from {wheels[0]}: {missing}')
