@@ -423,3 +423,25 @@ own model. The audits keep blaming the local model's reasoning (a measurement ta
 its context, a vendor's 32 GB recommendation dropped, two figures merged) and **summaries
 without prose** ([1], [10], [11]: verbatim passages only, so figures without model names) —
 the next lever is the summary stage, not the letter's form.
+
+## Audit reads the dossier, clarity criterion, two summary-stage fixes (2026-12-03)
+
+**Changes.** The judge receives the dossier and a sixth criterion, clarity for a new reader,
+outside `overall` (design decision 28). Then two causes the audits had observed on every run:
+a second unknown figure now drops only the sentences holding it (`keep_checked_sentences`)
+instead of the whole prose, and an exponent after a number survives extraction (`2^10400`).
+
+| Run | local-ai overall | clarity | general-ai overall | clarity |
+|---|---|---|---|---|
+| audit with dossier + clarity | 4 | 7 | 4 | 6 |
+| + sentence-level figure drop (3 passages-only summaries rewritten) | 4 | 6 | — | — |
+
+**Reading.** Clarity 6-7: the judge finds the letters fluent and the four-step movement
+respected; it asks for acronyms explained at first use (CNSA 2.0, ONCD, behind-the-meter) and
+complains when a paragraph stacks five figures. The summaries without prose are gone
+("0 reduced to verbatim passages"), but the overall rating does not move: what the audits
+blame now is the local writer's reasoning — a measurement attributed to the wrong outlet, a
+ratio it derived itself, a vendor's 32 GB recommendation dropped, "fits in 24 GB" asserted
+without a measurement on such a card. Next candidates: keep hardware, backend and
+quantisation inside the same verified passage as each measurement; forbid derived ratios in
+the letter (they are not in any article, and the figure check cannot see them).
