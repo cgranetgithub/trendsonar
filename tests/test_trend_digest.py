@@ -353,6 +353,8 @@ def test_no_focus_leaves_the_prompt_without_the_block(tmp_path, monkeypatch):
                   llm=ScriptedLLM([f"SUMMARY: {PROSE}\nPASSAGES:\n"]))
     prompt = [p for p in llm.prompts if p.startswith("Summarise this article")][0]
     assert "What this reader looks for" not in prompt and "{focus}" not in prompt
+    # exactly the v2 prompt: the rules run straight into the passages
+    assert "- Use only figures that appear in the article.\n\nPASSAGES: 3 to 6" in prompt
 
 
 def test_changing_the_focus_writes_the_summaries_again(tmp_path, monkeypatch):
@@ -364,6 +366,18 @@ def test_changing_the_focus_writes_the_summaries_again(tmp_path, monkeypatch):
     out, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}],
                     llm=ScriptedLLM([f"SUMMARY: {PROSE}\nPASSAGES:\n"]), focus="VRAM")
     assert "UNFOCUSED" not in out["corpus"][0]["brief"]
+    assert any(p.startswith("Summarise this article") for p in llm.prompts)
+
+
+def test_removing_the_focus_writes_the_summaries_again(tmp_path, monkeypatch):
+    db = _one_article(tmp_path)
+    td.init_summary_column(db)
+    with sqlite3.connect(db) as conn:      # a summary cached with a focus
+        conn.execute("UPDATE articles_corpus SET digest_summary = ?",
+                     (td.summary_tag("VRAM") + "FOCUSED " + "x" * 300,))
+    out, llm = _run(tmp_path, monkeypatch, [{**SPIKE, "article_ids": ["a"]}],
+                    llm=ScriptedLLM([f"SUMMARY: {PROSE}\nPASSAGES:\n"]))
+    assert "FOCUSED" not in out["corpus"][0]["brief"]
     assert any(p.startswith("Summarise this article") for p in llm.prompts)
 
 

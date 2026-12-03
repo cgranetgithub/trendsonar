@@ -328,7 +328,9 @@ that covers several things cannot keep them all. `focus` tells the summariser wh
 profile's reader looks for. It is a priority among details, not a filter: the summary still
 starts with what the article itself brings that is new, whatever its subject. Write it from
 what the reader actually wants, like the filter criteria. Changing it rewrites the cached
-summaries on the next run (their cache tag carries a hash of the focus).
+summaries on the next run (their cache tag carries a hash of the focus). It is read only
+with the `trends` feature; `check` warns when it is set without it. The local-ai example
+ships one, commented out.
 
 ### Synthesis prompt placeholders
 

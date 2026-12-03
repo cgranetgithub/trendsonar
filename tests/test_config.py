@@ -311,6 +311,13 @@ class TestSummaryFocus:
         profile = load_profile("p", _home(tmp_path, prompts=prompts))
         assert profile["prompts"]["summary"]["focus"] == "VRAM, formats, tok/s"
 
+    def test_warned_without_the_trends_feature(self, tmp_path):
+        prompts = {**PROMPTS, "summary": {"focus": "VRAM"}}
+        profile = load_profile("p", _home(tmp_path, prompts=prompts))
+        assert any("summary.focus" in w for w in feature_warnings(profile))
+        profile["features"] = ["trends"]
+        assert not any("summary.focus" in w for w in feature_warnings(profile))
+
     def test_bad_values_named(self, tmp_path):
         for i, bad in enumerate(["VRAM", {"focus": ""}, {"focus": 3}, {}]):
             prompts = {**PROMPTS, "summary": bad}

@@ -112,6 +112,8 @@ Published: {published}
 # audited run. The profile says what its reader looks for (`summary.focus` in prompts.yaml)
 # and the summariser uses it to choose among DETAILS only: the article's own main point
 # comes first whatever its subject, so a fact nobody planned for is not dropped.
+# The cache tag hashes the focus text only: when you edit FOCUS_BLOCK or SUMMARY_PROMPT,
+# bump the tag version (summary_tag, SUMMARY_TAG) or old summaries stay cached.
 FOCUS_BLOCK = """What this reader looks for: {focus}
 Use it only to choose among the details: first say what the article itself brings that is
 new, whatever its subject, above all when it is unexpected or outside this list; then, among

@@ -303,7 +303,7 @@ that article's summary names Q2_0 / 7.67 GB / 12.7 GB; "digest" = whether the di
 
 | Run | Overall | G | O | R | D | N | Summary-stage defects | High-severity defects | Five-model summary | Digest says Q2_0 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| v2 1-4 (baseline) | 6, 6, 5, 6 | | | | | | 2, 3, 2, 4 | 3, 2, 1, 2 | 0/4 | 0/4 |
+| v2 1-4 (baseline, mean) | 5.75 | 5.75 | 7.75 | 6.25 | 6.5 | 6.75 | 2, 3, 2, 4 | 3, 2, 1, 2 | 0/4 | 0/4 |
 | A focus 1 | 6 | 6 | 8 | 7 | 7 | 8 | 2 | 2 | Q2_0, 7.67 | yes |
 | A focus 2 | 6 | 7 | 6 | 5 | 5 | 8 | 2 | 1 | Q2_0, 7.67, 12.7 | yes |
 | A focus 3 | 7 | 8 | 9 | 5 | 6 | 9 | 1 | 0 | Q2_0, 7.67, 12.7 | yes |
@@ -316,7 +316,9 @@ also counts diagnoses whose cause names the summary; the summary v2 section abov
 stage `brief` only.)
 
 Means: overall v2 5.75, **A 6.33**, B 5.33; summary-stage defects v2 2.75, **A 1.67**, B 3.33;
-high-severity defects v2 2.0, **A 1.0**, B 2.33. **A kept, B dropped.**
+high-severity defects v2 2.0, **A 1.0**, B 2.33. Three and four runs: the overall means are
+within the noise described above. **A is kept on the targeted check, not on the means**
+(the five-model facts in 3/3 A summaries against 0/4 v2 and 0/3 B); B is dropped.
 
 - **The focus fixes the selection, the room does not.** All three A summaries of the
   five-model test name Bonsai's Q2_0 file under Ollama and its size, and all three digests
