@@ -99,8 +99,9 @@ class FakeLLM:
     def __init__(self, *answers):
         self.answers, self.prompts = list(answers), []
 
-    def invoke(self, prompt):
-        self.prompts.append(prompt)
+    def invoke(self, messages):
+        assert isinstance(messages, list), "the model must be given a list of messages"
+        self.prompts.append(messages[0].content)
         return SimpleNamespace(content=self.answers.pop(0))
 
 

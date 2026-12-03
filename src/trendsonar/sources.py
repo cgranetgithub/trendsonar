@@ -42,6 +42,7 @@ import feedparser
 import httpx
 import yaml
 
+from trendsonar.configure import ask_model, is_yes
 from trendsonar.llm import clean_json
 from trendsonar.nodes.collect import FEED_HEADERS, _parse_date
 from trendsonar.nodes.fulltext import UnsafeURL, _check_request
@@ -107,7 +108,7 @@ def propose(llm, brief: dict, language: str, excluded: list[str], count: int = 1
     prompt = PROPOSE_PROMPT.format(
         brief=yaml.safe_dump(brief, allow_unicode=True, sort_keys=False),
         count=count, language=language, excluded=", ".join(excluded) or "none")
-    data = json.loads(clean_json(llm.invoke(prompt).content))
+    data = json.loads(clean_json(ask_model(llm, prompt)))
     if not isinstance(data, dict):
         raise ValueError("the answer is not a JSON object")
     outlets = []
@@ -273,7 +274,6 @@ def choose_sources(llm, io, msgs: dict, brief: dict, language: str, profile_dir:
         seen = [f.get("name", "") for f in current.get("feeds") or [] if isinstance(f, dict)]
     accepted: list[dict] = []
     queries: list[str] = []
-    yes = msgs["yes"].lower()
 
     io.say("")
     io.say(msgs["sources_intro"])
@@ -292,9 +292,9 @@ def choose_sources(llm, io, msgs: dict, brief: dict, language: str, profile_dir:
         good = [c for c in checks if c.ok]
         io.say(msgs["sources_checked"].format(ok=len(good), total=len(checks)))
         for check in good:
-            if _offer(io, msgs, check, yes):
+            if _offer(io, msgs, check):
                 accepted.append({"name": check.name, "url": check.feed_url})
-        if not io.ask(msgs["sources_more"]).lower().startswith(yes):
+        if not is_yes(io.ask(msgs["sources_more"]), msgs):
             break
 
     # sites the user already reads
@@ -308,7 +308,7 @@ def choose_sources(llm, io, msgs: dict, brief: dict, language: str, profile_dir:
         if not check.ok:
             io.say(msgs["sources_failed"].format(url=url, error=check.error))
             continue
-        if _offer(io, msgs, check, yes):
+        if _offer(io, msgs, check):
             accepted.append({"name": check.name, "url": check.feed_url})
 
     if not accepted and not path.is_file():
@@ -322,7 +322,7 @@ def choose_sources(llm, io, msgs: dict, brief: dict, language: str, profile_dir:
     return len(accepted)
 
 
-def _offer(io, msgs: dict, check: SourceCheck, yes: str) -> bool:
+def _offer(io, msgs: dict, check: SourceCheck) -> bool:
     """Shows one verified source with its latest titles; True if the user accepts it."""
     io.say("")
     io.say(f"── {check.name} — {check.feed_url}")
@@ -330,5 +330,5 @@ def _offer(io, msgs: dict, check: SourceCheck, yes: str) -> bool:
         io.say(f"   {check.why}")
     for date, title in check.titles:
         io.say(f"   {date}  {title[:100]}")
-    answer = io.ask(msgs["sources_accept"]).strip().lower()
-    return not answer or answer.startswith(yes)
+    answer = io.ask(msgs["sources_accept"])
+    return not answer.strip() or is_yes(answer, msgs)   # Enter keeps it
