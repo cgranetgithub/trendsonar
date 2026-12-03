@@ -723,3 +723,28 @@ moves feeds it doubts to the end, with its reason, refused on Enter.
 - Most candidates fail (no feed, home page refused to scripts, invented domain); the step
   says how many worked out of how many, and asks the user for the sites they already read.
 - Without SearXNG the step still works on the model's list alone, with fewer results.
+
+## 25. The brief is checked on real articles before the first run, without a trace
+
+**Context.** A brief is the user's hypothesis about what they want; the filter reads it in
+its own way. The first digest, weeks later, is too late and too indirect to show the gap.
+
+**Decision.** The configurator scores ~30 recent articles of the profile's feeds with the
+filter's own prompt and asks the user which decisions are wrong. The disagreements become
+one interview turn, the brief is rewritten, and the disputed articles are scored again so
+the user sees whether the change took. Nothing is written to the profile's database.
+
+**Why.**
+
+- Same prompt as the weekly filter (`filter.ASSESS_PROMPT`, empty theme shortlist): a
+  separate "does this match?" prompt would validate something the pipeline never runs.
+- The user names articles; the model generalises them into the brief "in general terms
+  that will hold for future articles" — a list of titles in the brief would not.
+- No database write: the corpus, themes and seen state are the history the trend counts
+  read. A profile still being configured, possibly abandoned, must not leave any.
+
+**Consequences.**
+
+- The first real run downloads and scores these articles again.
+- When few articles pass, the step says the sources are off — on the first real check,
+  1 of 21 passed because the feeds were general energy news.
