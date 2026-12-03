@@ -204,6 +204,9 @@ def fetch_article(url: str, client: httpx.Client, min_chars: int = 0) -> tuple[s
     return "ok", text
 
 
+SUPERSCRIPT = re.compile(r"(\d)\s*<sup[^>]*>\s*(-?[\d.,]{1,8})\s*</sup>", re.I)
+
+
 def extract_text(html_page: str, recall: bool = False) -> str:
     """
     Main text of an HTML page, without menus, comments or footers.
@@ -213,6 +216,10 @@ def extract_text(html_page: str, recall: bool = False) -> str:
     the precise text is too short to pass the gate.
     """
     mode = {"favor_recall": True} if recall else {"favor_precision": True}
+    # trafilatura drops <sup>: "2<sup>10400</sup>" came out as "210400" and a digest wrote
+    # "210,400 dimensions" (audit of 2026-12-03). An exponent right after a number becomes
+    # "^"; footnote markers after a word are left alone.
+    html_page = SUPERSCRIPT.sub(r"\1^\2", html_page or "")
     try:
         text = trafilatura.extract(html_page, include_comments=False, include_tables=False,
                                    **mode) or ""

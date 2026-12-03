@@ -819,3 +819,21 @@ notes with passages kept only if found word for word. The documents join the cor
   the figure check can verify it.
 - Without search (`search.enabled: false`, the shipped default) the step is silent and the
   letter takes its context from the articles only.
+
+## 28. The audit reads the dossier and rates clarity apart from trust
+
+**Context.** Since decision 26 the digest is a letter followed by a dossier. The judge still
+saw the letter alone, judged as a "review", on five criteria that all measure trust. Nothing
+measured what the maintainer had found missing in the first French digests ("an explication
+de texte, not a newsletter"), and the judge could blame the letter for a reservation that sat
+in the dossier.
+
+**Decision.** The audit prompt carries the dossier, says the letter is meant to stand alone
+and that a caveat changing how far a fact goes still belongs in the letter (to be reported as
+"only in the dossier", not "removed"). A sixth criterion, **clarity for a new reader**, is
+rated and stored (`digest_audits.clarity`, migrated in place) but kept **out of `overall`**:
+a clear letter can be wrong and a dull one right, and mixing them would break the history of
+overall ratings that `audit-report` compares.
+
+**Rejected.** Folding clarity into `overall` (history no longer comparable); a separate
+model call for style (cost, and the judge already reads everything).

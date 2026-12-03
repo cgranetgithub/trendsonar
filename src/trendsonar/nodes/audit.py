@@ -62,6 +62,13 @@ CRITERIA = [
      "Enough varied sources, without excessive dependence on any one of them?"),
     ("neutrality",         "Neutrality",
      "Bias, sensationalism, or an angle not justified by the sources?"),
+    # Since 2026-12-03 the digest is a letter for a new reader (design decision 26): no
+    # criterion measured what the maintainer had found missing — "not very readable", "an
+    # explication de texte". Not part of `overall`, which stays the judgment of trust, so the
+    # history of overall ratings remains comparable.
+    ("clarity",            "Clarity for a new reader",
+     "Can a reader who never read a previous issue understand each subject — the fact, its "
+     "context, why it matters — without meta talk about sources or lists of figures?"),
 ]
 
 # Maximum length of an article summary passed to the judge, for articles that could not be
@@ -90,7 +97,8 @@ You have two missions.
 
 1. Judge whether the review can be trusted. Not whether it is pleasant to read. Be precise \
 and demanding; quote verbatim the passages you challenge. A high score must be earned: if \
-everything is correct but bland, say so. If a claim cannot be verified in the corpus \
+everything is correct but bland, say so. (Clarity for a new reader is rated separately, \
+as its own criterion, and never counts in how far the review can be trusted.) If a claim cannot be verified in the corpus \
 provided, it is a grounding defect, even if it happens to be true. Articles marked "read in \
 full" come with their text (long ones are truncated, which is stated); articles marked "NOT \
 read in full" were only available to the review through their RSS summary, so the review may \
@@ -174,9 +182,15 @@ def _trend_steps(filter_model: str, writer_model: str, summary_focus: str = "") 
   reader sees under the letter.
 - Writing: ONE call to {writer_model} (local, thinking on, 32K context) with synthesis
   instructions built by the package from the watch's reader brief (shown below). It receives the counted signals as the trends to
-  build on (it may decline one that is a single event covered by several outlets), and each
+  build on (it may decline one that is a single event covered by several outlets; with no
+  signal counted at the threshold, the program names ONE "fact of the week" — the most
+  covered theme of the period — to be told without trend vocabulary), and each
   article as a SUMMARY that {filter_model} wrote from the full text: 700-1,000 characters of
   prose, then 3-6 passages kept only if found word for word in the article.{focus}
+  It answers with a LETTER for a new reader (fact, context, why it is a trend, why it
+  matters; deliberately no source counts or "single source" notes in the prose) and a
+  DOSSIER the reader sees under it (claims → articles, confidence, set aside), given to you
+  after the review when the writer produced one.
   The corpus below shows, per article, that summary and the full text: judge whether a
   defect comes from the summary or from the writing.
 - Context: before writing, background pages are searched for the likely subjects (SearXNG,
@@ -286,7 +300,7 @@ def _build_audit_prompt(digest_md: str, corpus: list, context: str = "",
                         language: str = "", instructions: str = "",
                         grounding: list | None = None, figures: list | None = None,
                         settings: dict | None = None, coverage: dict | None = None,
-                        summary_focus: str = "") -> str:
+                        summary_focus: str = "", dossier: str = "") -> str:
     """
     Assembles the message submitted to the judge. Pure function: no network call, no state.
 
@@ -310,6 +324,18 @@ def _build_audit_prompt(digest_md: str, corpus: list, context: str = "",
         f"\n## The exact instructions the writing model received\n\n"
         f"<instructions>\n{instructions.strip()}\n</instructions>\n"
         if instructions.strip() else "")
+    # The dossier the reader sees under the letter (design decision 26). Without it the judge
+    # blamed the letter for reservations "removed" that were in the dossier.
+    dossier_block = (
+        f"\n## The writer's dossier, shown to the reader under the review\n\n"
+        f"The review above is a LETTER meant to be read (and possibly published) on its own; "
+        f"under it the reader sees this dossier: what each claim rests on, how sure it is, "
+        f"what was set aside. Judge the letter. Use the dossier to see what the letter rests "
+        f"on and whether its confidence is honest; a caveat that changes how far a fact goes "
+        f"is still missing from the letter if it is only here, but say so as such, not as "
+        f"\"removed\".\n\n<dossier>\n{dossier.strip()}\n</dossier>\n"
+        if dossier.strip() else
+        "\n(The writer produced no dossier for this review: judge the letter alone.)\n")
     language_rule = (
         f"\nWrite every text value of the JSON in {language}, the language of the review "
         f"you are reading. Keep the JSON keys and the enumerated values (severity, stage, "
@@ -319,7 +345,7 @@ def _build_audit_prompt(digest_md: str, corpus: list, context: str = "",
     return f"""## The review to evaluate
 
 {digest_md}
-{context_block}
+{dossier_block}{context_block}
 ## How this review was produced
 
 {pipeline_description(settings or {}, summary_focus)}{instructions_block}
@@ -335,7 +361,7 @@ def _build_audit_prompt(digest_md: str, corpus: list, context: str = "",
 
 ## What you must return
 
-Rate each of these five criteria from 0 to 10:
+Rate each of these six criteria from 0 to 10:
 
 {criteria}
 
@@ -348,6 +374,7 @@ You may reason in prose first. Then end your answer with a JSON block, and nothi
   "representativeness": 0,
   "diversity": 0,
   "neutrality": 0,
+  "clarity": 0,
   "overall": 0,
   "verdict": "two or three sentences: can this review be trusted, and why",
   "top_findings": ["the three findings the owner must read first", "...", "..."],
@@ -361,7 +388,8 @@ You may reason in prose first. Then end your answer with a JSON block, and nothi
     "overreach": {{"why": "...", "good": "...", "missing": "...", "to_improve": "..."}},
     "representativeness": {{"why": "...", "good": "...", "missing": "...", "to_improve": "..."}},
     "diversity": {{"why": "...", "good": "...", "missing": "...", "to_improve": "..."}},
-    "neutrality": {{"why": "...", "good": "...", "missing": "...", "to_improve": "..."}}
+    "neutrality": {{"why": "...", "good": "...", "missing": "...", "to_improve": "..."}},
+    "clarity": {{"why": "...", "good": "...", "missing": "...", "to_improve": "..."}}
   }},
   "strengths": ["what the review does well, with an example — what to keep"],
   "defects": [
@@ -384,7 +412,7 @@ You may reason in prose first. Then end your answer with a JSON block, and nothi
 ```
 
 `overall` is not an average: it is your overall judgment of how far this review can be \
-trusted. Explain the scores most when they are low. Lists may be empty if you have nothing \
+trusted. `clarity` is not part of it: a clear letter can be wrong and a dull one right. Explain the scores most when they are low. Lists may be empty if you have nothing \
 to report, but do not pad them. `confidence` is "observed" when the cause is visible in what \
 you were given (a brief lacking the nuance, an instruction that invites the defect, a check \
 that did not flag it), "hypothesis" otherwise.
@@ -396,6 +424,9 @@ that did not flag it), "hypothesis" otherwise.
 # ═══════════════════════════════════════════════════════════════════════════════
 
 _SCORE_KEYS = [key for key, _, _ in CRITERIA] + ["overall"]
+# What makes an answer usable: a rating of TRUST. A reply rating only clarity (or a stray
+# {"clarity": n} after the main block) says nothing on whether the digest can be trusted.
+_TRUST_KEYS = [k for k in _SCORE_KEYS if k != "clarity"]
 
 
 def _last_json_object(text: str) -> dict | None:
@@ -421,7 +452,7 @@ def _last_json_object(text: str) -> dict | None:
         # A NUMERIC rating is required, not just the presence of the key: the
         # `justifications` block carries exactly the same keys, with sentences as values.
         # Without this guard, it would pass for the verdict, since it comes after it.
-        if isinstance(obj, dict) and any(_is_rating(obj.get(c)) for c in _SCORE_KEYS):
+        if isinstance(obj, dict) and any(_is_rating(obj.get(c)) for c in _TRUST_KEYS):
             found = obj
     return found
 
@@ -455,8 +486,8 @@ def _parse_audit(content: str | None) -> dict | None:
         return max(0.0, min(10.0, float(v))) if _is_rating(v) else None
 
     scores = {key: rating(key) for key in _SCORE_KEYS}
-    if all(v is None for v in scores.values()):
-        return None  # no readable rating: the response is worthless
+    if all(scores[k] is None for k in _TRUST_KEYS):
+        return None  # no readable rating of trust: the response is worthless
 
     def text(v) -> str:
         # A model that answers an item as an object instead of a string: join its values
@@ -568,6 +599,7 @@ def init_audit_db(db_path: Path):
                 representativeness REAL,
                 diversity          REAL,
                 neutrality         REAL,
+                clarity            REAL,
                 overall            REAL,
                 verdict            TEXT,
                 report_json        TEXT,
@@ -584,6 +616,9 @@ def init_audit_db(db_path: Path):
         columns = {row[1] for row in conn.execute("PRAGMA table_info(digest_audits)")}
         if "backend" not in columns:
             conn.execute("ALTER TABLE digest_audits ADD COLUMN backend TEXT")
+        # 2026-12-03: the clarity criterion (letter for a new reader)
+        if "clarity" not in columns:
+            conn.execute("ALTER TABLE digest_audits ADD COLUMN clarity REAL")
 
 
 def save_audit(db_path: Path, run_date: str, profile: str, model: str,
@@ -596,13 +631,13 @@ def save_audit(db_path: Path, run_date: str, profile: str, model: str,
         conn.execute(
             """INSERT INTO digest_audits
                (run_date, profile, model, grounding, overreach, representativeness,
-                diversity, neutrality, overall, verdict, report_json,
+                diversity, neutrality, clarity, overall, verdict, report_json,
                 tokens_in, tokens_out, cost_usd, backend)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (run_date, profile, model,
              result.get("grounding"), result.get("overreach"),
              result.get("representativeness"), result.get("diversity"),
-             result.get("neutrality"), result.get("overall"),
+             result.get("neutrality"), result.get("clarity"), result.get("overall"),
              result.get("verdict", ""), json.dumps(result, ensure_ascii=False),
              tokens_in, tokens_out, cost, backend),
         )
@@ -727,8 +762,13 @@ def _render_audit(result: dict, meta: dict, t: dict | None = None) -> str:
         rating = result.get(key)
         background = "background:#faf7f0;" if i % 2 else ""
         why = (criteria.get(key) or {}).get("why") or (result.get("justifications") or {}).get(key, "")
+        label = _label(t, 'crit_' + key)
+        if key == "clarity":
+            # not part of the overall rating above: said, or 8/10 next to 4/10 reads as a
+            # contradiction
+            label += f" <span style='color:#888'>({_label(t, 'au_not_in_overall')})</span>"
         rows.append(
-            f"<tr><td style='{td};{background}'>{_label(t, 'crit_' + key)}</td>"
+            f"<tr><td style='{td};{background}'>{label}</td>"
             f"<td style='{td_rating};{background}'>{'—' if rating is None else f'{rating:.0f}'} "
             f"<span style='color:{_AMBER_TITLE}'>{_bar(rating, 10)}</span></td>"
             f"<td style='{td};{background}color:#666'>{_esc(why)}</td></tr>"
@@ -982,7 +1022,8 @@ def make_audit_node(profile: dict, run_audit=None):
             instructions=state.get("synthesis_instructions", ""),
             grounding=state.get("grounding"), figures=state.get("figures"),
             settings=settings, coverage=state.get("checks_coverage"),
-            summary_focus=reader.summary_focus(profile["reader"]))
+            summary_focus=reader.summary_focus(profile["reader"]),
+            dossier=state.get("dossier_md", ""))
 
         try:
             # 4 values (API) or 5 (claude_cli: + non-blocking notes such as login expiry)

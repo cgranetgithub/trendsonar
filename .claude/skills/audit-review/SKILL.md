@@ -5,7 +5,7 @@ description: Reread the recorded digest audits (the Claude Opus 5.5 counter-revi
 
 # /audit-review — from recorded audits to prompt fixes
 
-The `audit` node has every digest reread by a frontier model, which rates five criteria and
+The `audit` node has every digest reread by a frontier model, which rates five trust criteria (plus clarity for a new reader, kept out of `overall`) and
 lists contested passages and missed topics (`src/trendsonar/nodes/audit.py`, table `digest_audits`).
 One audit is one reviewer's opinion on one week. This skill looks for what **comes back**,
 because only a recurring defect is worth changing a prompt for — the same doctrine as the

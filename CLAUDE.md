@@ -860,7 +860,8 @@ characters and 5–10% had no text. Hence:
 
 1. **`read`** (between dedup and filter), on **every** new article, RSS and search alike:
    download of the page and extraction of the main text by **trafilatura** — local Python, no
-   LLM, no external service — then `clean_extracted` removes page chrome (GitHub session
+   LLM, no external service; an exponent right after a number (`2<sup>10400</sup>`) is kept
+   as `2^10400` before extraction, trafilatura dropping `<sup>` — then `clean_extracted` removes page chrome (GitHub session
    banners, the Nature JavaScript box, a French cookie banner, The Decoder subscription box
    — the latter only when it starts in the last 800 characters, being a trailing box) and
    returns nothing for an explicit teaser (« Continue reading with », « Réservé aux
@@ -979,7 +980,7 @@ verification: a single source of truth.
 
 The digest is written by a local model of 27 billion parameters. Nothing guarantees it
 is right: it has already built a convincing narrative from a single article. The `audit` node has it
-reread by a frontier model with web access, which scores five criteria out of 10:
+reread by a frontier model with web access, which scores six criteria out of 10:
 
 | Criterion | Question |
 |---|---|
@@ -988,6 +989,14 @@ reread by a frontier model with web access, which scores five criteria out of 10
 | Representativeness | Does the corpus reflect what the sector actually talked about? |
 | Source diversity | Enough and varied, without excessive dependence? |
 | Neutrality | Bias, sensationalism, unjustified angle? |
+| Clarity for a new reader | Can someone who never read a previous letter follow each subject? |
+
+**Clarity** (since 2026-12-03) is kept out of `overall`, which stays the judgment of trust,
+so the history of overall ratings remains comparable; older rows have it empty. The judge
+also receives the **dossier** (`dossier_md`) and is told the letter is meant to stand alone
+and the dossier carries the confidence and what was set aside: without it, it blamed the
+letter for caveats "removed" that sat in the dossier, or asked for source counts in the prose
+the letter deliberately leaves out.
 
 The verdict is displayed under the digest, and the scores are persisted in `digest_audits`: the
 fundamental question is not "is this digest good" but "is the local setup improving".
@@ -1072,7 +1081,7 @@ either way with the scores and a plausible explanation. Read it before changing 
 the synthesis rules or the checks: it says what was already tried and why it failed.
 
 **Following the audits over time.** `uv run trendsonar audit-report` prints, per profile,
-one line per audit (five criteria, overall, cost), the trend of the recent half against the
+one line per audit (six criteria, overall, cost), the trend of the recent half against the
 earlier half (at least four audits; under one point is "stable"), and with `--details` the
 verdicts, contested passages and missed topics. **The `/audit-review` skill**
 (`.claude/skills/audit-review/SKILL.md`), run on request, reads those audits, keeps

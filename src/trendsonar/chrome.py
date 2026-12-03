@@ -120,6 +120,7 @@ CHROME_EN = {
     "au_read_first": "To read first",
     "au_criterion": "Criterion",
     "au_rating": "Rating",
+    "au_not_in_overall": "not in the overall rating",
     "au_why_rating": "Why this rating",
     "au_pointer": "Full audit report — strengths, defects, biases, diagnosis of the "
                   "pipeline — at the bottom of this email.",
@@ -135,6 +136,7 @@ CHROME_EN = {
     "crit_representativeness": "Representativeness",
     "crit_diversity": "Source diversity",
     "crit_neutrality": "Neutrality",
+    "crit_clarity": "Clarity for a new reader",
     # Full audit report at the bottom (audit._render_audit_report)
     "au_report_title": "🔍 FULL AUDIT REPORT",
     "au_explained": "Each rating explained",
@@ -263,6 +265,7 @@ CHROME_FR = {
     "au_read_first": "À lire en premier",
     "au_criterion": "Critère",
     "au_rating": "Note",
+    "au_not_in_overall": "hors note globale",
     "au_why_rating": "Pourquoi cette note",
     "au_pointer": "Rapport d'audit complet — points forts, défauts, biais, diagnostic du "
                   "pipeline — en bas de ce message.",
@@ -279,6 +282,7 @@ CHROME_FR = {
     "crit_representativeness": "Représentativité",
     "crit_diversity": "Diversité des sources",
     "crit_neutrality": "Neutralité",
+    "crit_clarity": "Clarté pour un nouveau lecteur",
     "au_report_title": "🔍 RAPPORT D'AUDIT COMPLET",
     "au_explained": "Chaque note expliquée",
     "colon": "\u00a0:",

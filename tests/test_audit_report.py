@@ -155,3 +155,13 @@ def test_details_show_diagnosis_and_strengths(tmp_path):
     out = ar.format_profile("business", ar.load_audits(db, "business"), details=True)
     assert "[strength] section écartés honnête" in out
     assert "[diagnosis/brief/observed] convergence forcée — cause: fiche trop courte" in out
+
+
+def test_clarity_is_reported_apart_from_the_weakest_trust_criteria(tmp_path):
+    db = tmp_path / "p.db"
+    save_audit(db, "2026-11-01", "p", "m", _result(5), 1, 1, 0.0)            # older: no clarity
+    save_audit(db, "2026-12-03", "p", "m", {**_result(5), "clarity": 2.0}, 1, 1, 0.0)
+    text = ar.format_profile("p", ar.load_audits(db, "p"))
+    weakest = [line for line in text.splitlines() if line.startswith("weakest")][0]
+    assert "clarity" not in weakest
+    assert "clarity for a new reader (not in overall): 2.0" in text
