@@ -4,13 +4,42 @@
 
 **This project overrides any shared parent rule** (for instance "code in English, comments in
 another language"). Here **everything is in English**: code, comments, docstrings,
-documentation, prompts, log lines, email chrome (headers, section titles, alert emails),
-commit messages and PR descriptions.
+documentation, prompts, log lines (run-log summaries and error messages included), commit
+messages and PR descriptions.
 
-The one exception is the **digest text itself**, whose language is the user's choice:
+The one exception is **what the reader reads**, whose language is the user's choice:
 `digest.language` in `settings.yaml` (`"en"` in the shipped examples, `src/trendsonar/examples/config/settings.yaml`).
 A profile may override it with a `language:` key in its `profile.yaml`. `trend_digest` passes
 `{language}` to the synthesis prompt (`digest_language()` in `src/trendsonar/nodes/synthesize.py`).
+That covers the digest text AND its chrome (header, date, count box, section titles, boxes,
+footer, default subject, alert emails), see « Email chrome ».
+
+**Email chrome (since 2026-12-03).** Every reader-visible string the model did not write goes
+through `src/trendsonar/chrome.py`: catalogs `CHROME_EN` (the reference) and `CHROME_FR`
+(same keys and `{placeholders}`, tested), `chrome(profile)` for the digest language, and the
+renderers take the catalog as `t` (English by default). Another language is translated ONCE
+by the synthesis model (JSON, no thinking, prompt as a message list) and cached in
+`<data>/i18n/chrome-*.json`; the helpers are shared with the configurator
+(`src/trendsonar/i18n.py`). **The translation never costs a digest**: no model, bad JSON or a
+lost placeholder gives English chrome plus a warning in `errors`, never an exception; the
+outcome is memoised per process, and the alert emails and `send` read the catalog with
+`translate=False` (no model call when Ollama may be what is down). **Run-log lines stay in
+English** — technical diagnostics built by every node; only the run log's title, headers,
+"Total" and "Errors" are chrome. Catalog values are plain text with plain `{name}` fields
+(numbers formatted by the caller, no format spec), escaped before formatting (`html_text`).
+Prompts stay English (the regulatory calendar's prompt text included). Origin: a French digest
+opened on "Local AI Watch · 43 articles analyzed" — "otherwise it really does not look
+professional", said the maintainer.
+Theme and family labels in the count box are stored in English (the registry must stay
+stable for the counts) and translated at display time by `localized_labels` — one filter
+call for the labels not yet seen, answered as an object keyed by the original label (exact
+keys only: a reordered list would put a count under another subject's name), cached in
+`<data>/i18n/labels-*.json`, English on any failure. A Claude run has its own
+`i18n--<model>` folder (`Paths.data_suffix`), like its database. The footer names the model
+that wrote the digest (it said "Ollama" even under the Claude backend), and none on a
+degraded email. The grounding node no longer checks the count box (`count_box_md`): its
+"(independent sources per week…)" matched the trend vocabulary and was flagged on every
+digest.
 
 Strings that are **matched against digests or articles** are data, not code, and keep French
 alongside English: the grounding trend/hedge vocabulary, month names, the trigger words of
@@ -216,6 +245,8 @@ src/trendsonar/     # The package (`trendsonar` command, `python -m trendsonar`)
   llm.py           # Which model answers each LLM call: Ollama (default) or Claude Code
   reader.py        # The reader brief (reader.yaml) and every prompt built from it
   configure.py     # `trendsonar configure`: interview that writes the reader brief
+  chrome.py        # Every reader-visible label of the email, in the digest language
+  i18n.py          # Catalog validation, translate-once and cache (chrome + configure)
   sources.py       # Its sources step: proposals, search, feed discovery, sources.yaml
   validate.py      # Its check on real articles: filter scores, user disagreements
   paths.py         # Where config, data and .env live: --home > TRENDSONAR_HOME > checkout > XDG
@@ -583,7 +614,8 @@ uvx ruff@0.14.0 check src tests --select F   # before every PR: would have caugh
 
 The tests cover **pure functions** and rare paths, with network and LLM simulated:
 LLM score parsing, title similarity, path resolution and profile validation,
-email rendering (escaping, lists), feed reading
+email rendering (escaping, lists, chrome in the digest language and its translation
+fallback — `tests/test_chrome.py`), feed reading
 (Atom dates, encoding, pre-releases, 404 — `httpx.MockTransport`), digest memory,
 `main.py` alerts, full-text reading (page-chrome cleaning, the length gate, which rejections
 are marked seen, the selection of articles read in full) and figure verification, parsing of SearXNG responses (on a real captured response,

@@ -37,7 +37,6 @@ injected (`Interview(llm, io, ...)`), and the scoring, language and catalog help
 pure functions.
 """
 
-import hashlib
 import json
 import re
 import shutil
@@ -47,6 +46,7 @@ from pathlib import Path
 import yaml
 from langchain_core.messages import HumanMessage
 
+from trendsonar import i18n
 from trendsonar.llm import apply_llm_override, chat_model, clean_json
 from trendsonar.paths import Paths
 from trendsonar.reader import FIELDS, READER_FILE, validate_reader
@@ -370,40 +370,17 @@ answer meaning "yes" in {language}. Return the JSON object only.
 
 {messages}"""
 
-_PLACEHOLDER = re.compile(r"\{(\w+)\}")
-
-
-def _formats(message: str, names: set) -> bool:
-    """The message formats with its placeholders (a stray brace raises in str.format)."""
-    try:
-        message.format(**{n: "x" for n in names})
-        return True
-    except (ValueError, KeyError, IndexError):
-        return False
-
-
-def _valid_translation(reference: dict, translated) -> bool:
-    """
-    Same keys, non-empty strings, the same placeholders in every message, and every message
-    formats: "Precision: {score}/10 }" keeps its placeholder but crashes str.format
-    (independent review, 2026-12-03).
-    """
-    if not isinstance(translated, dict) or set(translated) != set(reference):
-        return False
-    for k, v in reference.items():
-        t = translated[k]
-        names = set(_PLACEHOLDER.findall(v))
-        if not (isinstance(t, str) and t.strip() and set(_PLACEHOLDER.findall(t)) == names
-                and _formats(t, names)):
-            return False
-    return True
+# The generic helpers (validation, cache, translation call) live in trendsonar/i18n.py,
+# shared with the digest's chrome (trendsonar/chrome.py). The old private names stay as
+# aliases: the tests and earlier call sites use them.
+_PLACEHOLDER = i18n.PLACEHOLDER
+_formats = i18n.formats
+_valid_translation = i18n.valid_translation
 
 
 def _cache_name(code: str) -> str:
     """A cache file name per language; a hash keeps non-ASCII names apart (Русский, Ελληνικά)."""
-    ascii_part = re.sub(r"[^a-z0-9]+", "-", code.lower()).strip("-")
-    digest = hashlib.sha1(code.lower().encode("utf-8")).hexdigest()[:8]
-    return f"configure-{ascii_part or 'lang'}-{digest}.json"
+    return i18n.cache_name(code, "configure")
 
 
 def catalog(code: str, llm=None, cache_dir: Path | None = None) -> dict:
@@ -416,31 +393,16 @@ def catalog(code: str, llm=None, cache_dir: Path | None = None) -> dict:
     if code in BUILTIN_MESSAGES:
         return BUILTIN_MESSAGES[code]
     cache = cache_dir / _cache_name(code) if cache_dir else None
-    if cache and cache.is_file():
-        try:
-            cached = json.loads(cache.read_text(encoding="utf-8"))
-            if _valid_translation(MESSAGES_EN, cached):
-                return cached
-        except (OSError, json.JSONDecodeError):
-            pass
+    cached = i18n.load_cached(cache, MESSAGES_EN)
+    if cached is not None:
+        return cached
     if llm is None:
         return MESSAGES_EN
     try:
-        prompt = TRANSLATE_PROMPT.format(language=language_name(code),
-                                         messages=json.dumps(MESSAGES_EN, ensure_ascii=False,
-                                                             indent=1))
-        translated = json.loads(clean_json(ask_model(llm, prompt)))
+        translated = i18n.translate(MESSAGES_EN, language_name(code), llm, TRANSLATE_PROMPT)
     except Exception:
         return MESSAGES_EN
-    if not _valid_translation(MESSAGES_EN, translated):
-        return MESSAGES_EN
-    if cache:
-        try:
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            cache.write_text(json.dumps(translated, ensure_ascii=False, indent=1),
-                             encoding="utf-8")
-        except OSError:
-            pass   # a cache that cannot be written only costs a translation next time
+    i18n.save_cache(cache, translated)
     return translated
 
 

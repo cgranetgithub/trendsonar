@@ -21,12 +21,16 @@ scope of its evidence, but not this one better than a count.
 
 Language. The digest is written in the language chosen by the user (`digest.language`), so
 the vocabulary patterns below (trend markers, disclaimers) exist in French AND in English.
-Add a language here when a profile starts producing digests in it.
+Add a language here when a profile starts producing digests in it. The boxes' labels are
+shown to the reader and come from the chrome catalog of the digest language
+(trendsonar/chrome.py); the patterns are data matched against the digest, not chrome.
 """
 
 import re
 import time
 from html import escape as html_escape
+
+from trendsonar.chrome import CHROME_EN, chrome, html_text
 
 # Vocabulary that turns an observation into a general claim. That slide is what must be
 # supported: saying "Sakana AI published Fugu" commits to nothing, saying "this points to a
@@ -338,34 +342,36 @@ def _clip(text: str, limit: int = 220) -> str:
     return cleaned[:limit] + ("…" if len(cleaned) > limit else "")
 
 
-def render_figures(findings: list) -> str:
+def render_figures(findings: list, t: dict | None = None) -> str:
     """
     Box of figures not found. Orange and not red: a missing figure can be a unit
     conversion ("1.2 billion" for "1,200 million"); it must be looked at, not necessarily
     thrown out. Empty string if everything is found.
+    `t`: the chrome catalog of the digest language (trendsonar/chrome.py), English by default.
     """
     if not findings:
         return ""
+    t = t or CHROME_EN
     orange = "#b9770e"
     items = "".join(
         f"<li style='margin:8px 0'><span style='color:#333'>« {html_escape(f["excerpt"])} »</span><br>"
         f"<span style='color:{orange};font-size:0.85em'>"
-        f"{', '.join(html_escape(c) for c in f["figures"])} — not found in "
-        f"{', '.join(f'[{n}]' for n in f["cited"])}</span></li>"
+        + html_text(t, "fig_not_found",
+                    figures=", ".join(html_escape(c) for c in f["figures"]),
+                    cited=", ".join(f"[{n}]" for n in f["cited"]))
+        + "</span></li>"
         for f in findings
     )
     return (
         f"<div style='margin:24px 0;border:1px solid {orange};border-left:4px solid {orange};"
         f"background:#fdf8ef;padding:14px 18px'>"
         f"<h3 style='color:{orange};font-size:0.9em;font-weight:600;margin:0 0 10px;"
-        f"letter-spacing:0.03em'>⚠️ FIGURES MISSING FROM THE CITED ARTICLES</h3>"
+        f"letter-spacing:0.03em'>{html_text(t, 'fig_title')}</h3>"
         f"<p style='margin:0 0 8px;color:#444;font-size:0.9em'>"
-        f"{len(findings)} passage(s) write a figure that none of the cited articles "
-        f"contains. Check before reusing it.</p>"
+        f"{html_text(t, 'fig_intro', n=len(findings))}</p>"
         f"<ul style='margin:0;padding-left:20px;font-size:0.9em'>{items}</ul>"
         f"<p style='margin:10px 0 0;color:#888;font-size:0.78em'>"
-        f"Deterministic comparison with the full text of the articles. Lines citing an "
-        f"article not read in full are not checked.</p>"
+        f"{html_text(t, 'fig_note')}</p>"
         f"</div>"
     )
 
@@ -374,7 +380,8 @@ def render_figures(findings: list) -> str:
 # Rendering — the alert must be impossible to miss
 # ═══════════════════════════════════════════════════════════════════════════════
 
-def render_grounding(findings: list, min_sources: int, n_trends: int) -> str:
+def render_grounding(findings: list, min_sources: int, n_trends: int,
+                     t: dict | None = None) -> str:
     """
     Renders the alert box. Pure function.
 
@@ -383,42 +390,42 @@ def render_grounding(findings: list, min_sources: int, n_trends: int) -> str:
     would have changed nothing. What is doubtful must jump out before being believed.
 
     Empty string if everything is supported — silence is the normal and desirable behavior.
+    `t`: the chrome catalog of the digest language (trendsonar/chrome.py), English by default.
     """
     if not findings:
         return ""
+    t = t or CHROME_EN
 
     red = "#c0392b"
     items = []
     for f in findings:
         # Both come from the LLM's digest and the feeds (untrusted): escaped like the
         # figures box. Found by the phase 4 review — this box inserted them raw.
-        srcs = ", ".join(html_escape(s, quote=False) for s in f["sources"]) if f["sources"] else "no source cited"
+        srcs = (", ".join(html_escape(s, quote=False) for s in f["sources"]) if f["sources"]
+                else html_text(t, "gr_no_source"))
         items.append(
             f"<li style='margin:8px 0'>"
             f"<span style='color:#333'>« {html_escape(f["excerpt"], quote=False)} »</span><br>"
             f"<span style='color:{red};font-size:0.85em'>"
-            f"{f['n_sources']} independent source(s) out of the {min_sources} required — {srcs}"
-            f"</span></li>"
+            + html_text(t, "gr_count", n=f["n_sources"], required=min_sources, sources=srcs)
+            + "</span></li>"
         )
 
-    proportion = (f" out of {n_trends} trend claim(s)"
-                  if n_trends else "")
-    all_flagged = (" <strong>No trend claim in this digest is properly "
-                   "supported.</strong>" if n_trends and len(findings) >= n_trends else "")
+    intro = (html_text(t, "gr_intro_of", n=len(findings), total=n_trends) if n_trends
+             else html_text(t, "gr_intro", n=len(findings)))
+    all_flagged = (f" <strong>{html_text(t, 'gr_all_flagged')}</strong>"
+                   if n_trends and len(findings) >= n_trends else "")
 
     return (
         f"<div style='margin:24px 0;border:1px solid {red};border-left:4px solid {red};"
         f"background:#fdf3f2;padding:14px 18px'>"
         f"<h3 style='color:{red};font-size:0.9em;font-weight:600;margin:0 0 10px;"
-        f"letter-spacing:0.03em'>⚠️ INSUFFICIENTLY SUPPORTED CLAIMS</h3>"
+        f"letter-spacing:0.03em'>{html_text(t, 'gr_title')}</h3>"
         f"<p style='margin:0 0 8px;color:#444;font-size:0.9em'>"
-        f"{len(findings)} passage(s){proportion} present a trend without the required "
-        f"number of independent sources.{all_flagged} "
-        f"Check the articles before relying on it.</p>"
+        f"{intro}{all_flagged} {html_text(t, 'gr_check')}</p>"
         f"<ul style='margin:0;padding-left:20px;font-size:0.9em'>{''.join(items)}</ul>"
         f"<p style='margin:10px 0 0;color:#888;font-size:0.78em'>"
-        f"Deterministic count of the distinct sources cited per section (from one heading to the next). "
-        f"Two articles from the same outlet count as one source.</p>"
+        f"{html_text(t, 'gr_note')}</p>"
         f"</div>"
     )
 
@@ -457,6 +464,12 @@ def make_grounding_node(profile: dict):
         digest_md = state.get("digest_md", "")
         corpus    = state.get("corpus") or []
         html      = state.get("digest_html", "")
+        # The count box is Python's, not the model's: its "(independent sources per week…)"
+        # matched the trend vocabulary and was flagged "0 source" on every digest (review,
+        # 2026-12-03). Only the model's text is checked.
+        count_box = state.get("count_box_md") or ""
+        if count_box:
+            digest_md = digest_md.replace(count_box, "", 1)
 
         if not digest_md.strip() or not corpus:
             # No digest written: nothing to check, and that is not an anomaly.
@@ -492,7 +505,10 @@ def make_grounding_node(profile: dict):
 
         # The box is inserted into the reserved slot, keeping the marker for the following
         # nodes. `send` always cleans it up at the end.
-        section = render_grounding(findings, min_sources, n_trends) + render_figures(figures)
+        # Labels in the digest language (trendsonar/chrome.py); never raises
+        t = chrome(profile)
+        section = (render_grounding(findings, min_sources, n_trends, t)
+                   + render_figures(figures, t))
         if section:
             html = html.replace(AUDIT_SLOT, section + AUDIT_SLOT)
 

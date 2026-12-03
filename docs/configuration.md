@@ -199,7 +199,7 @@ from `reader.yaml` (`reader`, `signals`, `noise`, `coverage`).
 
 | Key | Type | Shipped | Code default | Effect |
 |---|---|---|---|---|
-| `language` | string | `"en"` | `en` | Language the digest is written in. Codes `fr`, `en`, `de`, `es`, `it`, `pt`, `nl` are mapped to the language name; anything else is passed to the model as written (`Catalan` works). A profile can override it. Code, logs and email chrome stay in English for now. |
+| `language` | string | `"en"` | `en` | Language the digest is written in. Codes `fr`, `en`, `de`, `es`, `it`, `pt`, `nl` are mapped to the language name; anything else is passed to the model as written (`Catalan` works). A profile can override it. The email chrome (header and date, count box, section titles, boxes, footer, default subject, alert emails) follows it: English and French are built in, another language is translated once by the synthesis model and cached in `<data>/i18n/chrome-*.json` (delete the file to have it translated again); if that translation fails the labels stay in English and the run's errors say so. The run-log lines and error messages stay in English. |
 | `schedule_hour` | integer | `7` | `7` | `trendsonar daemon` only: hour of the **daily** run. Ignored by the systemd timers. |
 | `timezone` | string | `""` | local time zone | `trendsonar daemon` only: time zone of `schedule_hour`. Empty means the machine's time zone. |
 

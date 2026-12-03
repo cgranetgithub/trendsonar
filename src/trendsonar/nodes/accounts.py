@@ -45,6 +45,7 @@ from pathlib import Path
 
 import yaml
 
+from trendsonar.chrome import CHROME_EN, chrome, html_text
 from trendsonar.paths import profile_paths, resolve
 
 # Event categories and their trigger words. The patterns apply to the NORMALIZED text
@@ -254,27 +255,46 @@ def match_signals(articles: list[dict], accounts: list[dict], max_age_days: int,
     return signals
 
 
-# Default title of the box. A business-watch profile addresses the reader informally; a
-# neutral-tone profile (an agency demo deliverable) replaces it via accounts.yaml >
-# settings.title.
-DEFAULT_TITLE = "🎯 SIGNALS ON YOUR ACCOUNTS"
+# Default title of the box, in English (the chrome catalog's `acc_title`, translated in the
+# digest language at render time). A business-watch profile addresses the reader
+# informally; a neutral-tone profile (an agency demo deliverable) replaces it via
+# accounts.yaml > settings.title, which is shown as written, in any language.
+DEFAULT_TITLE = CHROME_EN["acc_title"]
+
+# The built-in event categories (TRIGGERS labels, which stay English: they are the keys the
+# signals carry) → their label in the chrome catalog. The profile's extra_triggers have no
+# entry: their label is the profile's own words, shown as written.
+EVENT_KEYS = {
+    "Funding round": "ev_funding",
+    "Acquisition / sale": "ev_acquisition",
+    "Leadership / hiring": "ev_leadership",
+    "New fund": "ev_fund",
+    "Difficulties": "ev_difficulties",
+}
 
 
-def render_signals(signals: list[dict], max_signals: int, title: str = DEFAULT_TITLE) -> str:
+def render_signals(signals: list[dict], max_signals: int, title: str | None = None,
+                   t: dict | None = None) -> str:
     """
     HTML box of the signals. Empty string if there are none: silence is the normal case,
     and a "no signal" box would bring nothing.
+    `title`: the profile's own box title (accounts.yaml > settings.title), else the chrome
+    catalog's. `t`: the chrome catalog of the digest language, English by default.
     """
     if not signals:
         return ""
+    t = t or CHROME_EN
+    title = title or t["acc_title"]
 
     blue = "#0f3460"
     shown = signals[:max_signals]
     rows = []
     for s in shown:
+        # Built-in categories in the digest language, the profile's own labels as written
+        events = " · ".join(t[EVENT_KEYS[e]] if e in EVENT_KEYS else e for e in s["events"])
         # `article_title` and not `title`: the latter is the box title, passed as a
         # parameter, and would be overwritten by the last article's title in the loop.
-        article_title = escape(s["title"]) or "(untitled)"
+        article_title = escape(s["title"]) or html_text(t, "acc_untitled")
         # Only http(s) becomes a link, as in the sources list: a feed entry linking to
         # javascript:… must not become a clickable href in the email or the HTML archive.
         url = s["url"] or ""
@@ -286,7 +306,7 @@ def render_signals(signals: list[dict], max_signals: int, title: str = DEFAULT_T
             f"<strong>{escape(s['account'])}</strong><br>"
             f"<span style='color:#888;font-size:0.8em'>{escape(s['kind'])}</span></td>"
             f"<td style='padding:6px 8px;vertical-align:top'>"
-            f"{escape(' · '.join(s['events']))}</td>"
+            f"{escape(events)}</td>"
             f"<td style='padding:6px 8px;vertical-align:top'>{link}<br>"
             f"<span style='color:#888;font-size:0.8em'>{escape(s['source'])} · "
             f"{s['published'].strftime('%Y-%m-%d')}</span></td>"
@@ -294,8 +314,8 @@ def render_signals(signals: list[dict], max_signals: int, title: str = DEFAULT_T
         )
 
     extra = len(signals) - len(shown)
-    more = (f"<p style='margin:8px 0 0;color:#666;font-size:0.85em'>… and {extra} more "
-            f"signal(s) not shown.</p>" if extra > 0 else "")
+    more = (f"<p style='margin:8px 0 0;color:#666;font-size:0.85em'>"
+            f"{html_text(t, 'acc_more', n=extra)}</p>" if extra > 0 else "")
 
     return (
         f"<div style='margin:24px 0;border:1px solid {blue}40;border-left:4px solid {blue};"
@@ -304,12 +324,12 @@ def render_signals(signals: list[dict], max_signals: int, title: str = DEFAULT_T
         f"letter-spacing:0.03em'>{escape(title)}</h3>"
         f"<table style='width:100%;border-collapse:collapse;font-size:0.88em'>"
         f"<tr style='color:#666;text-align:left;border-bottom:1px solid #ddd'>"
-        f"<th style='padding:4px 8px'>Account</th><th style='padding:4px 8px'>Event</th>"
-        f"<th style='padding:4px 8px'>Article</th></tr>"
+        f"<th style='padding:4px 8px'>{html_text(t, 'acc_account')}</th>"
+        f"<th style='padding:4px 8px'>{html_text(t, 'acc_event')}</th>"
+        f"<th style='padding:4px 8px'>{html_text(t, 'acc_article')}</th></tr>"
         f"{''.join(rows)}</table>{more}"
         f"<p style='margin:10px 0 0;color:#888;font-size:0.78em'>"
-        f"Deterministic matching: account name and trigger word in the title or summary of "
-        f"a new article. No model is involved — check by opening the article.</p>"
+        f"{html_text(t, 'acc_note')}</p>"
         f"</div>"
     )
 
@@ -348,8 +368,9 @@ def make_accounts_node(profile: dict):
     # Maximum age of an article to count as a signal, and display cap.
     max_age_days = int(options.get("max_age_days", 21))
     max_signals = int(options.get("max_signals", 15))
-    # Box title: the default is informal, a neutral-tone profile replaces it.
-    title = options.get("title") or DEFAULT_TITLE
+    # Box title: the default (chrome catalog, digest language) is informal, a neutral-tone
+    # profile replaces it.
+    title = options.get("title") or None
 
     def accounts_node(state: dict) -> dict:
         t0 = time.monotonic()
@@ -374,7 +395,7 @@ def make_accounts_node(profile: dict):
         articles = state.get("articles_raw") or []
         try:
             signals = match_signals(articles, accounts, max_age_days, triggers=triggers)
-            section = render_signals(signals, max_signals, title)
+            section = render_signals(signals, max_signals, title, chrome(profile))
         except Exception as e:
             # A regex that blows up must not cost the digest.
             print(f"[accounts] ⚠️ matching impossible: {e}")

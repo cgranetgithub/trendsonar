@@ -23,8 +23,10 @@ read at module level: pytest must be able to import this file.
 
 Language. The prompt is in English; the verdict and justifications, which are shown in the
 email next to the digest, are requested in the digest's language (`language` argument,
-coming from `digest_language(profile)`). Criteria labels in the HTML are English: they are
-interface labels, not digest text.
+coming from `digest_language(profile)`). The labels of the HTML sections (titles, criteria,
+table headers, severities, stages) are chrome in the same language, from the catalog of
+trendsonar/chrome.py: `CRITERIA` keeps the English labels for the prompt, the renderers take
+`t` (English by default). Since 2026-12-03; until then the labels were English.
 """
 
 import json
@@ -37,6 +39,7 @@ import time
 from pathlib import Path
 
 from trendsonar import reader
+from trendsonar.chrome import CHROME_EN, chrome
 from trendsonar.paths import profile_paths
 
 
@@ -637,22 +640,30 @@ def _bar(rating: float | None, width: int = 14) -> str:
     return ("█" * filled) + ("░" * (width - filled))
 
 
-def _footer(meta: dict) -> str:
+def _label(t: dict, key: str, **values) -> str:
+    """A chrome label for HTML: escaped like reviewer text, then formatted."""
+    return _esc(t[key]).format(**values)
+
+
+def _footer(meta: dict, t: dict | None = None) -> str:
     """Where the judgment comes from and what it cost. Pure function."""
+    t = t or CHROME_EN
     parts = []
     if meta.get("model"):    parts.append(_esc(meta["model"]))
-    if meta.get("searches"): parts.append(f"{meta['searches']} web searches")
+    if meta.get("searches"): parts.append(_label(t, "au_searches", n=meta["searches"]))
     if meta.get("tokens_in"):
-        parts.append(f"{meta['tokens_in']:,}→{meta.get('tokens_out', 0):,} tokens".replace(",", " "))
+        parts.append(_label(t, "au_tokens",
+                            tokens_in=f"{meta['tokens_in']:,}".replace(",", " "),
+                            tokens_out=f"{meta.get('tokens_out', 0):,}".replace(",", " ")))
     if meta.get("cost") is not None:
         # With the claude_cli backend nothing is billed per call: the figure is what the same
         # tokens would cost at API list price, kept so that both backends stay comparable.
-        parts.append(f"${meta['cost']:.3f} at API list price, covered by the Claude subscription"
+        parts.append(_label(t, "au_cost_subscription", cost=f"{meta['cost']:.3f}")
                      if meta.get("subscription") else f"${meta['cost']:.3f}")
     if meta.get("duration_s"):       parts.append(f"{meta['duration_s']:.0f}s")
     if meta.get("average") is not None:
-        parts.append(f"average of the {meta.get('n_history', 0)} previous audits: "
-                     f"{meta['average']:.1f}/10")
+        parts.append(_label(t, "au_average", n=meta.get("n_history", 0),
+                            average=f"{meta['average']:.1f}"))
     return (f"<p style='margin:14px 0 0;color:#999;font-size:0.8em'>"
             f"{' · '.join(parts)}</p>") if parts else ""
 
@@ -665,7 +676,7 @@ def _notes_html(notes: list) -> str:
         for n in notes or [])
 
 
-def _render_audit(result: dict, meta: dict) -> str:
+def _render_audit(result: dict, meta: dict, t: dict | None = None) -> str:
     """
     Short audit section, right under the digest: overall rating, verdict, the three findings
     to read first, and one line per criterion. Pure function: no network, no database.
@@ -674,12 +685,14 @@ def _render_audit(result: dict, meta: dict) -> str:
     duration, historical average, notes. Every text coming from the model is HTML-escaped:
     a passage quoting "<script>" or "a < b" must render as text, never as markup.
     All styles are inline: Gmail strips <style> blocks.
+    `t`: the chrome catalog of the digest language (trendsonar/chrome.py), English by default.
     """
     if not result:
         return ""
+    t = t or CHROME_EN
 
     overall = result.get("overall")
-    rating_text = f"{overall:.0f}/10" if overall is not None else "not rated"
+    rating_text = f"{overall:.0f}/10" if overall is not None else _label(t, "au_not_rated")
     banner = (
         f"<div style='background:{_AMBER_LIGHT};border-left:3px solid {_AMBER_TITLE};"
         f"padding:12px 16px;margin:0 0 14px'>"
@@ -691,7 +704,7 @@ def _render_audit(result: dict, meta: dict) -> str:
     )
     findings = result.get("top_findings") or []
     top = ("<p style='margin:10px 0 4px;color:#333;font-weight:600;font-size:0.9em'>"
-           "To read first</p><ol style='margin:0 0 12px;padding-left:20px;color:#444;"
+           + _label(t, "au_read_first") + "</p><ol style='margin:0 0 12px;padding-left:20px;color:#444;"
            "font-size:0.9em'>" + "".join(f"<li style='margin:4px 0'>{_esc(f)}</li>"
                                          for f in findings) + "</ol>") if findings else ""
 
@@ -702,47 +715,45 @@ def _render_audit(result: dict, meta: dict) -> str:
                  "font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#111;white-space:nowrap")
     criteria = result.get("criteria") or {}
     rows = []
-    for i, (key, label, _) in enumerate(CRITERIA):
+    for i, (key, _, _) in enumerate(CRITERIA):
         rating = result.get(key)
         background = "background:#faf7f0;" if i % 2 else ""
         why = (criteria.get(key) or {}).get("why") or (result.get("justifications") or {}).get(key, "")
         rows.append(
-            f"<tr><td style='{td};{background}'>{label}</td>"
+            f"<tr><td style='{td};{background}'>{_label(t, 'crit_' + key)}</td>"
             f"<td style='{td_rating};{background}'>{'—' if rating is None else f'{rating:.0f}'} "
             f"<span style='color:{_AMBER_TITLE}'>{_bar(rating, 10)}</span></td>"
             f"<td style='{td};{background}color:#666'>{_esc(why)}</td></tr>"
         )
     table = (
         f"<table style='border-collapse:collapse;width:100%;margin:0 0 10px;font-size:0.9em'>"
-        f"<thead><tr><th style='{th}'>Criterion</th><th style='{th}'>Rating</th>"
-        f"<th style='{th}'>Why this rating</th></tr></thead>"
+        f"<thead><tr><th style='{th}'>{_label(t, 'au_criterion')}</th>"
+        f"<th style='{th}'>{_label(t, 'au_rating')}</th>"
+        f"<th style='{th}'>{_label(t, 'au_why_rating')}</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table>"
     )
-    pointer = ("<p style='margin:6px 0 0;color:#888;font-size:0.82em'>Full audit report — "
-               "strengths, defects, biases, diagnosis of the pipeline — at the bottom of this "
-               "email.</p>")
+    pointer = ("<p style='margin:6px 0 0;color:#888;font-size:0.82em'>"
+               + _label(t, "au_pointer") + "</p>")
     disclaimer = (
         "<p style='margin:6px 0 0;color:#999;font-size:0.8em;font-style:italic'>"
-        "This judgment is itself produced by a language model. It flags doubts, "
-        "it does not settle them.</p>"
+        + _label(t, "au_disclaimer") + "</p>"
     )
     return (
         f"<div style='margin-top:40px;border-top:1px solid #ddd;padding-top:16px'>"
         f"<h3 style='color:{_AMBER_TITLE};font-size:0.85em;font-weight:600;margin:0 0 10px;"
-        f"letter-spacing:0.05em'>🔍 DIGEST COUNTER-REVIEW</h3>"
+        f"letter-spacing:0.05em'>{_label(t, 'au_title')}</h3>"
         f"{banner}{top}{table}{pointer}{_notes_html(meta.get('notes'))}"
-        f"{_footer(meta)}{disclaimer}</div>"
+        f"{_footer(meta, t)}{disclaimer}</div>"
     )
 
 
 _SEVERITY_COLORS = {"high": "#c0392b", "medium": "#b9770e", "low": "#7f8c8d"}
-_STAGE_LABELS = {
-    "sources": "Sources", "filter": "Filter", "selection": "Selection", "brief": "Brief",
-    "instructions": "Instructions", "local_model": "Local model", "checks": "Checks",
-}
+# The pipeline stages the reviewer may name (`stage` of a diagnosis) — their label is the
+# chrome catalog's "stage_<name>", in the digest language
+_STAGES = ("sources", "filter", "selection", "brief", "instructions", "local_model", "checks")
 
 
-def _render_audit_report(result: dict) -> str:
+def _render_audit_report(result: dict, t: dict | None = None) -> str:
     """
     Full audit report, at the bottom of the email: per-criterion explanation (why, what is
     good, what is missing, what would raise it), strengths, defects by severity, biases,
@@ -751,9 +762,11 @@ def _render_audit_report(result: dict) -> str:
 
     The point (the maintainer, 2026-11-27): "it must really help me understand and improve" — hence
     the diagnosis table, which ties each defect to a stage of the pipeline and a change.
+    `t`: the chrome catalog of the digest language (trendsonar/chrome.py), English by default.
     """
     if not result:
         return ""
+    t = t or CHROME_EN
     h4 = (f"<h4 style='color:{_AMBER_TITLE};font-size:0.9em;margin:20px 0 6px;"
           f"font-weight:600'>")
     small = "font-size:0.9em;color:#444"
@@ -767,23 +780,24 @@ def _render_audit_report(result: dict) -> str:
     # Per criterion
     criteria = result.get("criteria") or {}
     blocks = []
-    for key, label, _ in CRITERIA:
+    for key, _, _ in CRITERIA:
         c = criteria.get(key) or {}
         if not any(c.values()):
             continue
         rating = result.get(key)
-        lines = [f"<b>{label}</b> — {'—' if rating is None else f'{rating:.0f}/10'}"]
-        for field, name in (("why", "Why"), ("good", "What is right"),
-                            ("missing", "What is wrong or missing"),
-                            ("to_improve", "What would raise it")):
+        lines = [f"<b>{_label(t, 'crit_' + key)}</b> — "
+                 f"{'—' if rating is None else f'{rating:.0f}/10'}"]
+        for field, name in (("why", "au_why"), ("good", "au_good"),
+                            ("missing", "au_missing"), ("to_improve", "au_to_improve")):
             if c.get(field):
-                lines.append(f"<span style='color:#888'>{name}:</span> {_esc(c[field])}")
+                lines.append(f"<span style='color:#888'>{_label(t, name)}:</span> "
+                             f"{_esc(c[field])}")
         blocks.append("<div style='margin:8px 0 12px;" + small + "'>" + "<br>".join(lines) + "</div>")
     if blocks:
-        parts.append(h4 + "Each rating explained</h4>" + "".join(blocks))
+        parts.append(h4 + _label(t, "au_explained") + "</h4>" + "".join(blocks))
 
     if result.get("strengths"):
-        parts.append(h4 + "What works — to keep</h4>"
+        parts.append(h4 + _label(t, "au_strengths") + "</h4>"
                      + ul(_esc(s) for s in result["strengths"]))
 
     defects = sorted(result.get("defects") or [],
@@ -792,14 +806,14 @@ def _render_audit_report(result: dict) -> str:
         items = []
         for d in defects:
             sev = d.get("severity")
-            tag = (f"<span style='color:{_SEVERITY_COLORS[sev]};font-weight:600'>[{sev}]</span> "
-                   if sev in _SEVERITY_COLORS else "")
+            tag = (f"<span style='color:{_SEVERITY_COLORS[sev]};font-weight:600'>"
+                   f"[{_label(t, 'sev_' + sev)}]</span> " if sev in _SEVERITY_COLORS else "")
             problem = f" — {_esc(d['problem'])}" if d.get("problem") else ""
             items.append(f"{tag}« {_esc(d.get('passage', ''))} »{problem}")
-        parts.append(h4 + "Defects</h4>" + ul(items))
+        parts.append(h4 + _label(t, "au_defects") + "</h4>" + ul(items))
 
     if result.get("biases"):
-        parts.append(h4 + "Biases</h4>" + ul(
+        parts.append(h4 + _label(t, "au_biases") + "</h4>" + ul(
             f"<b>{_esc(b.get('bias', ''))}</b>"
             + (f" — {_esc(b['evidence'])}" if b.get("evidence") else "")
             for b in result["biases"]))
@@ -811,45 +825,52 @@ def _render_audit_report(result: dict) -> str:
         td = "padding:6px 10px;border:1px solid #e8e0d0;vertical-align:top;color:#444;font-size:0.85em"
         rows = []
         for d in diagnosis:
-            stage = _STAGE_LABELS.get(d.get("stage"), _esc(d.get("stage") or ""))
+            stage = (_label(t, "stage_" + d["stage"]) if d.get("stage") in _STAGES
+                     else _esc(d.get("stage") or ""))
             conf = d.get("confidence")
             conf_txt = ("<br><span style='color:#888;font-size:0.9em'>"
-                        + ("observed" if conf == "observed" else "hypothesis") + "</span>"
-                        if conf else "")
-            effect = (f"<br><span style='color:#888'>Effect:</span> {_esc(d['expected_effect'])}"
-                      if d.get("expected_effect") else "")
+                        + _label(t, "au_observed" if conf == "observed" else "au_hypothesis")
+                        + "</span>" if conf else "")
+            effect = (f"<br><span style='color:#888'>{_label(t, 'au_effect')}:</span> "
+                      f"{_esc(d['expected_effect'])}" if d.get("expected_effect") else "")
             rows.append(
                 f"<tr><td style='{td}'>{_esc(d.get('symptom', ''))}</td>"
                 f"<td style='{td}'>{_esc(d.get('likely_cause', ''))}</td>"
                 f"<td style='{td};white-space:nowrap'>{stage}{conf_txt}</td>"
                 f"<td style='{td}'>{_esc(d.get('change', ''))}{effect}</td></tr>")
         parts.append(
-            h4 + "Why the pipeline produced this — and what to change</h4>"
+            h4 + _label(t, "au_diagnosis") + "</h4>"
             f"<table style='border-collapse:collapse;width:100%;margin:4px 0'>"
-            f"<thead><tr><th style='{th}'>Symptom</th><th style='{th}'>Likely cause</th>"
-            f"<th style='{th}'>Stage</th><th style='{th}'>Change</th></tr></thead>"
+            f"<thead><tr><th style='{th}'>{_label(t, 'au_symptom')}</th>"
+            f"<th style='{th}'>{_label(t, 'au_cause')}</th>"
+            f"<th style='{th}'>{_label(t, 'au_stage')}</th>"
+            f"<th style='{th}'>{_label(t, 'au_change')}</th></tr></thead>"
             f"<tbody>{''.join(rows)}</tbody></table>"
-            "<p style='margin:6px 0 0;color:#999;font-size:0.8em'>Proposals only: nothing is "
-            "changed automatically. Recurring ones are worth a fix — run /audit-review.</p>")
+            "<p style='margin:6px 0 0;color:#999;font-size:0.8em'>"
+            + _label(t, "au_proposals") + "</p>")
 
     if result.get("missed"):
-        parts.append(h4 + "What the review missed</h4>" + ul(_esc(m) for m in result["missed"]))
+        parts.append(h4 + _label(t, "au_missed") + "</h4>"
+                     + ul(_esc(m) for m in result["missed"]))
 
     if not parts:
         return ""
     return (
         f"<div style='margin-top:40px;border-top:2px solid {_AMBER_TITLE};padding-top:16px'>"
         f"<h3 style='color:{_AMBER_TITLE};font-size:0.85em;font-weight:600;margin:0 0 6px;"
-        f"letter-spacing:0.05em'>🔍 FULL AUDIT REPORT</h3>{''.join(parts)}</div>"
+        f"letter-spacing:0.05em'>{_label(t, 'au_report_title')}</h3>{''.join(parts)}</div>"
     )
 
 
-def _render_audit_unavailable(message: str) -> str:
+def _render_audit_unavailable(message: str, t: dict | None = None) -> str:
     """Short notice under the digest when the audit failed: the email's run log is rendered
-    before the audit runs, so without this an audit failure would leave no trace at all."""
+    before the audit runs, so without this an audit failure would leave no trace at all.
+    The label is chrome (digest language); `message` is an English diagnostic, like the run
+    log's lines."""
+    t = t or CHROME_EN
     return (f"<div style='margin-top:30px;border-top:1px solid #ddd;padding-top:10px;"
-            f"color:#b9770e;font-size:0.85em'>🔍 Counter-review unavailable for this digest: "
-            f"{_esc(message)}</div>")
+            f"color:#b9770e;font-size:0.85em'>"
+            f"{_label(t, 'au_unavailable', message=_esc(message))}</div>")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -903,6 +924,8 @@ def make_audit_node(profile: dict, run_audit=None):
         """
         t0 = time.monotonic()
         html = state.get("digest_html", "")
+        # Section labels in the digest language (trendsonar/chrome.py); never raises
+        t = chrome(profile)
 
         def insert_section(section_html: str, report_html: str = "") -> str:
             """Fills both audit slots: the summary under the digest, the full report at the
@@ -919,7 +942,7 @@ def make_audit_node(profile: dict, run_audit=None):
                 "duration_s": time.monotonic() - t0,
             }
             return {
-                "digest_html": insert_section(_render_audit_unavailable(message)),
+                "digest_html": insert_section(_render_audit_unavailable(message, t)),
                 "errors":      errors,
                 "run_log":     list(state.get("run_log", [])) + [log_entry],
             }
@@ -1005,8 +1028,8 @@ def make_audit_node(profile: dict, run_audit=None):
             "duration_s": time.monotonic() - t0,
         }
         output = {
-            "digest_html": insert_section(_render_audit(result, meta),
-                                          _render_audit_report(result)),
+            "digest_html": insert_section(_render_audit(result, meta, t),
+                                          _render_audit_report(result, t)),
             "audit":       result,
             "run_log":     list(state.get("run_log", [])) + [log_entry],
         }
