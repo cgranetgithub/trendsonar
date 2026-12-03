@@ -29,6 +29,11 @@ English** — technical diagnostics built by every node; only the run log's titl
 (numbers formatted by the caller, no format spec), escaped before formatting (`html_text`).
 Prompts stay English (the regulatory calendar's prompt text included). Origin: a French digest
 opened on "Local AI Watch · 43 articles analyzed" — "ça fait vraiment pas très qualitatif".
+Theme and family labels in the count box are stored in English (the registry must stay
+stable for the counts) and translated at display time by `localized_labels` — one filter
+call for the labels not yet seen, cached in `<data>/i18n/labels-*.json`, English on any
+failure. The footer names the model that wrote the digest (it said "Ollama" even under the
+Claude backend).
 Not covered: theme and family labels in the count box are data (the registry's, the
 maintainer's `families.yaml`).
 

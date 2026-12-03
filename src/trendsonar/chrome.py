@@ -30,6 +30,7 @@ format them, so a translated label can never inject markup. Markdown strings (th
 the degraded-digest and alert texts) go through `_md_to_html`, which escapes too.
 """
 
+import json
 import re
 
 from trendsonar import i18n
@@ -39,7 +40,8 @@ CHROME_EN = {
     # Email header, title and footer (synthesize._render_html), default subject (send)
     "watch_title": "{name} Watch",
     "articles_analyzed": "{n} articles analyzed",
-    "footer": "Generated locally · profile {profile} · Ollama",
+    "footer": "Profile {profile} · written by {model}",
+    "footer_plain": "Profile {profile}",
     "subject": "{name} Watch — {date}",
     # Sources list and run log (synthesize._render_sources, _render_run_log)
     "sources_title": "📚 SOURCES ({n} articles)",
@@ -181,7 +183,8 @@ CHROME_EN = {
 CHROME_FR = {
     "watch_title": "Veille {name}",
     "articles_analyzed": "{n} articles analysés",
-    "footer": "Généré localement · profil {profile} · Ollama",
+    "footer": "Profil {profile} · rédigé par {model}",
+    "footer_plain": "Profil {profile}",
     "subject": "Veille {name} — {date}",
     "sources_title": "📚 SOURCES ({n} articles)",
     "log_title": "📋 RAPPORT D'EXÉCUTION",
@@ -433,3 +436,60 @@ def chrome_and_warning(profile: dict, translate: bool = True) -> tuple[dict, str
 def chrome(profile: dict, translate: bool = True) -> dict:
     """The chrome catalog for the profile's digest language (English on any failure)."""
     return chrome_and_warning(profile, translate)[0]
+
+
+# ── theme labels ─────────────────────────────────────────────────────────────
+
+LABELS_PROMPT = """Translate these short subject labels of a weekly trend newsletter into
+{language}. Keep product, model, company and project names, acronyms and numbers as they
+are; translate the rest naturally and briefly. Return a JSON object
+{{"labels": [...]}} with exactly one translation per label, in the same order.
+
+{labels}"""
+
+
+def localized_labels(profile: dict, labels: list[str]) -> tuple[dict, str]:
+    """
+    {label: label in the digest language} for the theme and family labels shown in the
+    count box, and a warning ("" if none). The registry stores labels in English (the
+    filter creates them so, and they must stay stable for the counts); a French digest
+    showed "RL training for agentic coding models" above French prose. One call for the
+    labels not yet translated (filter model, JSON), cached in <data>/i18n/; any failure
+    leaves the labels in English. Never raises.
+    """
+    identity = {label: label for label in labels}
+    if not labels or language_code(profile) == "en":
+        return identity, ""
+    try:
+        from trendsonar.nodes.synthesize import digest_language
+        language = digest_language(profile)
+        cache = profile_paths(profile).data_dir / "i18n" / i18n.cache_name(language, "labels")
+        known = {}
+        if cache.is_file():
+            loaded = json.loads(cache.read_text(encoding="utf-8"))
+            known = loaded if isinstance(loaded, dict) else {}
+    except Exception as e:
+        return identity, f"chrome: theme labels left in English ({e})"
+    missing = [label for label in dict.fromkeys(labels) if label not in known]
+    warning = ""
+    if missing:
+        try:
+            from langchain_core.messages import HumanMessage
+            from trendsonar.llm import chat_model, clean_json
+            llm = chat_model(profile.get("settings") or {}, "filter", temperature=0,
+                             reasoning=False, format="json", num_ctx=8_192)
+            prompt = LABELS_PROMPT.format(language=language, labels=json.dumps(
+                missing, ensure_ascii=False, indent=1))
+            data = json.loads(clean_json(llm.invoke([HumanMessage(content=prompt)]).content))
+            got = data.get("labels") if isinstance(data, dict) else None
+            if (not isinstance(got, list) or len(got) != len(missing)
+                    or not all(isinstance(g, str) and g.strip() for g in got)):
+                raise ValueError("not one label per label")
+            known.update({m: g.strip() for m, g in zip(missing, got)})
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps(known, ensure_ascii=False, indent=1), encoding="utf-8")
+        except Exception as e:
+            warning = (f"chrome: theme labels left in English ({type(e).__name__}: "
+                       f"{str(e)[:120]})")
+            print(f"[chrome] ⚠️ {warning}")
+    return {label: known.get(label, label) for label in labels}, warning

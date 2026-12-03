@@ -31,7 +31,7 @@ from tests.test_trend_digest import SPIKE, SYNTH, FakeLLM, _corpus, _profile
 
 # English chrome that must not appear in a French digest
 ENGLISH_CHROME = ["Watch", "articles analyzed", "EXECUTION REPORT", ">Node<", ">Summary<",
-                  ">Duration<", "Generated locally", "What the counting detected",
+                  ">Duration<", "Profile p", "What the counting detected",
                   "sources this week", "⚠️ Errors:"]
 
 
@@ -121,7 +121,7 @@ def test_a_french_digest_has_no_english_chrome(tmp_path, monkeypatch):
         assert english not in html, english
     for french in ['<html lang="fr">', "Veille P", "1er décembre 2026", "3 articles analysés",
                    "RAPPORT D'EXÉCUTION", ">Étape<", ">Résumé<", ">Durée<",
-                   "⚠️ Erreurs :", "Généré localement · profil p",
+                   "⚠️ Erreurs :", "Profil p",
                    "Ce que le comptage a détecté", "3 sources cette semaine, ≈0.4 attendues"]:
         assert french in html, french
     # the run-log lines themselves stay English diagnostics
@@ -132,7 +132,7 @@ def test_an_english_digest_is_unchanged(tmp_path, monkeypatch):
     out, _ = _digest(tmp_path, monkeypatch, "en")
     html = out["digest_html"]
     for english in ['<html lang="en">', "P Watch", "1 December 2026", "3 articles analyzed",
-                    "EXECUTION REPORT", ">Node<", "Generated locally · profile p",
+                    "EXECUTION REPORT", ">Node<", "Profile p",
                     "What the counting detected", "3 sources this week, ≈0.4 expected"]:
         assert english in html, english
 
@@ -279,3 +279,45 @@ def test_a_failed_translation_never_costs_the_digest(tmp_path, monkeypatch):
     assert "## La thèse" in out["digest_md"]                   # the digest is written
     assert '<html lang="de">' in out["digest_html"] and "P Watch" in out["digest_html"]
     assert any(e.startswith("chrome: no German translation") for e in out["errors"])
+
+
+# ── theme labels and footer (2026-12-03) ─────────────────────────────────────
+
+class LabelsLLM:
+    """Answers the labels prompt; counts calls."""
+
+    def __init__(self, answer):
+        self.answer, self.calls = answer, 0
+
+    def invoke(self, messages):
+        assert isinstance(messages, list)
+        self.calls += 1
+        return type("M", (), {"content": self.answer})()
+
+
+def test_theme_labels_are_translated_once_and_cached(tmp_path, monkeypatch):
+    profile = {**_profile(tmp_path), "language": "fr"}
+    llm = LabelsLLM(json.dumps({"labels": ["Entraînement RL des modèles de code agentiques"]}))
+    monkeypatch.setattr(llm_mod, "chat_model", lambda *a, **k: llm)
+    got, warning = chrome_mod.localized_labels(profile, ["RL training for agentic coding models"])
+    assert got == {"RL training for agentic coding models":
+                   "Entraînement RL des modèles de code agentiques"} and warning == ""
+    chrome_mod.localized_labels(profile, ["RL training for agentic coding models"])
+    assert llm.calls == 1                                   # second time from the cache
+
+
+def test_theme_labels_stay_english_on_a_bad_answer_or_an_english_digest(tmp_path, monkeypatch):
+    profile = {**_profile(tmp_path), "language": "fr"}
+    monkeypatch.setattr(llm_mod, "chat_model",
+                        lambda *a, **k: LabelsLLM(json.dumps({"labels": []})))
+    got, warning = chrome_mod.localized_labels(profile, ["A label"])
+    assert got == {"A label": "A label"} and "left in English" in warning
+    english = {**_profile(tmp_path), "language": "en"}
+    assert chrome_mod.localized_labels(english, ["A label"]) == ({"A label": "A label"}, "")
+
+
+def test_the_footer_names_the_model_that_wrote_the_digest():
+    from trendsonar.nodes.synthesize import _render_html
+    out = _render_html("x", "2026-12-03", 3, "p", "fr", t=CHROME_FR, model="claude-opus-5-5")
+    assert "Profil p · rédigé par claude-opus-5-5" in out and "Ollama" not in out
+    assert "Profile p<" in _render_html("x", "2026-12-03", 0, "p")   # alert emails: no model

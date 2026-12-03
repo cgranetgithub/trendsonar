@@ -295,7 +295,7 @@ def _local_inventory(settings: dict) -> str:
 
 def _render_html(digest_md: str, run_date: str, article_count: int, profile_name: str,
                  lang: str = "en", display_name: str | None = None,
-                 t: dict | None = None) -> str:
+                 t: dict | None = None, model: str | None = None) -> str:
     """
     Wrap the Markdown digest, converted to HTML, in a complete email template.
     The styles are inline-compatible with Gmail (no external <style>).
@@ -308,7 +308,10 @@ def _render_html(digest_md: str, run_date: str, article_count: int, profile_name
                       name=html.escape(display_name or _display_name(profile_name)))
     shown_date = html.escape(display_date(run_date, lang))
     analyzed = html_text(t, "articles_analyzed", n=article_count)
-    footer = html_text(t, "footer", profile=html.escape(profile_name))
+    # the model that wrote the digest (it was "Ollama" even under the Claude backend)
+    footer = (html_text(t, "footer", profile=html.escape(profile_name),
+                        model=html.escape(model)) if model
+              else html_text(t, "footer_plain", profile=html.escape(profile_name)))
     return f"""<!DOCTYPE html>
 <html lang="{html.escape(lang)}">
 <head>

@@ -44,7 +44,7 @@ from trendsonar.nodes.fulltext import verified_sentences
 from trendsonar.nodes.grounding import figures_not_in
 from trendsonar.nodes import rankings as _rankings
 from trendsonar.nodes.fulltext import min_article_chars
-from trendsonar.chrome import chrome_and_warning, language_code
+from trendsonar.chrome import chrome_and_warning, language_code, localized_labels
 from trendsonar.nodes.synthesize import (AUDIT_REPORT_SLOT, AUDIT_SLOT,
                                          NUM_CTX_SYNTHESIZE, _continuity_block,
                                          _format_articles, _local_inventory, _previous_trends,
@@ -415,7 +415,7 @@ def make_trend_digest_node(profile: dict):
         # synthesize: a past digest's title must not make a figure look supported
         return corpus, prompt, articles_text, continuity
 
-    def box(signals: list, weeks: int, t: dict) -> str:
+    def box(signals: list, weeks: int, t: dict, labels: dict | None = None) -> str:
         # Numbers are formatted here, not in the catalog: a translated message carries
         # plain {placeholders} only (trendsonar/chrome.py)
         lines = [t["count_box"].format(weeks=weeks), ""]
@@ -426,7 +426,8 @@ def make_trend_digest_node(profile: dict):
             else:
                 nums = t["count_rise"].format(recent=f"{s['share_recent']:.0%}",
                                               before=f"{s['share_before']:.0%}")
-            lines.append(f"- {s['label']} — {nums} `{_sparkline(s['curve'])}`")
+            label = (labels or {}).get(s["label"], s["label"])
+            lines.append(f"- {label} — {nums} `{_sparkline(s['curve'])}`")
         if not signals:
             lines.append(f"- {t['count_nothing']}")
         return "\n".join(lines)
@@ -456,7 +457,11 @@ def make_trend_digest_node(profile: dict):
             failed = True
             shown_md = t["failed_all"].format(error=e)
         else:
-            shown_md = (box(signals, weeks, t) + "\n\n" + body) if corpus else t["no_corpus"]
+            labels, labels_warning = localized_labels(profile, [s["label"] for s in signals])
+            if labels_warning:
+                errors.append(labels_warning)
+            shown_md = ((box(signals, weeks, t, labels) + "\n\n" + body) if corpus
+                        else t["no_corpus"])
             if corpus and not body:
                 failed = True
                 errors.append("trend_digest: the model returned an empty digest")
@@ -498,7 +503,7 @@ def make_trend_digest_node(profile: dict):
                 errors.append(f"rankings: extraction failed — {e}")
 
         html = _render_html(shown_md, run_date, len(corpus), name, lang_code,
-                            display_name=display_name, t=t)
+                            display_name=display_name, model=model, t=t)
         regulatory_html = state.get("regulatory_context", "")
         if regulatory_html:
             html = html.replace(AUDIT_SLOT, AUDIT_SLOT + regulatory_html)
