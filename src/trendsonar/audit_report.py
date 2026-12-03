@@ -35,7 +35,7 @@ DB_DIR: Path | None = None
 # Short column headers, in the order of CRITERIA. The full labels live in audit.py.
 SHORT_LABELS = {
     "grounding": "ground", "overreach": "overr", "representativeness": "repres",
-    "diversity": "divers", "neutrality": "neutr",
+    "diversity": "divers", "neutrality": "neutr", "clarity": "clear",
 }
 
 # A change of less than this many points between the recent and the earlier average is

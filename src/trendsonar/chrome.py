@@ -135,6 +135,7 @@ CHROME_EN = {
     "crit_representativeness": "Representativeness",
     "crit_diversity": "Source diversity",
     "crit_neutrality": "Neutrality",
+    "crit_clarity": "Clarity for a new reader",
     # Full audit report at the bottom (audit._render_audit_report)
     "au_report_title": "🔍 FULL AUDIT REPORT",
     "au_explained": "Each rating explained",
@@ -279,6 +280,7 @@ CHROME_FR = {
     "crit_representativeness": "Représentativité",
     "crit_diversity": "Diversité des sources",
     "crit_neutrality": "Neutralité",
+    "crit_clarity": "Clarté pour un nouveau lecteur",
     "au_report_title": "🔍 RAPPORT D'AUDIT COMPLET",
     "au_explained": "Chaque note expliquée",
     "colon": "\u00a0:",

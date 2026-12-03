@@ -352,7 +352,7 @@ flowchart LR
         tf[("theme_family<br/>theme_id, family")]
         meta[("registry_meta<br/>key, value")]
         rank[("model_rankings<br/>id, date, model, use_case,<br/>source, note, provenance")]
-        aud[("digest_audits<br/>id, run_date, profile, model,<br/>5 criteria, overall, verdict, report_json,<br/>tokens_in, tokens_out, cost_usd, created_at, backend")]
+        aud[("digest_audits<br/>id, run_date, profile, model,<br/>6 criteria (clarity since 2026-12-03), overall, verdict, report_json,<br/>tokens_in, tokens_out, cost_usd, created_at, backend")]
     end
     subgraph reports["data/reports/PROFILE/"]
         html[/"DATE.html - digest as delivered"/]
