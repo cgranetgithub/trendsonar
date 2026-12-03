@@ -273,6 +273,12 @@ Writing:
   machine, cheaper than what) — with the comparison taken from the articles. No token counts,
   parameter counts, benchmark scores or prices in a row: a sentence of numbers is not
   information.
+- Faithful, not smooth: a letter that hides what limits a fact misleads. Keep in the prose,
+  in one sentence, the caveat that changes how far a fact goes — the author's own
+  reservation, a test run on other hardware or on a hosted service (name it), a vendor's own
+  benchmark. Give the exact status of what you report: announced, proposed, draft, adopted,
+  in force. When articles of the corpus disagree, or one plays the subject down, say so in
+  the letter: the strongest counter-view belongs there, not only in the dossier.
 - Every acronym and technical term explained in a few words the first time.
 - Each subject: three to five short paragraphs. Then, if useful, a final "## " section of
   one line each for what deserves to be known without being developed, each line
