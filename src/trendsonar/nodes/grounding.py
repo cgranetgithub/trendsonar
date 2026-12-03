@@ -459,17 +459,11 @@ def make_grounding_node(profile: dict):
 
     def grounding(state: dict) -> dict:
         t0 = time.monotonic()
-        from trendsonar.nodes.synthesize import AUDIT_SLOT
+        from trendsonar.nodes.synthesize import AUDIT_SLOT, DOSSIER_SLOT
 
         digest_md = state.get("digest_md", "")
         corpus    = state.get("corpus") or []
         html      = state.get("digest_html", "")
-        # The count box is Python's, not the model's: its "(independent sources per week…)"
-        # matched the trend vocabulary and was flagged "0 source" on every digest (review,
-        # 2026-12-03). Only the model's text is checked.
-        count_box = state.get("count_box_md") or ""
-        if count_box:
-            digest_md = digest_md.replace(count_box, "", 1)
 
         if not digest_md.strip() or not corpus:
             # No digest written: nothing to check, and that is not an anomaly.
@@ -510,7 +504,11 @@ def make_grounding_node(profile: dict):
         section = (render_grounding(findings, min_sources, n_trends, t)
                    + render_figures(figures, t))
         if section:
-            html = html.replace(AUDIT_SLOT, section + AUDIT_SLOT)
+            # In the dossier under the letter since 2026-12-03 (the maintainer: the letter is
+            # what he may publish; the checks go with the writer's justification). A digest
+            # rendered without a dossier keeps the old place, right under the text.
+            slot = DOSSIER_SLOT if DOSSIER_SLOT in html else AUDIT_SLOT
+            html = html.replace(slot, section + slot)
 
         status = "all supported" if not findings else f"{len(findings)} poorly supported"
         # How many citing lines could be checked: without this figure, "0 figures not

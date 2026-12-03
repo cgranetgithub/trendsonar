@@ -45,7 +45,7 @@ def test_missing_folder(tmp_path):
 def test_block_contains_memory_and_rules():
     block = _continuity_block([("2026-10-06", "ShinyHunters")])
     assert "- 2026-10-06: ShinyHunters" in block
-    assert "Already reported on" in block
+    assert "NEVER write \"already reported\"" in block and "told again in full" in block
     assert '"Coordinated"' in block and "[12][15]" in block
 
 
