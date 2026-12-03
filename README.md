@@ -11,8 +11,8 @@ and delivers each digest as an HTML file or by email.
 
 trendsonar looks for the **major underlying trends**, when there are any — not news, not
 volume, not completeness. A short digest that says one solid thing beats a rich one that
-embroiders, and a digest that announces "nothing salient this week" is a good digest: it is
-the most frequent case, and saying so is useful.
+embroiders. A week without a trend is the most frequent case: the letter then tells the
+strongest fact of the week, and never calls it a trend.
 
 The project exists because local models embroider. An early digest built "a trend" out of a
 single cited article, and the next paragraph kept calling it "this trend". Going back through
@@ -68,8 +68,11 @@ edge skips it.
   outlets. The strongest signals (5 at most) are passed on.
 - **trend_digest** (`model_synthesize`, thinking on) — one synthesis built on the counted
   signals and on summaries of the articles behind them (written by the filter model from the
-  full texts, steered by what the reader looks for); the counts and weekly curves are written
-  by Python, in a box above the text.
+  full texts, steered by what the reader looks for). It answers with **a letter** — written
+  for a new reader, publishable as is: for each subject the fact, its context, why it is a
+  trend, why it matters — and **a dossier** under it, for whoever checks: what each claim
+  rests on, how sure it is, what was set aside. The counts and weekly curves are written by
+  Python, in the dossier.
 
 **A profile describes its reader, not prompts.** Its `reader.yaml` says who reads, what
 counts for them, what is noise and what they look for in an article; the code builds the
@@ -107,8 +110,8 @@ measurements), [docs/configuration.md](docs/configuration.md) (every setting).
   count of independent sources, in Python; the model never decides it and never writes the
   numbers shown.
 - **Independent sources per trend** — a deterministic check (`grounding`, no LLM) counts the
-  distinct sources cited behind every trend claim and flags, in a red box right under the
-  digest, those under `pipeline.min_sources_per_trend` (3 in the example settings). Two
+  distinct sources cited behind every trend claim and flags, in a red box in the dossier
+  (with a ⚠️ on the section's heading in the letter), those under `pipeline.min_sources_per_trend` (3 in the example settings). Two
   articles from the same outlet are one source, and press releases are never counted as
   sources of a signal.
 - **Figures checked** — each clean number in the digest (not dates, years, versions or
@@ -118,8 +121,8 @@ measurements), [docs/configuration.md](docs/configuration.md) (every setting).
   scored alone (scores no longer depend on the neighbouring articles). The writer reads
   summaries of the full texts, with passages kept only if found word for word in the article,
   and summary figures checked against it.
-- **Digest memory** — the synthesis sees the headings of the last digests
-  sent, so an already-reported trend is not reported again as new.
+- **Digest memory** — the synthesis sees the headings of the last letters sent, to tell a
+  recurring subject again from another angle; past letters are never evidence of a trend.
 - **Optional audit** — a frontier model can reread the digest and score it. Off by default,
   and it can neither edit nor block the digest.
 - **Optional Claude backend** — `llm.backend: claude_code` (or `run --llm claude:opus`) sends

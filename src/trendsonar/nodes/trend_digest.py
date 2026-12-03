@@ -21,12 +21,15 @@ History, all measured on 2026-12-01:
        - each article is given as a SUMMARY written by the filter model from its full text
          (cached in `articles_corpus.digest_summary`), so the writer works on digested
          material; the audit sees the summary AND the full text;
-       - Python writes the numbers once, in a short box above the text.
+       - Python writes the numbers once, in a short box;
+       - since 2026-12-03 the answer is a LETTER for a new reader, then a DOSSIER after
+         reader.DOSSIER_MARKER (claims → articles, confidence, set aside). The letter alone
+         is checked and audited; the dossier, the count box and the check boxes go under it.
      The prompt is fitted to the context: articles are dropped (other articles first, then
      the last of the largest signal group) until the estimate leaves room for the thinking
      and the answer. The business-profile mock-up exceeded 32K and came back empty before.
 
-The output (digest_md, digest_html, corpus, prompt_context, synthesis_instructions,
+The output (digest_md, dossier_md, digest_html, corpus, prompt_context, synthesis_instructions,
 report_path) is what grounding, accounts, audit and send read.
 """
 
@@ -34,6 +37,7 @@ import datetime as dt
 import hashlib
 import re
 import sqlite3
+import html
 import time
 
 from langchain_core.messages import HumanMessage
@@ -45,8 +49,8 @@ from trendsonar.nodes.grounding import figures_not_in
 from trendsonar.nodes import rankings as _rankings
 from trendsonar.nodes.fulltext import min_article_chars
 from trendsonar.chrome import chrome_and_warning, language_code, localized_labels
-from trendsonar.nodes.synthesize import (AUDIT_REPORT_SLOT, AUDIT_SLOT,
-                                         NUM_CTX_SYNTHESIZE, _continuity_block,
+from trendsonar.nodes.synthesize import (AUDIT_REPORT_SLOT, AUDIT_SLOT, DOSSIER_SLOT,
+                                         NUM_CTX_SYNTHESIZE, _md_to_html, _continuity_block,
                                          _format_articles, _local_inventory, _previous_trends,
                                          _render_html, _render_run_log, _render_sources,
                                          _save_markdown, _save_report, digest_language)
@@ -163,22 +167,20 @@ def compose_summary(prose: str, passages: list[str]) -> str:
     return "\n".join(parts)
 
 SIGNALS_BLOCK = """COUNTED SIGNALS OF THE WEEK — computed by a program that counts, week by week,
-how many INDEPENDENT sources write about each subject (press releases excluded). The program
-prints their numbers itself above your text.
+how many INDEPENDENT sources write about each subject (press releases excluded). The counts are
+printed in the dossier, under your text.
 
 {signals}
 
 How to use them:
-- The trends you develop are THESE signals (strongest first). Do not develop a trend that is
-  not in this list; you may merge two signals that are the same story, and you may decline
-  one that the articles show is a single event covered by several outlets — say so briefly.
-- Give each developed trend a heading in {language} that STATES ITS THESIS (what is changing),
-  not a category name.
-- Do not restate the counts or percentages: the reader sees them already. Use the articles.
-- Write an ANALYSIS: the thesis, the evidence that supports it (each fact with its [N]), what
-  distinguishes it from a coincidence, and what it concretely changes for the reader. Do not
-  walk through the articles one by one and do not list who said what.
-- The other articles below serve the other sections of the digest.
+- The subjects your letter develops are THESE signals (strongest first). With no signal, or
+  none resting on enough independent sources, follow the rule for a weak week: ONE fact of
+  the week, taken from the other articles. Do not develop a trend that is not in this list; you may merge two signals that are the same story, and you
+  may decline one that the articles show is a single event covered by several outlets — say
+  why in the dossier, not in the letter.
+- Never restate the counts, percentages or the number of sources in the letter: they belong
+  to the dossier.
+- The other articles below give the context of these subjects and the one-line items.
 - Each article is given as a SUMMARY written from its full text, often followed by passages
   copied word for word from the article. Rely on what they say, including their caveats and
   conditions; do not attribute to an article what they do not say. Put quotation marks only
@@ -190,6 +192,45 @@ How to use them:
 # The count box, the "nothing salient" and "digest not written" texts lived here (a TEXT
 # table, French and English) until 2026-12-03: they are reader-visible chrome and now come
 # from trendsonar/chrome.py like every other label of the email.
+
+
+# The writer's marker line, tolerant of what a model adds around it ("**=== DOSSIER ===**")
+# or a bare "DOSSIER" line with markup ("### Dossier", "**DOSSIER**"); never spans two lines
+_DOSSIER_LINE = re.compile(r"^[^\w\n]*(?:=+[^\S\n]*)?DOSSIER(?:[^\S\n]*=+)?[^\w\n]*$",
+                           re.MULTILINE | re.IGNORECASE)
+
+
+def split_letter(answer: str) -> tuple[str, str]:
+    """
+    (letter, dossier) from the writer's answer (reader.DOSSIER_MARKER between them). Without
+    the marker everything is the letter and the dossier is empty. The dossier's headings are
+    demoted to "### ": the digest memory reads the "## " headings of the archive as the
+    subjects already developed, and a dossier heading is not one.
+    """
+    parts = _DOSSIER_LINE.split(answer or "", maxsplit=1)
+    letter = parts[0].strip()
+    dossier = parts[1].strip() if len(parts) > 1 else ""
+    dossier = re.sub(r"^#{1,2} ", "### ", dossier, flags=re.MULTILINE)
+    if not letter and dossier:
+        # a model that opened with the marker: what follows is all we have, shown as the
+        # letter rather than an empty email
+        return re.sub(r"^### ", "## ", dossier, flags=re.MULTILINE), ""
+    return letter, dossier
+
+
+def render_dossier(dossier_md: str, count_box_md: str, t: dict) -> str:
+    """
+    The dossier under the letter: the writer's justification, the counts, then DOSSIER_SLOT
+    where grounding puts its boxes. Smaller and grey, so the letter stays what one reads.
+    """
+    return ("<div style='margin-top:36px;padding:14px 18px;background:#f1f1f5;"
+            "border-radius:8px;font-size:0.92em;color:#333'>"
+            f"<h2 style='border:none;padding:0;margin-top:4px'>"
+            f"{html.escape(t['dossier_title'])}</h2>"
+            f"<p style='color:#666'>{html.escape(t['dossier_intro'])}</p>"
+            f"{_md_to_html(dossier_md) if dossier_md else ''}"
+            f"{_md_to_html(count_box_md) if count_box_md else ''}"
+            f"{DOSSIER_SLOT}</div>")
 
 
 def _sparkline(curve: list[int]) -> str:
@@ -444,26 +485,31 @@ def make_trend_digest_node(profile: dict):
         if chrome_warning:
             errors.append(chrome_warning)
         corpus, body, prompt, articles_text, continuity, failed = [], "", "", "", "", False
+        dossier, count_box = "", ""
         summary_errors.clear()
         summary_stats.update(written=0, retried=0, passages_only=0)
         try:
             corpus, prompt, articles_text, continuity = build(signals, state)
             if corpus:
-                body = writer.invoke(
-                    [HumanMessage(content=prompt + continuity)]).content.strip()
+                body, dossier = split_letter(writer.invoke(
+                    [HumanMessage(content=prompt + continuity)]).content.strip())
+                if body and not dossier:
+                    errors.append("trend_digest: the writer gave no dossier (no "
+                                  f"\"{reader.DOSSIER_MARKER}\" line) — letter only")
         except Exception as e:
             # Ollama down, database locked…: the email still goes out and says why
             errors.append(f"trend_digest: digest not written — {e}")
             failed = True
-            count_box = ""
             shown_md = t["failed_all"].format(error=e)
         else:
             labels, labels_warning = (localized_labels(profile, [s["label"] for s in signals])
                                       if corpus else ({}, ""))
             if labels_warning:
                 errors.append(labels_warning)
+            # The counts go in the dossier, under the letter (the maintainer: "I don't
+            # really need these stats" at the top)
             count_box = box(signals, weeks, t, labels) if corpus else ""
-            shown_md = (count_box + "\n\n" + body) if corpus else t["no_corpus"]
+            shown_md = body if corpus else t["no_corpus"]
             if corpus and not body:
                 failed = True
                 errors.append("trend_digest: the model returned an empty digest")
@@ -511,8 +557,10 @@ def make_trend_digest_node(profile: dict):
         regulatory_html = state.get("regulatory_context", "")
         if regulatory_html:
             html = html.replace(AUDIT_SLOT, AUDIT_SLOT + regulatory_html)
+        dossier_html = render_dossier(dossier, count_box, t) if body else ""
         html = html.replace('<div class="footer">',
-                            f'{_render_sources(corpus, t)}\n  <div class="footer">')
+                            f'{dossier_html}{_render_sources(corpus, t)}\n  '
+                            f'<div class="footer">')
         html = html.replace('<div class="footer">',
                             f'{AUDIT_REPORT_SLOT}\n{_render_run_log(run_log, errors, t)}'
                             f'\n  <div class="footer">')
@@ -522,11 +570,13 @@ def make_trend_digest_node(profile: dict):
             # Only a written digest is archived as Markdown: the next digests read the
             # archive's headings as "already covered" (continuity), and "Digest not
             # written" is not a trend (review of 2026-12-01)
-            _save_markdown(shown_md, run_date, name, force, dry_run, reports_dir)
+            _save_markdown("\n\n".join(p for p in (shown_md, reader.DOSSIER_MARKER, dossier,
+                                                     count_box) if p),
+                           run_date, name, force, dry_run, reports_dir)
         placeholder = "[THE SIGNALS AND ARTICLES WERE HERE — see the corpus]"
         return {"digest_html": html, "digest_md": digest_md, "corpus": corpus,
-                # the Python box above the text: grounding must not check it as a claim
-                "count_box_md": count_box if body else "",
+                # the letter alone is checked and audited; the dossier is the writer's notes
+                "dossier_md": dossier,
                 "prompt_context": prompt.replace(articles_text, " ") if articles_text else "",
                 "synthesis_instructions": ((prompt + continuity).replace(articles_text,
                                                                           placeholder)

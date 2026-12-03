@@ -45,6 +45,11 @@ AUDIT_SLOT = "<!--AUDIT_SLOT-->"
 # by `send` whatever happened upstream.
 AUDIT_REPORT_SLOT = "<!--AUDIT_REPORT_SLOT-->"
 
+# Third slot: inside the dossier under the letter (since 2026-12-03), where the grounding and
+# figure boxes go. The letter is what the reader reads and may publish; the checks belong
+# with the writer's own justification. Same contract: inert comment, removed by `send`.
+DOSSIER_SLOT = "<!--DOSSIER_SLOT-->"
+
 
 # ── Digest language ───────────────────────────────────────────────────────────
 
@@ -133,15 +138,21 @@ def _continuity_block(previous: list[tuple[str, str]]) -> str:
     """
     lines = ["", "", "---", "MEMORY OF PREVIOUS DIGESTS"]
     if previous:
-        lines.append("Trends already developed in the latest digests sent for this profile:")
+        lines.append("Subjects developed in the latest letters sent for this profile:")
         lines += [f"- {date}: {title}" for date, title in previous]
+        # Since 2026-12-03 every letter is written for a NEW reader (the maintainer: a letter
+        # must stand alone, to be published or reread later). Until then the memory said
+        # "do not develop it again, write 'Already reported on <date>' and only what is
+        # new" — every section of general-ai opened that way, for a reader who had read
+        # last week's issue.
         lines.append(
-            "If a trend of the corpus already appears above, DO NOT DEVELOP IT AGAIN. Write "
-            "one line \"Already reported on <date>\" (in the digest language) followed ONLY "
-            "by what is new since (later facts, sources or dates), or nothing if there is "
-            "nothing new. Reserve the developments for what has not yet been said. If your "
-            "reading of a subject already covered changes, say so explicitly and explain "
-            "why.")
+            "The reader of this letter may not have read them: NEVER write \"already "
+            "reported\" or refer to a previous issue in the letter. A subject that comes back "
+            "is told again in full, with its context, for a new reader; bring forward what is "
+            "new, and tell it from another angle rather than repeating the previous heading. "
+            "These past letters are NOT evidence: a subject is a trend because independent "
+            "ARTICLES below come back to it, never because a previous letter covered it. If "
+            "your reading of a subject changes, explain why in the dossier.")
     else:
         lines.append("No previous digest archived for this profile.")
     lines += [
@@ -156,8 +167,9 @@ def _continuity_block(previous: list[tuple[str, str]]) -> str:
         "- An appointment, a statement or a political reaction is a REACTION, not evidence "
         "of the trend: do not count it among its sources.",
         "- Several media outlets commenting on the same announcement count as ONE source.",
-        "- The period stated in a title is read from the publication dates of the cited "
-        "articles, never from the text of an article.",
+        "- The period over which a subject came back (in the letter's prose or the dossier) "
+        "is read from the publication dates of the cited articles, never from the text of "
+        "an article.",
         "- Every figure you write (model size, score, price, percentage, delay, date) must "
         "appear in the article you cite. Otherwise, do not write it: an estimate of yours "
         "presented as a fact is an error, even if it looks plausible.",

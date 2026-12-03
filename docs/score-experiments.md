@@ -370,3 +370,32 @@ asks for (A: 2 of 3 complete). **No regression: kept.**
   on.
 - The audits' remaining defects are the same kind as A's: a warning or a measurement
   re-labelled by the writer ("unverified scores"), DaisyRose's lineage dropped by one summary.
+
+## Letter and dossier (2026-12-03) — a newsletter for a new reader
+
+**Change.** The writer answers with a publishable letter (fact → context → why it is a
+trend → why it matters, for a new reader, no meta talk) and a dossier under it (claims →
+articles, confidence, set aside); see design decision 26. The goal is readability, which no
+audit criterion measures: the check here is that the audit does not drop.
+
+**Protocol.** Production model (`qwen3.8:27b`) on the GPU, `run --dry-run --no-collect` on
+copies of the local-ai and general-ai databases (same run date, summaries cached from the
+real run of the same day), audited by Opus 5.5. Baseline: the real runs of the same day,
+old format. Run 2 adds the faithfulness rule (keep the caveat that limits a fact, the exact
+status — draft, adopted —, the strongest counter-view in the corpus).
+
+| Run | local-ai | G | O | R | D | N | general-ai | G | O | R | D | N |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| old format (real run) | 5 | | | | | | 5 | | | | | |
+| letter, run 1 | 4 | 5 | 5 | 5 | 5 | 4 | 4 | 5 | 4 | 6 | 5 | 4 |
+| letter + faithfulness, run 2 | 5 | 6 | 6 | 6 | 6 | 7 | 4 | 4 | 5 | 4 | 6 | 6 |
+
+**Reading.** Within the run-to-run noise of a single audit; kept for readability. Every
+letter followed the new form: no "already reported", no source counts, a fact of the week
+on local-ai (its only signal had 2 sources), a "Behind this letter" dossier with claims,
+confidence and what was set aside. The audits' defects are about the local model's
+reasoning, not the form: a draft Japanese law written as "already law" and dropped
+counter-views (run 1, fixed in the prompt for run 2), then an invented causal link, a
+licence clause read too broadly, a file size taken for VRAM (run 2). Run 1's audits also
+blamed reservations "removed" that were in the dossier, which the judge does not see yet
+(lot 3).

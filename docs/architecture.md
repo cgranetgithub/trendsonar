@@ -263,8 +263,15 @@ the same evening, after a mock-up he preferred to both.
   tokens free for the thinking and the answer: other articles are dropped first, then the
   last article of the largest signal group. (The business-profile mock-up overflowed 32K
   without it and came back empty.)
-- **Numbers by Python.** A short box above the text lists the signals with their counts and
-  weekly sparkline; the model is told not to restate them.
+- **Letter and dossier (since 2026-12-03).** The answer is split on `=== DOSSIER ===`
+  (`split_letter`). The letter (`digest_md`) is what the reader reads and what grounding
+  and the audit see: per subject the fact, its context, why it is a trend, why it matters,
+  for a new reader, citations kept, no meta talk. The dossier (`dossier_md`) lists each
+  claim's articles and confidence and what was set aside; it is rendered under the letter
+  in a grey block with the count box and `DOSSIER_SLOT`, where grounding puts its boxes.
+  A weak week develops the strongest fact as the fact of the week, without trend words.
+- **Numbers by Python.** A short box in the dossier lists the signals with their counts
+  and weekly sparkline; the model is told never to restate them in the letter.
 - **Audit.** The corpus passed on carries each article's summary (as `brief`) and full text,
   so the judge can tell a summary defect from a writing defect.
 - **Edge cases.** No article read in full in 14 days: a fixed "nothing salient" text, no model

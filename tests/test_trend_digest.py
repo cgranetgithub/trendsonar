@@ -6,6 +6,7 @@ written by Python in a box. LLM simulated; corpus in a temporary database.
 
 import sqlite3
 
+import trendsonar.llm as llm_mod
 import trendsonar.nodes.trend_digest as td
 from trendsonar.nodes.filter import _init_corpus_db
 from trendsonar.nodes.fulltext import init_fulltext_columns
@@ -57,6 +58,14 @@ def _corpus(tmp_path, rows):
     return db
 
 
+
+class _Labels:
+    """Answers the theme-label translation of chrome.localized_labels."""
+
+    def invoke(self, messages):
+        return type("R", (), {"content": '{"Agent identity": "Identité des agents"}'})()
+
+
 SPIKE = {"kind": "spike", "level": "theme", "label": "Agent identity", "observed": 3,
          "expected": 0.4, "new": False, "curve": [0, 1, 0, 3], "family": None,
          "article_ids": ["c", "b", "a"]}
@@ -65,6 +74,8 @@ SPIKE = {"kind": "spike", "level": "theme", "label": "Agent identity", "observed
 def _run(tmp_path, monkeypatch, signals, llm=None, real_template=False, **profile_kw):
     llm = llm or FakeLLM()
     monkeypatch.setattr(td, "chat_model", lambda *a, **kw: llm)
+    # the theme-label translation (chrome.localized_labels) imports trendsonar.llm's own
+    monkeypatch.setattr(llm_mod, "chat_model", lambda *a, **kw: _Labels())
     if not real_template:
         # A short synthesis template keeps these tests about the node's mechanics; the
         # template built from the reader brief is tested in test_reader.py and below
@@ -86,10 +97,13 @@ def test_one_synthesis_with_the_profile_prompt_and_summaries(tmp_path, monkeypat
     assert "- Agent identity — spike: 3 independent sources this week" in prompt
     assert "SUMMARY OF Title c" in prompt and BODY not in prompt  # summaries, not raw text
     assert "Title other" in prompt                            # other recent article included
-    md = out["digest_md"]
-    assert md.startswith("**Ce que le comptage a détecté cette semaine**")
-    assert "- Agent identity — 3 sources cette semaine, ≈0.4 attendues `·▃·█`" in md
-    assert "## La thèse" in md
+    # the letter alone is checked and audited; the counts are in the dossier, under it
+    assert out["digest_md"] == "## La thèse\n\nAnalyse [1]."
+    html = out["digest_html"]
+    assert html.index("La thèse") < html.index("LES COULISSES DE CETTE LETTRE") \
+        < html.index("Ce que le comptage a détecté cette semaine")
+    assert "Identité des agents — 3 sources cette semaine, ≈0.4 attendues" in html
+    assert td.DOSSIER_SLOT in html
     # the audit sees summary (as brief) and full text
     assert out["corpus"][0]["brief"].startswith("SUMMARY OF") and out["corpus"][0]["full_text"]
     assert "[THE SIGNALS AND ARTICLES WERE HERE" in out["synthesis_instructions"]
@@ -121,7 +135,7 @@ def test_no_signal_still_writes_from_recent_articles(tmp_path, monkeypatch):
     out, llm = _run(tmp_path, monkeypatch, [])
     synth = [p for p in llm.prompts if p.startswith("You write")][0]
     assert "(no signal this week)" in synth
-    assert "aucun sujet n'a nettement gagné" in out["digest_md"]
+    assert "aucun sujet n'a nettement gagné" in out["digest_html"]
 
 
 def test_no_corpus_is_shown_not_audited(tmp_path, monkeypatch):
@@ -167,11 +181,12 @@ def test_the_synthesis_prompt_is_built_from_the_reader_brief(tmp_path, monkeypat
     monkeypatch.setattr(td, "_local_inventory", lambda settings: "INVENTORY-BLOCK")
     out, llm = _run(tmp_path, monkeypatch, [SPIKE], real_template=True,
                     features=("machine_inventory",))
-    synth = [p for p in llm.prompts if p.startswith("You are an analyst")][0]
+    synth = [p for p in llm.prompts if p.startswith("You write a newsletter")][0]
     assert "for this reader:\na test reader who decides what to try next" in synth
-    assert "write the entire digest in French" in synth and "fewer than 3 INDEPENDENT" in synth
+    assert "write everything in French" in synth and "fewer than 3 INDEPENDENT" in synth
     assert "INVENTORY-BLOCK" in synth and "COUNTED SIGNALS OF THE WEEK" in synth
-    assert "ALWAYS end on the concrete implication for this reader: does it change" in synth
+    assert "concrete implication for this reader: does it change" in synth
+    assert "NEVER write \"already reported\"" in synth or "No previous digest" in synth
     assert "{" not in synth.split("COUNTED SIGNALS")[0]      # every placeholder filled
 
 
@@ -427,3 +442,50 @@ def test_too_short_passages_fall_back_without_caching(tmp_path, monkeypatch):
                    for e in out["run_log"])
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT digest_summary FROM articles_corpus").fetchone()[0] is None
+
+
+# ── the letter and its dossier (2026-12-03) ──────────────────────────────────
+
+def test_split_letter_finds_the_marker_and_demotes_dossier_headings():
+    letter, dossier = td.split_letter("## Fact\n\nText [1].\n\n**=== DOSSIER ===**\n\n"
+                                      "## Fact\n- claim → [1], certain")
+    assert letter == "## Fact\n\nText [1]."
+    assert dossier == "### Fact\n- claim → [1], certain"      # not a subject for the memory
+    assert td.split_letter("## Only a letter") == ("## Only a letter", "")
+
+
+def test_a_letter_without_dossier_is_sent_with_a_warning(tmp_path, monkeypatch):
+    _corpus(tmp_path, [("a", "S1", "2026-11-29")])
+    out, _ = _run(tmp_path, monkeypatch, [SPIKE])
+    assert any("gave no dossier" in e for e in out["errors"])
+    assert out["dossier_md"] == "" and "LES COULISSES" in out["digest_html"]
+
+
+def test_the_dossier_is_kept_out_of_the_checked_letter(tmp_path, monkeypatch):
+    _corpus(tmp_path, [("a", "S1", "2026-11-29")])
+    reply = "## La thèse\n\nAnalyse [1].\n\n=== DOSSIER ===\n\n### La thèse\n- tendance → [1]"
+    out, _ = _run(tmp_path, monkeypatch, [SPIKE], llm=FakeLLM(reply=reply))
+    assert out["digest_md"] == "## La thèse\n\nAnalyse [1]."
+    assert out["dossier_md"] == "### La thèse\n- tendance → [1]"
+    assert "tendance → [1]" in out["digest_html"]
+    assert not any("dossier" in e for e in out["errors"])
+    # the archive keeps both, and only the letter's "## " headings feed the digest memory
+    md = (tmp_path / "d" / "reports" / "p").glob("*.md")
+    text = next(md).read_text()
+    assert "=== DOSSIER ===" in text and "### La thèse" in text
+
+
+def test_split_letter_tolerates_a_bare_heading_and_a_leading_marker():
+    assert td.split_letter("## A\n\nx [1].\n\n### Dossier\n\n- y") == ("## A\n\nx [1].", "- y")
+    assert td.split_letter("=== DOSSIER ===\n## A\n\nx [1].") == ("## A\n\nx [1].", "")
+    # a line merely mentioning the word is not the marker
+    assert td.split_letter("## A\n\nThe dossier of the case [1].")[1] == ""
+
+
+def test_the_digest_memory_reads_only_the_letter_headings(tmp_path, monkeypatch):
+    from trendsonar.nodes.synthesize import _previous_trends
+    _corpus(tmp_path, [("a", "S1", "2026-11-29")])
+    reply = "## La thèse\n\nAnalyse [1].\n\n=== DOSSIER ===\n\n## Mis de côté\n- rien"
+    _run(tmp_path, monkeypatch, [SPIKE], llm=FakeLLM(reply=reply))
+    trends = _previous_trends("p", "2026-12-09", reports_dir=tmp_path / "d" / "reports" / "p")
+    assert trends == [("2026-12-01", "La thèse")]

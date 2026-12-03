@@ -37,9 +37,9 @@ keys only: a reordered list would put a count under another subject's name), cac
 `<data>/i18n/labels-*.json`, English on any failure. A Claude run has its own
 `i18n--<model>` folder (`Paths.data_suffix`), like its database. The footer names the model
 that wrote the digest (it said "Ollama" even under the Claude backend), and none on a
-degraded email. The grounding node no longer checks the count box (`count_box_md`): its
-"(independent sources per week…)" matched the trend vocabulary and was flagged on every
-digest.
+degraded email. The count box sits in the dossier under the letter (see « Digest
+structure »), out of what grounding checks: in the text, its "(independent sources per
+week…)" matched the trend vocabulary and was flagged on every digest.
 
 Strings that are **matched against digests or articles** are data, not code, and keep French
 alongside English: the grounding trend/hedge vocabulary, month names, the trigger words of
@@ -64,9 +64,11 @@ We try to identify the **major underlying trends**, when there are any. We look 
 quantity, nor frequency, nor missing nothing. A short digest that says one solid thing is
 infinitely better than a rich digest that embroiders.
 
-**A digest that announces "nothing salient this week" is a good digest.** It is a legitimate
-result, not a failure, not a box to fill. A week without a trend is the most frequent case in
-reality, and saying so is useful information.
+**A week without a trend is a legitimate result, not a failure.** It is the most frequent
+case in reality. Since 2026-12-03 (maintainer's choice) such a week still gets a letter: the
+strongest fact of the period, told as **the fact of the week**, with its context and why it
+matters — and without any trend vocabulary. What stays forbidden is calling it a trend. Only
+when no article was read in full in 14 days does the email say "nothing salient".
 
 What is forbidden:
 - Turning an isolated article into a trend. A hobbyist's serious tinkering remains a
@@ -187,7 +189,8 @@ RSS sources (+ SearXNG search if search.enabled)
     ↓ trend_digest — the counted signals + a summary (model_filter, cached) of each article
                      behind them and of a few other recent ones → ONE synthesis call
                      (model_synthesize) with the prompt built from reader.yaml
-                     → Markdown → HTML; counts in a Python box above the text
+                     → a LETTER for a new reader + a DOSSIER (claims → articles,
+                     confidence); counts in a Python box inside the dossier
     ↓ grounding    — counts the INDEPENDENT sources behind each trend claim;
                      flags those under the threshold; flags every figure absent
                      from the full text of the cited article. Deterministic, no LLM.
@@ -635,18 +638,42 @@ second) plus a few others. The lesson stands for any future selection: **the axi
 publication, never collection** (3 to 6 collection dates against 33 to 42 publication dates
 over 14 days), and a source cap is needed. Measurements: docs/design-decisions.md, decision 4.
 
-## Digest structure — a few described trends, not a list
+## Digest structure — a letter for a new reader, then its dossier
 
-The synthesis prompt (`SYNTHESIS` in `reader.py`) has an "EXPECTED STRUCTURE" block that
-takes precedence over the brief's angles: at most 3 developed trends, a trend is read over several weeks and the
-digest must say which ones, what is not a trend fits in one line, and a final section
-says what was set aside and why.
+**Since 2026-12-03 the writer answers in two parts** (`SYNTHESIS` in `reader.py`), split on
+the line `=== DOSSIER ===` (`reader.DOSSIER_MARKER`, `trend_digest.split_letter`):
 
-**Each section starts with a `## ` heading, and the digest has no global `# ` title.**
+- **The letter** — what the reader reads, publishable as is (the maintainer may post it on a
+  blog, citations included, or summarise it for LinkedIn). At most 3 subjects, the counted
+  signals; each one flows through **the fact → its context → why it is a trend (in plain
+  words: "since the autumn, several labs…") → why it matters**, ending on the reader's
+  implication. Written for a **new reader every time**: never "already reported", a
+  recurring subject is told again in full. No meta talk: no source counts, thresholds,
+  "single source", periods in headings, "what I set aside". Figures only when they carry
+  the point, at most two per paragraph, said as a comparison ("faster than…", "fits in
+  24 GB"); a sentence of token counts is not information. Ideas, not a review of articles.
+- **The dossier** — for whoever checks the letter: per section, each claim → its [N], how
+  sure it is (certain / probable / to check), the period from the publication dates, what
+  could not be confirmed; then what was set aside and why. Shown under the letter in a grey
+  block ("📒 Behind this letter") with the count box and the grounding/figure boxes
+  (`DOSSIER_SLOT`). Its headings are demoted to `### ` so the digest memory never reads them
+  as subjects. Only the letter is `digest_md`: grounding checks it and the audit judges it.
+
+Origin: the first real French digests of the configurator (2026-12-03, audits 5/10). The
+maintainer: "an explication de texte, not a newsletter" — every section opened on « Déjà
+signalé le … », listed which outlet said what, counted its sources ("below the threshold of
+three I set myself") and stacked token counts. All of it came from the prompt (it asked to
+say which source brings which angle, to flag weak sources in the text, to state the
+period), not from the model. The doctrine is unchanged; its justification moved out of the
+prose. A missing marker gives a letter-only email with a warning; a model that opens with
+the marker gets what follows shown as the letter.
+
+**Each section starts with a `## ` heading, and the letter has no global `# ` title.**
 The global title is specified nowhere and the model invented it: « Digest cybersécurité »
 then « Digest analyseur » on the same profile ten minutes apart, both announcing
 « semaine du … » ("week of …") for content covering five weeks. The email header already
-carries profile and date; the period goes in the heading of the first trend.
+carries profile and date; a heading states what is changing, with no date (the period goes
+in the dossier).
 
 Careful when touching this instruction: a wording that was too blunt (« n'écris pas de titre »,
 "don't write a title") made the model produce bold lines instead of Markdown headings, hence
@@ -667,14 +694,18 @@ four suited to the material.
 
 - **Memory**: the `## ` headings of the 4 last digests actually sent (archives
   `<data>/reports/{profile}/{date}.md`, excluding `-force-` runs, excluding the same day).
-  Instruction: a trend already developed is not developed again — one line « Déjà signalée le … »
-  ("Already flagged on …") and only what is new. Origin: the external evaluation of 2026-10-07 showed that
-  security put "the AI agent" at the top five times in a row without ever saying so, and that
-  general-ai and local-ai gave, one day apart, two contradictory readings of the same
-  corpus.
+  Since 2026-12-03 the instruction is: the reader may not have read them — never write
+  "already reported"; a recurring subject is told again in full, for a new reader, from
+  another angle, bringing forward what is new; a changed reading is explained in the
+  dossier; **past letters are not evidence** (a subject is a trend because independent
+  articles come back to it, never because a letter covered it — the closed loop of the
+  rankings, see below). Until then it said "do not develop it again: one line « Déjà
+  signalée le … » and only what is new" (external evaluation of 2026-10-07: security put
+  "the AI agent" at the top five times in a row without saying so); the maintainer
+  reversed it because a letter must stand alone.
 - **Rigor**: a trend is about ONE object; "coordinated", "causal", "structural"
   require a source that establishes the mechanism; a political reaction is not proof;
-  several media commenting on the same announcement make one source; the period of a heading is read
+  several media commenting on the same announcement make one source; the period of a subject is read
   in the publication dates; every figure written must appear in the cited article;
   citations separated `[12][15]`.
 
@@ -770,7 +801,8 @@ and invented caveats, plus 3-6 passages kept only if found word for word, the pr
 figures checked against the article; since the same day the brief's `focus` tells the
 summariser what the reader looks for, a priority among details after the
 article's own main point, never a filter — see docs/score-experiments.md), the prompt fitted to leave 12K tokens free (the business mock-up
-overflowed 32K and came back empty), the counts in a Python box above the text. Same
+overflowed 32K and came back empty), the counts in a Python box (in the dossier since
+2026-12-03). Same
 output contract, so grounding, audit and send are unchanged. Do not go back to per-signal
 sections or raw full texts in the writer's prompt.
 
@@ -884,8 +916,16 @@ Four design principles:
   asks for. Flagging it amounted to punishing the model for doing good work.
 - **It flags, it never censors.** Programmatically removing a sentence produced by an LLM
   would damage the prose around it. The fundamental fix is upstream, in the prompt.
-- **The alert is placed high and in red.** The founding incident was only discovered by opening
-  the cited article; a discreet note at the bottom of the page would have changed nothing.
+- **The alert is red, and the letter points to it.** The founding incident was only discovered by
+  opening the cited article; a discreet note at the bottom of the page would have changed
+  nothing. Until 2026-12-03 the box sat right under the digest; it is now in the dossier
+  under the letter (the maintainer: the letter is what he reads and may publish), and the
+  letter heading of each flagged section carries a small ⚠️ (`mark_flagged_sections`).
+  Because the letter now says why a subject is a trend in plain words, `TREND_MARKERS`
+  gained that vocabulary ("plusieurs laboratoires", "semaine après semaine", "since the
+  autumn", "keeps coming back"…): without it a single-citation "several labs since the
+  autumn" went unflagged (review, 2026-12-03). On the 62 archived digests the additions
+  catch no claim the older patterns missed.
 
 **The check must be finer than what it checks, never the reverse.** A box that
 contradicts a correct digest destroys trust in both. When in doubt, stay silent.

@@ -49,12 +49,22 @@ TREND_MARKERS = re.compile(
     # archive: these patterns detect 8 more claims for 1 more alert, so they mostly catch
     # well-supported claims, without extra noise.
     r"sources? indépendantes?|le même phénomène|s'installe|se banalise|un même motif|"
+    # Added on 2026-12-03: the letter now says why a subject is a trend in plain words and
+    # never counts its sources ("since the autumn, several labs…"). Without these, a
+    # single-citation section saying so went unflagged (review of the letter/dossier lot).
+    r"plusieurs (?:laboratoires|labos|acteurs|éditeurs|entreprises|équipes|constructeurs)|"
+    r"semaine après semaine|revien\w* (?:sans cesse|régulièrement|depuis)|"
+    r"depuis (?:l'automne|l'été|le printemps|l'hiver|plusieurs semaines|des semaines)|"
+    # (on the 62 archived digests these add no claim the older patterns missed: no noise)
     # English equivalents (same order as above). "convergen" already covers "convergence".
     r"trend|points? (?:to|towards?)|increasingly|the future|moves? away from|"
     r"clearly shows?|marks? a turning point|becoming widespread|becomes? the norm|"
     r"the industry|the sector|now the (?:reference|benchmark|standard)|"
     r"independent sources?|the same phenomenon|taking hold|becoming commonplace|"
-    r"the same pattern",
+    r"the same pattern|"
+    r"several (?:labs|players|vendors|companies|teams|makers)|week after week|"
+    r"(?:keeps?|kept) coming back|for weeks now|over the (?:past|last) (?:few )?weeks|"
+    r"since the (?:autumn|fall|summer|spring|winter)",
     re.IGNORECASE,
 )
 
@@ -152,12 +162,37 @@ def check_grounding(digest_md: str, corpus: list, min_sources: int) -> list[dict
             continue
         sources = _cited_sources(block, corpus)
         if len(sources) < min_sources:
+            heading = block.split("\n", 1)[0]
             findings.append({
+                # the section's heading, so the letter can mark it (mark_flagged_sections)
+                "heading":  re.sub(r"^#{1,3} ", "", heading).strip()
+                            if heading.startswith("#") else "",
                 "excerpt":  _excerpt(block),
                 "n_sources": len(sources),
                 "sources":   sorted(sources),
             })
     return findings
+
+
+def mark_flagged_sections(html: str, findings: list[dict], t: dict) -> str:
+    """
+    A small ⚠️ after the letter heading of each flagged section. Since 2026-12-03 the red box
+    sits in the dossier under the letter (the maintainer: the letter is what he reads and
+    may publish), so the letter itself must still say which section the box is about — a
+    discreet note far down alone would repeat the founding incident. Only the first <h2>
+    whose text matches is marked: the dossier repeats the headings as <h3>.
+    """
+    import html as html_mod
+    for heading in {f["heading"] for f in findings if f.get("heading")}:
+        plain = re.sub(r"[*_`]", "", heading).strip()
+        for m in re.finditer(r"<h2>(.*?)</h2>", html):
+            text = html_mod.unescape(re.sub(r"<[^>]+>", "", m.group(1))).strip()
+            if text == plain:
+                mark = (f" <span title='{html_mod.escape(t['gr_title'])}' "
+                        f"style='font-size:0.7em'>⚠️</span>")
+                html = html[:m.end(1)] + mark + html[m.end(1):]
+                break
+    return html
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -459,17 +494,11 @@ def make_grounding_node(profile: dict):
 
     def grounding(state: dict) -> dict:
         t0 = time.monotonic()
-        from trendsonar.nodes.synthesize import AUDIT_SLOT
+        from trendsonar.nodes.synthesize import AUDIT_SLOT, DOSSIER_SLOT
 
         digest_md = state.get("digest_md", "")
         corpus    = state.get("corpus") or []
         html      = state.get("digest_html", "")
-        # The count box is Python's, not the model's: its "(independent sources per week…)"
-        # matched the trend vocabulary and was flagged "0 source" on every digest (review,
-        # 2026-12-03). Only the model's text is checked.
-        count_box = state.get("count_box_md") or ""
-        if count_box:
-            digest_md = digest_md.replace(count_box, "", 1)
 
         if not digest_md.strip() or not corpus:
             # No digest written: nothing to check, and that is not an anomaly.
@@ -510,7 +539,13 @@ def make_grounding_node(profile: dict):
         section = (render_grounding(findings, min_sources, n_trends, t)
                    + render_figures(figures, t))
         if section:
-            html = html.replace(AUDIT_SLOT, section + AUDIT_SLOT)
+            # In the dossier under the letter since 2026-12-03 (the maintainer: the letter is
+            # what he may publish; the checks go with the writer's justification). A digest
+            # rendered without a dossier keeps the old place, right under the text.
+            slot = DOSSIER_SLOT if DOSSIER_SLOT in html else AUDIT_SLOT
+            html = html.replace(slot, section + slot)
+            if slot == DOSSIER_SLOT:
+                html = mark_flagged_sections(html, findings, t)
 
         status = "all supported" if not findings else f"{len(findings)} poorly supported"
         # How many citing lines could be checked: without this figure, "0 figures not

@@ -115,9 +115,10 @@ def make_send_node(profile: dict):
         # `send` is the only node always executed whatever the path: this is therefore where
         # the marker must disappear, otherwise it would leak into the email as soon as an
         # upstream node is disabled or fails.
-        from trendsonar.nodes.synthesize import AUDIT_REPORT_SLOT, AUDIT_SLOT
+        from trendsonar.nodes.synthesize import AUDIT_REPORT_SLOT, AUDIT_SLOT, DOSSIER_SLOT
         digest_html = (state.get("digest_html", "")
-                       .replace(AUDIT_SLOT, "").replace(AUDIT_REPORT_SLOT, ""))
+                       .replace(AUDIT_SLOT, "").replace(AUDIT_REPORT_SLOT, "")
+                       .replace(DOSSIER_SLOT, ""))
 
         # Re-archiving of the HTML actually sent. `synthesize` already wrote a version, but
         # the nodes that follow it (grounding, audit) add their sections to it: without this

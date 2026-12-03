@@ -51,7 +51,11 @@ CHROME_EN = {
     "log_duration": "Duration",
     "log_total": "Total",
     "log_errors": "⚠️ Errors:",
-    # The count box above the digest and the degraded digests (trend_digest)
+    # The dossier under the letter (trend_digest, since 2026-12-03)
+    "dossier_title": "📒 BEHIND THIS LETTER",
+    "dossier_intro": "For whoever wants to check: what each claim rests on, how sure it is, "
+                     "and what was set aside.",
+    # The count box (in the dossier) and the degraded digests (trend_digest)
     "count_box": "**What the counting detected this week** _(independent sources per week, "
                  "press releases excluded, over {weeks} weeks)_",
     "count_spike": "{observed} sources this week, ≈{expected} expected",
@@ -195,6 +199,9 @@ CHROME_FR = {
     "log_duration": "Durée",
     "log_total": "Total",
     "log_errors": "⚠️ Erreurs :",
+    "dossier_title": "📒 LES COULISSES DE CETTE LETTRE",
+    "dossier_intro": "Pour qui veut vérifier : sur quoi repose chaque affirmation, avec quel "
+                     "degré de confiance, et ce qui a été écarté.",
     "count_box": "**Ce que le comptage a détecté cette semaine** _(sources indépendantes par "
                  "semaine, communiqués exclus, sur {weeks} semaines)_",
     "count_spike": "{observed} sources cette semaine, ≈{expected} attendues",

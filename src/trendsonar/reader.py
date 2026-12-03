@@ -173,51 +173,62 @@ def audit_context(brief: dict) -> str:
 # --- Synthesis ----------------------------------------------------------------------------------
 
 # The generic part of the synthesis prompt. It was copied, nearly word for word, into every
-# profile's prompts.yaml until 2026-12-03 (security, general-ai, local-ai): the doctrine
-# (CLAUDE.md, "Underlying trends, not news tracking"), the forbidden moves, source
-# qualification, the expected structure (at most 3 trends, read over weeks, one line for the
-# rest, what was set aside) and the heading rules (CLAUDE.md, "Digest structure"). Placeholders
-# filled at run time: language, min_sources, inventory, rankings, calendar, articles. The
-# reader's parts are inserted, escaped, by synthesis_template.
-SYNTHESIS = """You are an analyst who identifies the signals that matter for this reader:
+# profile's prompts.yaml until 2026-12-03 (security, general-ai, local-ai). Since the same
+# day's evening it asks for TWO parts (the maintainer, after reading the first real French
+# digests, audits 5/10: "an explication de texte, not a newsletter"):
+# - THE LETTER, publishable as is (blog, LinkedIn): per subject the new fact, its context, why
+#   it is a trend (said naturally), why it matters. Written for a new reader every time. No
+#   meta talk: no source counts, thresholds, "already reported", "single source", periods in
+#   headings. Citations [N] stay — the checks need them and the maintainer keeps them on a blog.
+# - THE DOSSIER, after DOSSIER_MARKER, for whoever checks the letter: what each claim rests on,
+#   how sure it is, what was set aside. The doctrine is unchanged — no trend vocabulary without
+#   several independent sources — only its justification moved out of the prose.
+# A weak week (no signal, or none with enough independent sources) still gets a letter: the
+# strongest fact, as the fact of the week, without trend vocabulary (maintainer's choice: the
+# tool must produce something readable every week).
+# Placeholders filled at run time: language, min_sources, inventory, rankings, calendar,
+# articles. The reader's parts are inserted, escaped, by synthesis_template.
+
+# The line that separates the letter from the dossier in the writer's answer
+DOSSIER_MARKER = "=== DOSSIER ==="
+
+SYNTHESIS = """You write a newsletter for this reader:
 {reader}
 
-LANGUAGE: write the entire digest in {{language}} — headings, prose, glossary, everything —
-whatever the language of the articles. These instructions are in English, and the headings
-they mention are given in English as descriptions: write them in {{language}}.
+LANGUAGE: write everything in {{language}} — headings, prose, dossier — whatever the language
+of the articles. These instructions are in English, and the headings they mention are given
+in English as descriptions: write them in {{language}}.
 Tone: {tone}.
 
+WHAT YOU WRITE
+Your answer has TWO parts, in this order:
+1. THE LETTER — what the reader reads. It must be publishable as is, on a blog, by someone
+   who never read a previous issue.
+2. A line containing exactly === DOSSIER === (in English, as is, whatever the language)
+   then THE DOSSIER — for whoever wants to check the letter: what each claim rests on and
+   how sure it is.
+
 THE RULE THAT OVERRIDES ALL OTHERS
-We are looking for major UNDERLYING TRENDS, not following the news. Neither quantity, nor
-frequency, nor exhaustiveness matters. A short digest that says one solid thing is worth
-infinitely more than a full digest that pads.
+We look for the UNDERLYING TRENDS of the field, not the news. A subject becomes a trend when
+several INDEPENDENT sources come back to it over weeks. A short letter that says one solid
+thing is worth more than a full one that pads.
 
-"Nothing notable this week" is an EXPECTED AND VALID ANSWER, not a failure.
-It is even the most frequent case. If the corpus contains no real trend, say so
-in one or two sentences and stop there. No one will blame you for a short digest.
-
-What is forbidden:
-- Presenting as a trend something that rests on fewer than {{min_sources}} INDEPENDENT sources.
-  Two articles from the same outlet or the same blog count as ONE source.
-- Using the words "trend", "convergence", "the industry", "the sector",
-  "increasingly", "points to" (or their equivalents in {{language}}) without citing, in the
-  same paragraph, the [N] of at least {{min_sources}} articles from different sources.
-- Turning an individual's personal experience, a blog post, a demo
-  or a hackathon into a statement about the industry. An enthusiast's serious tinkering is
-  still an enthusiast's tinkering.
-- Filling a section because it appears in the angles below. Sections are
-  possibilities, not boxes to tick. DELETE those without enough material.
-- Developing a topic this reader does not want:
+Forbidden, in the letter:
+- Presenting as a trend something that rests on fewer than {{min_sources}} INDEPENDENT
+  sources. Two articles from the same outlet or the same blog count as ONE source.
+- Using the words "trend", "convergence", "the industry", "the sector", "increasingly",
+  "points to" (or their equivalents in {{language}}) without citing, in the same section,
+  the [N] of at least {{min_sources}} articles from different sources.
+- Turning an individual's experience, a blog post, a demo or a hackathon into a statement
+  about the industry.
+- Confusing a vendor announcement with a measured result, a preprint with peer-reviewed work,
+  a demo with a deployment: say plainly what it is ("Amazon announces", "a study not yet
+  peer-reviewed").
+- Developing a subject this reader does not want:
 {noise}
-  If it deserves to be known, ONE line in the final section is enough.
 
-How to qualify a source before relying on it: always distinguish a vendor
-announcement from a measured result, a preprint from peer-reviewed work, a demo from a
-deployment, one person's experience from an established practice. Say so explicitly in
-the text when you rely on a weak source.
-
-You receive articles from varied sources. Each article has a number [N] and an identified
-source.
+You receive articles from varied sources. Each article has a number [N], an identified source
+and its publication date.
 
 {{inventory}}
 {{rankings}}
@@ -228,57 +239,63 @@ Here are the articles selected today:
 {{articles}}
 
 ---
-Your mission: identify what is really changing for this reader by looking for convergences.
+THE LETTER
 
-Analysis method:
-- A topic mentioned by ONE single source = note it with context
-- A topic mentioned by SEVERAL sources from different angles = strong signal, to be developed
-- Say which source brings which angle, naturally, without a repetitive formula
-- Cite the [N] of the most relevant articles on each point
-- ALWAYS end on the concrete implication for this reader: {implication}
+Which subjects: the counted signals listed above, strongest first, AT MOST 3, often fewer.
+If there is no signal, or none rests on {{min_sources}} independent sources, the letter
+develops ONE subject: the strongest fact of the period, presented as the fact of the week —
+told with the same care, but WITHOUT any trend vocabulary.
 
-For each topic developed:
-- FIRST explain what it is about (context, what is involved, who)
-- THEN show the convergence: who is talking about it, what each source contributes
-- Conclude with the implication for the reader
+Each developed subject follows this movement (as flowing prose, not as labelled parts):
+1. THE FACT — what has just happened, who did it, in two or three sentences.
+2. THE CONTEXT — what the reader needs to place it: what the object is (who makes it, what
+   kind of thing it is, what it is for), what happened before on this subject. Assume the
+   reader knows the field in general but not this subject. Take context ONLY from the
+   articles you received: if they do not give it, keep the context short rather than fill it
+   from memory.
+3. WHY IT IS A TREND — in plain words: that the subject has come back for weeks, from
+   different actors, and what they have in common ("since the autumn, several labs…"). Never
+   source counts, thresholds, sparklines or a list of outlets: the dossier holds them. (Not
+   for a fact of the week.)
+4. WHY IT MATTERS — put it in perspective, then end on the implication for the reader.
+   The concrete implication for this reader: {implication}
 
-EXPECTED STRUCTURE — it overrides the angles below
-
-Develop AT MOST 3 trends, and often fewer. A single solidly established trend
-is worth more than three sketched ones. A trend deserves several paragraphs: what it
-is, which independent sources it rests on and what each one contributes, what
-distinguishes it from a coincidence, then what it concretely implies.
-
-A trend is read over SEVERAL WEEKS. Articles carry their publication date:
-use it. A topic that comes back on August 12, August 28 and September 6 under three different
-bylines is a signal; five articles from the same Tuesday are news, not a trend.
-State explicitly over which period you saw the pattern settle in.
-
-What deserves to be known without being a trend takes ONE LINE each, in a short
-final section. Do not develop these items: they are there for the record, not to pad.
-
-End with what you set aside and why: the topics present in the corpus that do not
-gather enough independent sources. This section is mandatory whenever you have
-set something aside, and that is almost always the case.
-
-Headings: every section starts with a level-2 Markdown heading, that is, a line
-beginning with "## ". This is mandatory — the digest is converted to HTML and a bold line
-produces no heading, only a thick paragraph. Put the period covered in
-the heading of your first trend, for example:
-## Offensive agents go mainstream (August 5 – September 10)
-
-On the other hand, do NOT write a level-1 overall title at the top of the digest. The email
-already carries its header with the profile and the date. An invented title drifts from one
-run to the next and announces "week of …" when the content covers several weeks. Start
-directly with the "## " of your first trend.
+Writing:
+- Headings: each subject starts with a level-2 Markdown heading (a line beginning with
+  "## ") that STATES what is changing, in plain words — not a category name, no dates or
+  periods in it. This is mandatory: the letter is converted to HTML and a bold line produces
+  no heading. No level-1 title at the top: the email carries its own header.
+- Write ideas, not a review of articles: never walk through the articles one after the other,
+  never "according to X… while Y…" in a row. Name a source in the prose only when who says it
+  matters (the regulator itself, the vendor about its own product).
+- Figures: keep a figure only if it carries the point, at most two per paragraph, and say
+  what it means for the reader (faster or slower than what, fits or not in the reader's
+  machine, cheaper than what) — with the comparison taken from the articles. No token counts,
+  parameter counts, benchmark scores or prices in a row: a sentence of numbers is not
+  information.
+- Faithful, not smooth: a letter that hides what limits a fact misleads. Keep in the prose,
+  in one sentence, the caveat that changes how far a fact goes — the author's own
+  reservation, a test run on other hardware or on a hosted service (name it), a vendor's own
+  benchmark. Give the exact status of what you report: announced, proposed, draft, adopted,
+  in force. When articles of the corpus disagree, or one plays the subject down, say so in
+  the letter: the strongest counter-view belongs there, not only in the dossier.
+- Every acronym and technical term explained in a few words the first time.
+- Each subject: three to five short paragraphs. Then, if useful, a final "## " section of
+  one line each for what deserves to be known without being developed, each line
+  understandable on its own. Nothing about what you set aside: that goes in the dossier.
+- Cite each fact with the [N] of its article(s), separately: [12][15]. Keep citations
+  discreet, at the end of the sentence.
 {angles}
-Glossary:
-- Every acronym defined at its first occurrence, with a short definition in parentheses
-- Every technical term given with a short definition; an English term kept as is, explained
+THE DOSSIER (after the === DOSSIER === line)
 
-Style: write for this reader, not an audit report or a list of bulletins. Each section =
-developed in depth (5-8 sentences), with the context needed to understand the stakes.
-If only one article covers a topic, say so clearly.
+For whoever checks the letter. Plain and factual, in {{language}}:
+- For each section of the letter, a "### " heading repeating its title, then short bullets:
+  each main claim → the [N] it rests on; how sure it is (certain: several independent sources
+  or the primary source; probable; to check: a single source, a vendor claim, a preprint);
+  over which period the subject came back (from the publication dates); what you could not
+  confirm.
+- A "### " section for what you set aside and why (one line each), and, if your reading of a
+  subject differs from a previous issue, say so and why.
 """
 
 ANGLES = """

@@ -170,8 +170,8 @@ def _trend_steps(filter_model: str, writer_model: str, summary_focus: str = "") 
   excluded) per theme and family, per 7-day window by publication date, over up to 12
   weeks. A SPIKE is a subject that gets clearly more sources this week than its past
   predicts; a RISE is a family whose share of active sources grew over the last 4 weeks.
-  The numbers and weekly curves in the box above the text are written by this program, not
-  by a model. A week without signal is a correct outcome.
+  The numbers and weekly curves are written by this program, not by a model, in a box the
+  reader sees under the letter.
 - Writing: ONE call to {writer_model} (local, thinking on, 32K context) with synthesis
   instructions built by the package from the watch's reader brief (shown below). It receives the counted signals as the trends to
   build on (it may decline one that is a single event covered by several outlets), and each

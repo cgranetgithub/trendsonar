@@ -80,9 +80,10 @@ under `min_sources_per_trend`. Four principles:
   not keeping" are exactly what the doctrine asks for.
 - **It flags, it never censors.** Removing a sentence programmatically would damage the prose
   around it; the real fix is upstream, in the prompt.
-- **The alert is placed high and in red**, right under the digest. The founding incident was
-  only discovered by opening the cited article; a discreet note at the bottom would have
-  changed nothing.
+- **The alert is red, and the letter points to it.** The founding incident was only
+  discovered by opening the cited article; a discreet note at the bottom would have changed
+  nothing. Since 2026-12-03 the box is in the dossier under the letter, and the flagged
+  section's heading in the letter carries a ⚠️ (decision 26).
 
 Sources are counted by their `name` in `sources.yaml`, so feeds of the same outlet are given
 the same name: two sections of one outlet are one source. The threshold is a single setting
@@ -748,3 +749,39 @@ the user sees whether the change took. Nothing is written to the profile's datab
 - The first real run downloads and scores these articles again.
 - When few articles pass, the step says the sources are off — on the first real check,
   1 of 21 passed because the feeds were general energy news.
+
+## 26. The digest is a letter for a new reader, its justification a dossier under it
+
+**Context.** The first real French digests after the configurator (2026-12-03, audits 5/10)
+read, in the maintainer's words, like "an explication de texte, not a newsletter": every
+section opened on "Already reported on …", named which outlet said what, counted its own
+sources ("below the threshold of three I set myself") and stacked token counts and prices.
+He wants what the newsletters he receives give: the important fact, the context that places
+it, and why it matters — a text he could publish on a blog, and a trace of the state of a
+field to reread later.
+
+**Decision.** The writer answers in two parts split on `=== DOSSIER ===`. The letter: at
+most three subjects (the counted signals), each told as fact → context → why it is a trend
+(in plain words) → why it matters, for a new reader every time, citations kept, figures only
+when they carry the point. The dossier, under it: each claim's articles and confidence, the
+period, what was set aside. The count box and the grounding boxes move into the dossier; the
+letter marks a flagged section with a ⚠️. A week without a signal strong enough still gets a
+letter: the strongest fact, as the fact of the week, never called a trend.
+
+**Why.**
+
+- Every defect came from the prompt, which asked for the meta talk (say which source brings
+  which angle, flag weak sources in the text, state the period, "already reported"). The
+  rigor did not have to go; it had to move.
+- The doctrine holds where it is enforced: trend vocabulary still needs several independent
+  sources, grounding still checks the letter, and its vocabulary was extended to the plain
+  words the letter now uses ("several labs since the autumn").
+- Retelling a recurring subject in full is the maintainer's choice: each letter must stand
+  alone, and a new telling often brings small new elements. Past letters are never evidence.
+
+**Consequences.**
+
+- The digest memory no longer prevents repetition; it only asks for another angle.
+- The audit judges the letter alone (lot 3 of the same plan gives it the dossier and the
+  context sources).
+- A weak week is never empty any more, which also lets every run exercise the tool.

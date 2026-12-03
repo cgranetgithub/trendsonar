@@ -50,8 +50,8 @@ what `configure` wrote. Every key is described in [configuration.md](configurati
 
 trendsonar looks for **underlying trends**, not news. It does not aim at quantity, frequency or
 exhaustiveness. A short digest that says one solid thing is better than a rich digest that
-pads, and **a digest that says "nothing salient this week" is a good digest**: it is the most
-frequent case, and saying so is useful.
+pads. A week without a trend is the most frequent case: the letter then tells the strongest
+fact of the week, without calling it a trend.
 
 What a profile must not push the model into:
 

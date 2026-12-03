@@ -38,7 +38,8 @@ class WatchState(TypedDict):
     articles_scored: list[Article]    # all those that received a reliable score (kept or not) —
                                       # this is the list `send` marks as "seen" after a successful send
     digest_html: str                  # final email
-    count_box_md: str                 # the counted-signals box trend_digest puts above the text
+    dossier_md: str                   # the writer's justification under the letter (sources,
+                                      # confidence, set aside) — not checked by grounding
     digest_md: str                    # raw digest before HTML rendering — this is the text the
                                       # audit node has reviewed, not the HTML with its styles
     audit: dict                       # verdict of the audit node (empty if audit disabled)

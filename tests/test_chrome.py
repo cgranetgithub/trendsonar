@@ -368,8 +368,9 @@ def test_a_spec_placeholder_in_a_translation_is_refused():
 
 
 def test_grounding_does_not_check_the_count_box(tmp_path, monkeypatch):
+    # the box lives in the dossier now: the letter grounding checks never contains it
     out, profile = _digest(tmp_path, monkeypatch, "fr")
-    assert out["count_box_md"].startswith("**Ce que le comptage")
+    assert "comptage" not in out["digest_md"] and "comptage" in out["digest_html"]
     state = {**out, "run_log": [], "errors": []}
     flagged = make_grounding_node(profile)(state)["grounding"]
     assert not any("comptage" in f["excerpt"] for f in flagged)
@@ -382,3 +383,14 @@ def test_french_labels_take_a_space_before_the_colon():
     fr = _render_audit_report(result, CHROME_FR)
     assert "Pourquoi\u00a0:" in fr and "Effet\u00a0:" in fr and "Pourquoi:" not in fr
     assert "Why:" in _render_audit_report(result, CHROME_EN)
+
+
+def test_grounding_boxes_go_in_the_dossier(tmp_path, monkeypatch):
+    from trendsonar.nodes.synthesize import DOSSIER_SLOT
+    llm = FakeLLM(reply="## Une tendance\n\nUne tendance de fond se dessine [1].")
+    out, profile = _digest(tmp_path, monkeypatch, "fr", llm=llm)
+    html = make_grounding_node(profile)({**out, "run_log": [], "errors": []})["digest_html"]
+    box = html.rindex(CHROME_FR["gr_title"])        # the box (the mark's tooltip comes first)
+    assert html.index("LES COULISSES") < box < html.index(DOSSIER_SLOT)
+    # the letter heading of the flagged section carries a discreet mark
+    assert "<h2>Une tendance <span" in html and "⚠️</span></h2>" in html
