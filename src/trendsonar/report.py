@@ -482,6 +482,28 @@ def section_similar(state: dict, t: dict | None = None) -> str:
     return "".join(out)
 
 
+def render_sources(corpus: list, t: dict | None = None) -> str:
+    """
+    The numbered list of the articles the digest may cite: [N] linked title — site · date.
+    The writer cites [1], [2]…; without this list the citations lead nowhere. Titles, sites
+    and URLs come from feeds and search results: escaped, links only for http(s) URLs.
+    "" without a corpus (no-trend week).
+    """
+    if not corpus:
+        return ""
+    t = t or CHROME_EN
+    items = "".join(
+        f"<li style='padding:3px 0;font-size:0.85em;color:#444'>"
+        f"<span style='color:#999;min-width:28px;display:inline-block;font-family:monospace'>"
+        f"[{i}]</span> {_link(a.get('url'), a.get('title') or a.get('url') or '—')} "
+        f"<span style='{SMALL}'>— {_esc(a.get('source'))} · {_esc(_day(a.get('published')))}"
+        f"</span></li>" for i, a in enumerate(corpus, start=1))
+    return (f"<div style='margin-top:28px;border-top:1px solid #ddd;padding-top:12px'>"
+            f"<div style='color:#888;font-size:0.85em;font-weight:600;margin:0 0 6px'>"
+            f"{html_text(t, 'rp_sources_title', n=len(corpus))}</div>"
+            f"<ul style='margin:0;padding-left:0;list-style:none'>{items}</ul></div>")
+
+
 def section_digest(state: dict, t: dict | None = None) -> str:
     """6. The digest (Markdown rendered) and the figures box. "" when there is neither."""
     t = t or CHROME_EN
@@ -489,7 +511,8 @@ def section_digest(state: dict, t: dict | None = None) -> str:
     figures = render_figures(state.get("figures") or [], t)
     if not (body or figures):
         return ""
-    return _heading(t, "rp_h_digest") + body + figures
+    return (_heading(t, "rp_h_digest") + body
+            + render_sources(state.get("corpus") or [], t) + figures)
 
 
 def section_audit(state: dict, t: dict | None = None) -> str:
@@ -523,7 +546,8 @@ def _header(state: dict, t: dict, display_name: str, with_window: bool) -> tuple
     name = display_name or profile.replace("-", " ").replace("_", " ").title()
     run_date = state.get("run_date") or ""
     title = html_text(t, "watch_title", name=_esc(name))
-    meta = [_esc(display_date(run_date))] if run_date else []
+    # the date in the digest language ("5 décembre 2026"); `lang` is set by the render node
+    meta = [_esc(display_date(run_date, state.get("lang") or "en"))] if run_date else []
     window = state.get("window") or {}
     if with_window and window.get("start") and window.get("end"):
         meta.append(html_text(t, "rp_window", start=_esc(window["start"]),
@@ -587,6 +611,7 @@ def render_email(state: dict, t: dict | None = None, display_name: str = "",
     # digest and figures box, no numbered heading: they ARE the email
     if state.get("digest_md"):
         parts.append(_md_to_html(state["digest_md"]))
+    parts.append(render_sources(state.get("corpus") or [], t))
     parts.append(render_figures(state.get("figures") or [], t))
     # the feature boxes, rendered by their own nodes (verified regulatory calendar,
     # signals on followed companies); empty when the feature is off or has nothing

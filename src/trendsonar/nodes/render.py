@@ -15,7 +15,7 @@ import html
 import time
 
 from trendsonar import report
-from trendsonar.chrome import chrome
+from trendsonar.chrome import chrome, language_code
 
 
 def make_render_node(profile: dict):
@@ -29,8 +29,10 @@ def make_render_node(profile: dict):
         writer = state.get("writer_model") or ""
         try:
             t = chrome(profile)
-            email_html = report.render_email(state, t, display_name, writer)
-            report_html = report.render_report(state, t, display_name, writer)
+            # the language code for dates ("5 décembre 2026"), read by report._header
+            shown = {**state, "lang": language_code(profile)}
+            email_html = report.render_email(shown, t, display_name, writer)
+            report_html = report.render_report(shown, t, display_name, writer)
         except Exception as e:
             errors.append(f"render: {e}")
             body = "\n".join(f"<pre>{html.escape(str(x))}</pre>" for x in (

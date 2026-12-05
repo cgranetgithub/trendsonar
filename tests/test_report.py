@@ -308,3 +308,15 @@ def test_similar_section_counts_unrelated_candidates_and_lists_subject_articles(
     assert "1 candidate(s), all judged unrelated (best cosine 0.66)" in html
     assert "no earlier thesis above the cosine threshold" in html
     assert 'href="https://x/a"' in html or "href='https://x/a'" in html
+
+
+def test_the_email_lists_the_cited_sources_and_dates_the_header_in_the_digest_language():
+    from trendsonar.chrome import CHROME_FR
+    from trendsonar.report import render_email
+    state = {"profile": "p", "run_date": "2026-12-05", "lang": "fr",
+             "digest_md": "## Titre\n\nUn fait [1].",
+             "corpus": [{"title": "Un <article>", "url": "https://x/a", "source": "site-a",
+                         "published": "2026-12-01"}]}
+    html = render_email(state, CHROME_FR)
+    assert "5 décembre 2026" in html
+    assert "[1]</span>" in html and "Un &lt;article&gt;" in html and "https://x/a" in html
