@@ -255,10 +255,17 @@ def make_digest_node(profile: dict):
             # a failed or incomplete step must not look like a quiet week (independent
             # review, 2026-12-05)
             stats = similar.get("stats") or {}
+            # the analysis feeds the similarity step: articles it failed, skipped (lost
+            # login, usage limit) or left without vectors are invisible to it
+            ar = state.get("analysis_report") or {}
+            analysis_incomplete = bool(ar.get("error") or ar.get("failed") or ar.get("stopped")
+                                       or ar.get("no_vector_left"))
             if not similar:
                 line, why = t["rp_trend_failed"], "the similarity step did not run"
             elif stats.get("failed") or stats.get("thin_history"):
                 line, why = t["rp_no_trend_incomplete"], "the similarity step was incomplete"
+            elif analysis_incomplete:
+                line, why = t["rp_no_trend_incomplete"], "the analysis was incomplete"
             else:
                 line, why = t["rp_no_trend"], "no recurring subject this week"
             run_log.append({"node": "digest", "icon": "✍️",

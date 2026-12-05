@@ -232,6 +232,18 @@ def make_clean_node(profile: dict):
         week, week_error = [], None
         try:
             week = store.week_articles(db_path, start)
+            # Articles read in full for the first time on this run but published before
+            # the window — an earlier failed download tried again, or a failed feed read
+            # further back — join the week: otherwise they reached the similarity memory
+            # but never a newsletter (independent review, 2026-12-05)
+            in_week = {a["id"] for a in week}
+            recovered = [r["id"] for r in report
+                         if r["status"] == "ok" and not r["cached"] and r["id"] not in in_week
+                         and str(r.get("published") or "")[:10] < start[:10]]
+            if recovered:
+                rows = store.known_articles(db_path, recovered)
+                week = sorted([rows[i] for i in recovered if i in rows],
+                              key=lambda a: str(a.get("published") or "")) + week
         except Exception as e:
             week_error = f"clean: the week could not be read from the database — {e}"
             errors.append(week_error)

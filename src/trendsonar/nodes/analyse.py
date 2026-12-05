@@ -181,8 +181,8 @@ def reembed_missing(profile: dict) -> dict:
     Computes again the vectors of every analysed article that has theses but no vector
     (store.missing_vectors, any date): the embedding model was unreachable when it was
     analysed, and thesis_refs ignores a thesis without a vector — it would be missing from
-    the similarity memory for good. Stops at the first failure (the model is still down:
-    the others would fail too, each after a timeout). Returns {"done": n, "left": n}.
+    the similarity memory for good. Stops after two failures in a row (the model is still
+    down: the others would fail too, each after a timeout). Returns {"done": n, "left": n}.
     """
     settings = profile["settings"]
     db_path = profile_paths(profile).db(profile["name"])
@@ -190,11 +190,18 @@ def reembed_missing(profile: dict) -> dict:
     base_url = settings["ollama"]["base_url"]
     rows = store.missing_vectors(db_path)
     done = 0
+    misses = 0
     for row in rows:
         vectors = analysis.embed_texts(base_url, embed_model,
                                        [th.get("text") or "" for th in row["theses"]])
         if not vectors:
-            break
+            # two misses in a row: the model is down, stop paying timeouts; a single miss
+            # (one text the model chokes on) must not block every later article
+            misses += 1
+            if misses >= 2:
+                break
+            continue
+        misses = 0
         store.save_vectors(db_path, row["id"], vectors, embed_model)
         done += 1
     return {"done": done, "left": len(rows) - done}
@@ -209,7 +216,6 @@ def make_analyse_node(profile: dict):
         errors = list(state.get("errors", []))
         run_log = list(state.get("run_log", []))
         week = state.get("week") or []
-        start = (state.get("window") or {}).get("start") or ""
         run_date = state.get("run_date") or date.today().isoformat()
         since = (date.fromisoformat(run_date[:10])
                  - timedelta(days=store.WINDOW_MAX_DAYS)).isoformat()
@@ -242,8 +248,10 @@ def make_analyse_node(profile: dict):
 
         # The week again from the database, now with the analyses
         try:
-            if start:
-                week = store.week_articles(db_path, start)
+            # by id, in the same order: the week may hold recovered articles published
+            # before the window (clean step), which a date query would drop
+            rows = store.known_articles(db_path, [a["id"] for a in week])
+            week = [rows.get(a["id"], a) for a in week]
         except Exception as e:
             errors.append(f"analyse: the week could not be reloaded — {e}")
 

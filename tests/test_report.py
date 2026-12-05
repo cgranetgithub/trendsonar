@@ -338,3 +338,17 @@ def test_a_large_week_keeps_the_email_under_gmail_clipping():
     html = render_email({"profile": "p", "run_date": "2026-12-05", "digest_md": "x",
                          "week": week})
     assert len(html.encode()) < EMAIL_MAX_BYTES + 5_000
+
+
+def test_the_report_shows_what_was_not_analysed_and_retries():
+    from trendsonar.report import section_analysis, section_clean
+    html = section_analysis({"week": [], "analysis_report": {
+        "failed": [{"id": "a", "title": "T <1>", "error": "bad JSON"}],
+        "stopped": "login expired", "skipped": 4}})
+    assert "Not analysed (1)" in html and "T &lt;1&gt;" in html
+    assert "Analyses stopped (login expired): 4 article(s)" in html
+    clean = section_clean({"clean_report": [{"id": "x", "url": "https://x", "title": "X",
+                                             "source": "s", "published": "2026-11-20",
+                                             "status": "ok", "length": 2000,
+                                             "cached": False, "retry": True}]})
+    assert "earlier failure, tried again" in clean

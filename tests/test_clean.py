@@ -270,8 +270,9 @@ def test_earlier_failed_downloads_are_retried_without_being_collected(tmp_path, 
     assert stored["late"]["published"] == "2026-11-20"       # its own date, kept
     assert stored["stale"]["status"] == "failed"
     assert "1 collected + 2 earlier failed download(s) tried again" in out["run_log"][-1]["summary"]
-    # A retry read late is not in this week (published before the window start)
-    assert [a["id"] for a in out["week"]] == []
+    # A retry read late joins this week although published before the window start: it
+    # was never in a newsletter (independent review, 2026-12-05)
+    assert {a["id"] for a in out["week"]} == {"late", "refused"}
 
 
 def test_retries_failing_again_are_not_called_an_outage(tmp_path, monkeypatch, downloads):

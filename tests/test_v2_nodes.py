@@ -296,3 +296,24 @@ def test_the_real_claude_quota_message_stops_the_run():
            "(Europe/Paris) · out of usage credits")
     assert an.is_systemic(RuntimeError(msg))
     assert not an.is_systemic(RuntimeError("no JSON object in the answer"))
+
+
+def test_vectors_of_another_size_are_not_compared(tmp_path, monkeypatch):
+    """Vectors of an older embedding model (another size) are left out of the cosine."""
+    from array import array
+    from trendsonar.nodes import similar as sm
+    week_vec = array("f", [1.0, 0.0, 0.0]).tobytes()
+    old_vec = array("f", [1.0, 0.0, 0.0, 0.0]).tobytes()
+    refs = [{"article_id": "w", "idx": 0, "text": "t", "vector": week_vec, "source": "s1",
+             "published": "2026-12-02", "kind": "news", "title": "W", "url": "u"},
+            {"article_id": "o", "idx": 0, "text": "t", "vector": old_vec, "source": "s2",
+             "published": "2026-10-02", "kind": "news", "title": "O", "url": "u"}]
+    monkeypatch.setattr(sm.store, "thesis_refs", lambda db: refs)
+    monkeypatch.setattr(sm.store, "load_links", lambda db, aid: [])
+    monkeypatch.setattr(sm.store, "known_articles", lambda db, ids: {})
+    profile = {"name": "p", "settings": {"pipeline": {"min_sources_per_trend": 3},
+                                         "ollama": {"model_filter": "m"}},
+               "paths": __import__("trendsonar.paths", fromlist=["Paths"]).Paths(
+                   tmp_path / "c", tmp_path / "d")}
+    out = sm.find_similar(profile, [{"id": "w"}], "2026-11-28", judge=False)
+    assert out["stats"]["base_theses"] == 1 and out["stats"]["candidates"] == 0

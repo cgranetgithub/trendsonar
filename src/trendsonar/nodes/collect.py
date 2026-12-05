@@ -159,7 +159,14 @@ def make_collect_node(profile: dict):
                 if row["since"]:
                     widened.append(f"{source['name']} since {row['since']}")
                 every_entry.extend(entries)
-                in_window, kept = select_in_window(entries, src_start, max_per_source)
+                # A widened feed gets one cap per week it covers: with the plain cap, a
+                # busy week would push every entry of the missed days out
+                cap = max_per_source
+                if row["since"] and cap:
+                    missed = (date.fromisoformat(start[:10])
+                              - date.fromisoformat(src_start[:10])).days
+                    cap = max_per_source * (1 + -(-missed // 7))
+                in_window, kept = select_in_window(entries, src_start, cap)
                 row.update(entries=len(entries), in_window=len(in_window))
                 if not entries:
                     empty_sources.append(source["name"])

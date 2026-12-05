@@ -228,7 +228,10 @@ def section_collect(state: dict, t: dict | None = None) -> str:
             err = (f"<span style='color:{RED}'>{_short_error(s['error'])}</span>"
                    if s.get("error") else "")
             rows.append("<tr>"
-                        + _td(_link(s.get("url"), s.get("name") or s.get("url") or "—"))
+                        + _td(_link(s.get("url"), s.get("name") or s.get("url") or "—")
+                              + (f" <span style='{SMALL}'>"
+                                 f"{html_text(t, 'rp_since', date=s['since'])}</span>"
+                                 if s.get("since") else ""))
                         + _td(_esc(s.get("entries", "")), num)
                         + _td(_esc(s.get("in_window", "")), num)
                         + _td(_esc(kept.get(s.get("name"), 0)), num)
@@ -307,6 +310,8 @@ def section_clean(state: dict, t: dict | None = None) -> str:
                 extras.append(html_text(t, "rp_chars", n=f"{int(r['length']):,}"))
             if r.get("cached"):
                 extras.append(html_text(t, "rp_cached"))
+            if r.get("retry"):
+                extras.append(html_text(t, "rp_retry"))
             if status == "duplicate" and r.get("duplicate_of"):
                 orig = urls.get(r["duplicate_of"])
                 extras.append(html_text(t, "rp_duplicate_of") + " "
@@ -355,9 +360,22 @@ def section_analysis(state: dict, t: dict | None = None) -> str:
     t = t or CHROME_EN
     analysed = [a for a in _week_recent_first(state)
                 if a.get("theses") or a.get("themes") or a.get("kind")]
-    if not analysed:
+    report = state.get("analysis_report") or {}
+    failed = report.get("failed") or []
+    if not analysed and not failed and not report.get("stopped"):
         return ""
     out = [_heading(t, "rp_h_analysis")]
+    # What was NOT analysed first: retried on the next runs, invisible to the trend step
+    if report.get("stopped"):
+        out.append(f"<p style='color:{RED}'>"
+                   + html_text(t, "rp_analysis_stopped", n=report.get("skipped") or 0,
+                               reason=str(report["stopped"])[:200]) + "</p>")
+    if failed:
+        items = "".join(f"<li style='font-size:0.88em'>{_esc(f.get('title') or f.get('id'))}"
+                        f" <span style='{SMALL}'>{_esc(str(f.get('error') or '')[:200])}"
+                        f"</span></li>" for f in failed)
+        out.append(f"<h3 style='{H3}'>{html_text(t, 'rp_analysis_failed', n=len(failed))}"
+                   f"</h3><ul>{items}</ul>")
     for a in analysed:
         kind = (f" <span style='{SMALL}'>· {html_text(t, 'rp_kind')}{html_text(t, 'colon')} "
                 f"{_esc(a['kind'])}</span>" if a.get("kind") else "")
@@ -654,7 +672,7 @@ def render_email(state: dict, t: dict | None = None, display_name: str = "",
         cut = len(week)
         for i, a in enumerate(week):
             entry = _newsletter_entry(a, t)
-            if used + len(entry) > newsletter_budget:
+            if used + len(entry.encode()) > newsletter_budget:
                 cut = i
                 break
             parts.append(entry)

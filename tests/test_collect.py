@@ -315,3 +315,20 @@ def test_an_undated_feed_keeps_its_first_entries_under_the_cap(tmp_path, feeds, 
     # One shared collection time, flagged as a guess
     assert len({a["published"] for a in out["collected"]}) == 1
     assert all(a["date_known"] is False for a in out["collected"])
+
+
+def test_a_widened_feed_keeps_its_missed_days_despite_the_cap(tmp_path, feeds, monkeypatch):
+    """Cap 1: the busy current week must not push the missed week's entry out."""
+    from trendsonar import store
+    from trendsonar.nodes.collect import make_collect_node
+    profile = _node_profile(tmp_path, cap=1)
+    db = profile["paths"].db("p")
+    store.init_db(db)
+    store.save_feed_failures(db, {"https://a.example/rss": "2026-11-21"})
+    store.set_meta(db, "last_sent", "2026-11-28")
+    monkeypatch.setitem(FEEDS, "https://a.example/rss", _rss(
+        ("https://a.example/missed", "Mon, 23 Nov 2026 08:00:00 +0000"),
+        ("https://a.example/new", "Thu, 03 Dec 2026 08:00:00 +0000")))
+    out = make_collect_node(profile)({"errors": [], "run_log": [], "run_date": "2026-12-05"})
+    urls = [a["url"] for a in out["collected"]]
+    assert "https://a.example/missed" in urls and "https://a.example/new" in urls

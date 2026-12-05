@@ -138,3 +138,15 @@ def test_a_failed_or_incomplete_trend_step_is_not_a_quiet_week(monkeypatch):
     out = node({"similar": {"trends": [], "stats": {"failed": [], "thin_history": True}},
                 "run_log": []})
     assert out["digest_md"] == CHROME_EN["rp_no_trend_incomplete"]
+
+
+def test_a_failed_or_stopped_analysis_is_not_a_quiet_week(monkeypatch):
+    """Every analysis skipped after a lost login: similar sees nothing, yet it is no quiet week."""
+    node = dg.make_digest_node(_profile())
+    quiet = {"trends": [], "stats": {"failed": [], "thin_history": False}}
+    for ar in ({"stopped": "login expired", "skipped": 70}, {"failed": [{"id": "a"}]},
+               {"error": "boom"}, {"no_vector_left": 3}):
+        out = node({"similar": quiet, "analysis_report": ar, "run_log": []})
+        assert out["digest_md"] == CHROME_EN["rp_no_trend_incomplete"]
+    out = node({"similar": quiet, "analysis_report": {"failed": []}, "run_log": []})
+    assert out["digest_md"] == CHROME_EN["rp_no_trend"]
