@@ -57,7 +57,7 @@ theses — 1 to 4 items, written in {language}. A thesis is what the AUTHOR ASSE
   - Bad: "the article discusses a new model" (says nothing).
   - Bad: "LFM2.5 has 24B parameters" (a bare spec sheet; no other article will ever take a side on it).
   - Give fewer theses rather than padding: an article that asserts one thing gets one thesis.
-  - "quote": ONE sentence copied WORD FOR WORD from the article, in the article's own language (do not translate, do not shorten with "...", do not fix typos), which supports the thesis. A quote that is not in the article is discarded.
+  - "quote": ONE sentence copied WORD FOR WORD from the article, in the article's own language (do not translate, do not shorten with "...", do not fix typos), which supports the thesis. A quote that cannot be found in the article is marked unverified.
 
 themes — 2 to 5 short subjects in {language} (a few words each).
 
