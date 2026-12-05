@@ -133,10 +133,13 @@ def build_judge_messages(article_title: str, article_source: str,
 
 def parse_verdicts(text: str, pairs: list) -> dict:
     """
-    {(thesis_n, candidate_n): verdict} for exactly the `pairs` asked. Tolerant: <think>
-    blocks and fences are stripped; an unknown verdict, a pair the model skipped and an
-    entry that cannot be read all become "unrelated" (when in doubt, no link). Raises
-    SimilarityError when there is no JSON object at all. Pure function.
+    {(thesis_n, candidate_n): verdict} for the `pairs` the model ANSWERED. Tolerant: <think>
+    blocks and fences are stripped; an unknown verdict label becomes "unrelated" (the model
+    did judge the pair; when in doubt, no link). A pair the model skipped is absent from
+    the result: a missing answer is not a judgment, and the caller stores only what was
+    judged, so the pair is asked again next run (independent review, 2026-12-05: defaults
+    used to be cached as "unrelated" for ever). Raises SimilarityError when there is no
+    JSON object at all, or when not a single asked pair was answered. Pure function.
     """
     text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.DOTALL)
     try:
@@ -157,7 +160,10 @@ def parse_verdicts(text: str, pairs: list) -> dict:
             continue
         verdict = str(entry.get("verdict") or "").strip().lower()
         found[key] = verdict if verdict in VERDICTS else "unrelated"
-    return {pair: found.get(pair, "unrelated") for pair in pairs}
+    answered = {pair: found[pair] for pair in pairs if pair in found}
+    if pairs and not answered:
+        raise SimilarityError("the answer judges none of the pairs asked")
+    return answered
 
 
 def judge_article(llm, article: dict, theses_with_candidates: list, language: str) -> dict:
@@ -242,10 +248,15 @@ def build_subjects(week_theses: list, links: dict, window_start: str,
                 meta.setdefault(cand["article_id"], cand)
                 if verdict == "contrary":
                     contrary += 1
-        sites = {a["source"] for a in meta.values()
-                 if a.get("kind") != "press_release" and a.get("source")}
+        # the articles that count: an outlet's own article, never a press release
+        counted = [a for a in meta.values()
+                   if a.get("kind") != "press_release" and a.get("source")]
+        sites = {a["source"] for a in counted}
         dates = sorted(d for d in (_day(a.get("published")) for a in meta.values()) if d)
-        n_older = sum(1 for d in dates if d < start)
+        # "an article before the window" must be one of the counted ones: a vendor's
+        # October press release relayed by three outlets this week is not a trend
+        # (independent review, 2026-12-05)
+        n_older = sum(1 for a in counted if (_day(a.get("published")) or start) < start)
         has_older = n_older > 0
         n_sites = len(sites)
         is_trend = n_sites >= min_sources and has_older

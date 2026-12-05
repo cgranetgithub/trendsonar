@@ -223,6 +223,13 @@ CHROME_EN = {
     "rp_trend_yes": "trend",
     "rp_trend_no": "not a trend",
     "rp_attached": "The full report of every step is attached.",
+    "rp_trend_failed": "The trend step could not run this week (see the problems below): "
+                       "this says nothing about the week's subjects. The newsletter below "
+                       "covers every article read.",
+    "rp_no_trend_incomplete": "No subject comes back this week, but the trend step was "
+                              "incomplete (see the problems below): some subjects may have "
+                              "been missed. The newsletter below covers every article read.",
+    "rp_errors_title": "⚠️ Problems during this run ({n})",
     "rp_sources_title": "📚 Sources ({n})",
     "rp_links_title": "Theses of the week and their links",
     "rp_unrelated_more": "+ {n} other candidate(s) judged unrelated",
@@ -232,7 +239,7 @@ CHROME_EN = {
     "rp_no_trend": "No subject comes back this week: no thesis of the week is put forward by "
                    "enough independent sites, earlier ones included. The newsletter below "
                    "covers every article read.",
-    "rp_digest_failed": "The trend section could not be written this week (see the run log). "
+    "rp_digest_failed": "The trend section could not be written this week (see the problems below). "
                         "The newsletter below covers every article read.",
     "rp_more_titles": "{n} more article(s), titles only: the full summaries are in the "
                       "attached report.",
@@ -421,6 +428,14 @@ CHROME_FR = {
     "rp_trend_yes": "tendance",
     "rp_trend_no": "pas une tendance",
     "rp_attached": "Le rapport complet de chaque étape est en pièce jointe.",
+    "rp_trend_failed": "L'étape des tendances n'a pas pu tourner cette semaine (voir les "
+                       "problèmes ci-dessous) : cela ne dit rien des sujets de la semaine. "
+                       "La newsletter ci-dessous couvre tous les articles lus.",
+    "rp_no_trend_incomplete": "Aucun sujet ne revient cette semaine, mais l'étape des "
+                              "tendances était incomplète (voir les problèmes ci-dessous) : "
+                              "des sujets ont pu échapper. La newsletter ci-dessous couvre "
+                              "tous les articles lus.",
+    "rp_errors_title": "⚠️ Problèmes pendant ce passage ({n})",
     "rp_sources_title": "📚 Sources ({n})",
     "rp_links_title": "Thèses de la semaine et leurs liens",
     "rp_unrelated_more": "+ {n} autre(s) candidat(s) jugé(s) sans rapport",
@@ -430,8 +445,8 @@ CHROME_FR = {
     "rp_no_trend": "Aucun sujet ne revient cette semaine : aucune thèse de la semaine n'est "
                    "défendue par assez de sites indépendants, en comptant les plus anciens. "
                    "La newsletter ci-dessous couvre tous les articles lus.",
-    "rp_digest_failed": "La section des tendances n'a pas pu être écrite cette semaine (voir le "
-                        "journal d'exécution). La newsletter ci-dessous couvre tous les "
+    "rp_digest_failed": "La section des tendances n'a pas pu être écrite cette semaine (voir les "
+                        "problèmes ci-dessous). La newsletter ci-dessous couvre tous les "
                         "articles lus.",
     "rp_more_titles": "{n} article(s) de plus, titres seulement : les résumés complets "
                       "sont dans le rapport en pièce jointe.",

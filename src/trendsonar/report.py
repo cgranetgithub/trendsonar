@@ -482,6 +482,22 @@ def section_similar(state: dict, t: dict | None = None) -> str:
     return "".join(out)
 
 
+def render_errors(errors: list, t: dict | None = None) -> str:
+    """
+    The run's problems, in the email body: a degraded run must explain itself where it is
+    read, not only in the attachment (CLAUDE.md, resilience contract). Escaped; "" when
+    the run had none.
+    """
+    if not errors:
+        return ""
+    t = t or CHROME_EN
+    items = "".join(f"<li style='margin:2px 0'>{_esc(e)}</li>" for e in errors)
+    return (f"<div style='background:#fdecea;border-left:4px solid #c0392b;padding:10px 14px;"
+            f"margin:18px 0;font-size:0.85em'><div style='font-weight:600;color:#c0392b'>"
+            f"{html_text(t, 'rp_errors_title', n=len(errors))}</div>"
+            f"<ul style='margin:6px 0 0;padding-left:18px'>{items}</ul></div>")
+
+
 def render_sources(corpus: list, t: dict | None = None) -> str:
     """
     The numbered list of the articles the digest may cite: [N] linked title — site · date.
@@ -613,6 +629,7 @@ def render_email(state: dict, t: dict | None = None, display_name: str = "",
         parts.append(_md_to_html(state["digest_md"]))
     parts.append(render_sources(state.get("corpus") or [], t))
     parts.append(render_figures(state.get("figures") or [], t))
+    parts.append(render_errors(state.get("errors") or [], t))
     # the feature boxes, rendered by their own nodes (verified regulatory calendar,
     # signals on followed companies); empty when the feature is off or has nothing
     parts.append(state.get("regulatory_context") or "")

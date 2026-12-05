@@ -74,10 +74,30 @@ def test_parse_fenced_think_and_prose():
         (1, 1): "same_claim", (1, 2): "contrary", (2, 1): "same_object"}
 
 
-def test_parse_unknown_and_missing_become_unrelated():
+def test_parse_unknown_label_is_unrelated_and_skipped_pairs_are_absent():
+    """A judged pair with an unknown label is unrelated; a skipped pair is not judged."""
     text = ('{"verdicts": [{"thesis": 1, "candidate": 1, "verdict": "maybe"}, '
             '"junk", {"thesis": "x"}]}')
-    assert sim.parse_verdicts(text, PAIRS) == {p: "unrelated" for p in PAIRS}
+    assert sim.parse_verdicts(text, PAIRS) == {PAIRS[0]: "unrelated"}
+
+
+def test_parse_an_answer_judging_nothing_raises():
+    """{} or an empty list is no judgment: raised, so nothing is cached as unrelated."""
+    for text in ('{}', '{"verdicts": []}', '{"verdicts": [{"thesis": "T1", "candidate": "C1"}]}'):
+        with pytest.raises(sim.SimilarityError):
+            sim.parse_verdicts(text, PAIRS)
+
+
+def test_an_older_press_release_does_not_make_a_trend():
+    """The vendor's October release + three outlets this week: no article before the window
+    among the counted ones, so no trend."""
+    week = [ref("w", source="s1", published="2026-12-02")]
+    links = {("w", 0): [(ref("pr", source="vendor", published="2026-10-01",
+                             kind="press_release"), 0.9, "same_claim"),
+                        (ref("b", source="s2", published="2026-12-01"), 0.9, "same_claim"),
+                        (ref("c", source="s3", published="2026-12-03"), 0.9, "same_claim")]}
+    [subject] = sim.build_subjects(week, links, "2026-11-28")
+    assert subject["sites"] == 3 and not subject["trend"]
 
 
 def test_parse_no_json_raises():

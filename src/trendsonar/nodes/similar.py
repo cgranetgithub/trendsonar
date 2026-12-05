@@ -21,6 +21,7 @@ failure on one article leaves that article's candidates unjudged (reported).
 """
 
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 from trendsonar import similarity, store
@@ -28,6 +29,11 @@ from trendsonar.llm import chat_model, model_name as llm_model_name
 from trendsonar.nodes.analyse import workers
 from trendsonar.nodes.synthesize import digest_language
 from trendsonar.paths import profile_paths
+
+
+# Under this many stored theses outside the week, the history is too thin for the trend
+# step to mean anything: the run says so (and `trendsonar backfill` fills it)
+MIN_HISTORY = 100
 
 
 def judge_llm(settings: dict):
@@ -54,6 +60,13 @@ def find_similar(profile: dict, week: list, window_start: str, judge: bool = Tru
 
     refs = store.thesis_refs(db_path)
     week_ids = {a["id"] for a in week}
+    # Vectors of another embedding model (ollama.model_embed changed) have another size: a
+    # cosine across them is meaningless (zip would silently truncate). Only the vectors of
+    # the size the week's theses have are compared.
+    sizes = Counter(len(r["vector"]) for r in refs if r["article_id"] in week_ids)
+    if sizes:
+        size = sizes.most_common(1)[0][0]
+        refs = [r for r in refs if len(r["vector"]) == size]
     week_theses = [r for r in refs if r["article_id"] in week_ids]
     candidates = similarity.find_candidates(week_theses, refs, k=k, min_cosine=min_cosine)
 
@@ -109,7 +122,9 @@ def find_similar(profile: dict, week: list, window_start: str, judge: bool = Tru
                 continue
             for t_n, (ref, cands) in enumerate(twc, start=1):
                 for c_n, (cand, cos) in enumerate(cands, start=1):
-                    verdict = answer.get((t_n, c_n), "unrelated")
+                    verdict = answer.get((t_n, c_n))
+                    if verdict is None:
+                        continue   # skipped by the model: not stored, asked again next run
                     key = (aid, ref["idx"], cand["article_id"], cand["idx"])
                     verdicts[key] = verdict
                     store.save_link(db_path, aid, ref["idx"], cand["article_id"],
@@ -144,8 +159,12 @@ def find_similar(profile: dict, week: list, window_start: str, judge: bool = Tru
     trends = similarity.rank_trends(subjects, max_trends)
     needed = {aid for s in trends for aid in s["articles"]}
     rows = store.known_articles(db_path, needed) if needed else {}
+    # Earlier theses to compare with: without a backfill (or after an automatic migration)
+    # the memory is nearly empty and "nothing comes back" means nothing
+    earlier = len(refs) - len(week_theses)
     return {"theses": theses_out, "subjects": subjects, "trends": trends, "articles": rows,
             "stats": {"week_theses": len(week_theses), "base_theses": len(refs),
+                      "earlier_theses": earlier, "thin_history": earlier < MIN_HISTORY,
                       "candidates": sum(len(v) for v in candidates.values()),
                       "calls": n_calls, "failed": failed, "cached": len(cached),
                       "min_cosine": min_cosine, "model": model}}
@@ -169,6 +188,10 @@ def make_similar_node(profile: dict):
                             "duration_s": time.monotonic() - t0})
             return {"similar": {}, "errors": errors, "run_log": run_log}
         stats = result["stats"]
+        if stats["thin_history"]:
+            errors.append(f"similar: only {stats['earlier_theses']} earlier theses in the "
+                          f"base — run `trendsonar backfill --profile {profile['name']}`, "
+                          f"or nothing can come back")
         if stats["failed"]:
             errors.append(f"similar: {len(stats['failed'])} article(s) not judged "
                           f"(retried next run)")

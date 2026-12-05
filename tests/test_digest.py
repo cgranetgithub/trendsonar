@@ -84,7 +84,8 @@ def _profile():
 def test_no_trend_means_one_line_and_no_model_call(monkeypatch):
     called = []
     monkeypatch.setattr(dg, "chat_model", lambda *a, **k: called.append(1))
-    out = dg.make_digest_node(_profile())({"similar": {"trends": []}, "run_log": []})
+    out = dg.make_digest_node(_profile())({"similar": {"trends": [], "stats": {}},
+                                           "run_log": []})
     assert out["digest_md"] == CHROME_EN["rp_no_trend"] and not called
 
 
@@ -110,3 +111,30 @@ def test_a_failed_call_degrades_with_an_error(monkeypatch):
     out = dg.make_digest_node(_profile())(state)
     assert out["digest_md"] == CHROME_EN["rp_digest_failed"]
     assert any("digest: writing failed" in e for e in out["errors"])
+
+
+def test_every_counted_site_reaches_the_writer():
+    """C (old), A×4, B, A×4: with room for 4, sites A, B and C are all in the material."""
+    arts = {"c": _art("c", "C", "2026-09-01")}
+    for i in range(4):
+        arts[f"a{i}"] = _art(f"a{i}", "A", f"2026-10-0{i + 1}")
+    arts["b"] = _art("b", "B", "2026-11-01")
+    for i in range(4):
+        arts[f"z{i}"] = _art(f"z{i}", "A", f"2026-12-0{i + 1}")
+    rows = dg.trend_articles({"articles": list(arts)}, arts, limit=4)
+    assert {r["source"] for r in rows} == {"A", "B", "C"}
+    # and the budget cut spares the last article of each site
+    subject = {"articles": list(arts), "sites": 3, "theses": []}
+    _, corpus = dg.build_material([subject], arts, [], max_chars=900)
+    assert {a["source"] for a in corpus} == {"A", "B", "C"}
+
+
+def test_a_failed_or_incomplete_trend_step_is_not_a_quiet_week(monkeypatch):
+    monkeypatch.setattr(dg, "chat_model", lambda *a, **k: 1 / 0)
+    node = dg.make_digest_node(_profile())
+    assert node({"similar": {}, "run_log": []})["digest_md"] == CHROME_EN["rp_trend_failed"]
+    out = node({"similar": {"trends": [], "stats": {"failed": [{"id": "x"}]}}, "run_log": []})
+    assert out["digest_md"] == CHROME_EN["rp_no_trend_incomplete"]
+    out = node({"similar": {"trends": [], "stats": {"failed": [], "thin_history": True}},
+                "run_log": []})
+    assert out["digest_md"] == CHROME_EN["rp_no_trend_incomplete"]

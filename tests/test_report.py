@@ -320,3 +320,11 @@ def test_the_email_lists_the_cited_sources_and_dates_the_header_in_the_digest_la
     html = render_email(state, CHROME_FR)
     assert "5 décembre 2026" in html
     assert "[1]</span>" in html and "Un &lt;article&gt;" in html and "https://x/a" in html
+
+
+def test_the_email_body_shows_the_run_problems():
+    from trendsonar.report import render_email
+    html = render_email({"profile": "p", "run_date": "2026-12-05", "digest_md": "x",
+                         "errors": ["similar: <judge> down"]})
+    assert "Problems during this run (1)" in html and "similar: &lt;judge&gt; down" in html
+    assert "Problems during this run" not in render_email({"profile": "p", "digest_md": "x"})
