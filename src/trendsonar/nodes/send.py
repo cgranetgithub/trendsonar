@@ -90,6 +90,22 @@ def archive_paths(run_date: str, reports_dir: Path, force: bool,
     return reports_dir / f"{stem}.html", reports_dir / f"{stem}-report.html"
 
 
+def archived_markdown(state: dict) -> str:
+    """
+    The digest as archived in `<date>.md`: its text, then the numbered sources its [N] point
+    to — without them the archive's citations lead nowhere (independent review, 2026-12-05).
+    "" without a digest.
+    """
+    digest = state.get("digest_md") or ""
+    corpus = state.get("corpus") or []
+    if not digest or not corpus:
+        return digest
+    lines = [f"[{i}] {a.get('title') or ''} — {a.get('source') or ''} · "
+             f"{(a.get('published') or '')[:10]} · {a.get('url') or ''}"
+             for i, a in enumerate(corpus, start=1)]
+    return digest.rstrip() + "\n\n---\nSources:\n" + "\n".join(lines) + "\n"
+
+
 def _archive(email_html: str, report_html: str, digest_md: str, email_path: Path,
              report_path: Path, profile_name: str) -> list[str]:
     """
@@ -205,7 +221,7 @@ def make_send_node(profile: dict):
         # (outside a dry-run) it IS the delivery, written below with the failure checked
         email_path, report_path = archive_paths(run_date, reports_dir, force, dry_run)
         if method != "file" or dry_run:
-            errors.extend(_archive(email_html, report_html, state.get("digest_md", ""),
+            errors.extend(_archive(email_html, report_html, archived_markdown(state),
                                    email_path, report_path, profile_name))
 
         if dry_run:
@@ -229,7 +245,7 @@ def make_send_node(profile: dict):
                 email_path.write_text(email_html, encoding="utf-8")
                 if report_html:
                     report_path.write_text(report_html, encoding="utf-8")
-                digest_md = state.get("digest_md", "")
+                digest_md = archived_markdown(state)
                 if digest_md:
                     errors.extend(_archive_md(digest_md, email_path, profile_name))
             else:

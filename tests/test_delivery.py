@@ -271,3 +271,12 @@ class TestCheck:
         (paths.profile_dir("p") / "reader.yaml").write_text("reader: someone\n")
         assert main.check(["p"], paths) == 1
         assert "`signals` is required" in capsys.readouterr().out
+
+
+def test_the_archived_markdown_lists_the_sources():
+    from trendsonar.nodes.send import archived_markdown
+    md = archived_markdown({"digest_md": "## H\n\nA fact [1].",
+                            "corpus": [{"title": "T", "source": "s", "published": "2026-12-01",
+                                        "url": "https://x/a"}]})
+    assert md.endswith("[1] T — s · 2026-12-01 · https://x/a\n")
+    assert archived_markdown({"digest_md": "No subject.", "corpus": []}) == "No subject."

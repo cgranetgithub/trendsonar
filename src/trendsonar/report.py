@@ -608,6 +608,11 @@ def render_report(state: dict, t: dict | None = None, display_name: str = "",
     return _document(f"{title} — {_esc(state.get('run_date') or '')}", body)
 
 
+# Upper bound of the email body: Gmail clips messages over ~102 KB (the footer and the end
+# of the newsletter would disappear behind "message clipped")
+EMAIL_MAX_BYTES = 90_000
+
+
 def render_email(state: dict, t: dict | None = None, display_name: str = "",
                  writer_model: str = "", newsletter_budget: int = 60_000) -> str:
     """
@@ -645,7 +650,7 @@ def render_email(state: dict, t: dict | None = None, display_name: str = "",
     week = _week_recent_first(state)
     if week:
         parts.append(_heading(t, "rp_news_title"))
-        used = sum(len(p) for p in parts)
+        used = sum(len(p.encode()) for p in parts)
         cut = len(week)
         for i, a in enumerate(week):
             entry = _newsletter_entry(a, t)
@@ -653,14 +658,22 @@ def render_email(state: dict, t: dict | None = None, display_name: str = "",
                 cut = i
                 break
             parts.append(entry)
-            used += len(entry)
+            used += len(entry.encode())
         rest = week[cut:]
         if rest:
-            lines = "".join(
-                f"<div style='margin:3px 0;font-size:0.88em'>{_title_of(a)} "
-                f"<span style='{SMALL}'>{_esc(a.get('source'))} · "
-                f"{_esc(_day(a.get('published')))}</span></div>" for a in rest)
-            parts.append(f"<div style='margin-top:18px'>{lines}</div>"
+            # Titles only for the rest, while the whole email stays under EMAIL_MAX_BYTES:
+            # Gmail clips a message over ~102 KB, hiding its end. The first general-ai run
+            # (219 articles) made a 118 KB email with every remaining title listed.
+            lines = []
+            for a in rest:
+                line = (f"<div style='margin:3px 0;font-size:0.88em'>{_title_of(a)} "
+                        f"<span style='{SMALL}'>{_esc(a.get('source'))} · "
+                        f"{_esc(_day(a.get('published')))}</span></div>")
+                if used + len(line.encode()) > EMAIL_MAX_BYTES:
+                    break
+                lines.append(line)
+                used += len(line.encode())
+            parts.append(f"<div style='margin-top:18px'>{''.join(lines)}</div>"
                          f"<div style='{SMALL}margin-top:8px'>"
                          f"{html_text(t, 'rp_more_titles', n=len(rest))}</div>")
 

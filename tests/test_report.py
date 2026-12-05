@@ -328,3 +328,13 @@ def test_the_email_body_shows_the_run_problems():
                          "errors": ["similar: <judge> down"]})
     assert "Problems during this run (1)" in html and "similar: &lt;judge&gt; down" in html
     assert "Problems during this run" not in render_email({"profile": "p", "digest_md": "x"})
+
+
+def test_a_large_week_keeps_the_email_under_gmail_clipping():
+    from trendsonar.report import EMAIL_MAX_BYTES, render_email
+    week = [{"id": str(i), "title": f"A long enough title number {i} " * 3,
+             "url": f"https://x/{i}", "source": "site", "published": "2026-12-01",
+             "summary": "A summary sentence that takes some room. " * 8} for i in range(400)]
+    html = render_email({"profile": "p", "run_date": "2026-12-05", "digest_md": "x",
+                         "week": week})
+    assert len(html.encode()) < EMAIL_MAX_BYTES + 5_000
