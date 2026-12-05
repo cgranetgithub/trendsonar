@@ -12,8 +12,9 @@ Four tables:
                     similarity step matches the week against.
   thesis_vectors    one bge-m3 vector per thesis of an analysed article.
   similarity_links  the judged pairs (week thesis, older thesis): a pair is judged once.
-  meta              key/value: `schema_version` and `last_sent` (date of the last successful
-                    non-dry-run delivery, which sets the start of the next window).
+  meta              key/value: `schema_version`, `last_sent` (date of the last successful
+                    non-dry-run delivery, which sets the start of the next window) and
+                    `feed_failures` (feeds that answered an error, see feed_failures).
 
 `digest_audits` (audit.init_audit_db) lives in the same file and is left alone.
 
@@ -42,7 +43,8 @@ WINDOW_DAYS = 7
 WINDOW_MAX_DAYS = 21
 
 # Statuses of the clean step (docs/v2-plan.md "Statuses"). A FINAL status is never
-# downloaded again; `failed` and `refused` are retried on the next run.
+# downloaded again; `failed` and `refused` are retried on the next runs, as long as the
+# article was published less than WINDOW_MAX_DAYS ago (retry_candidates).
 FINAL_STATUSES = ("ok", "short", "paywall", "empty", "blocked", "duplicate")
 RETRY_STATUSES = ("failed", "refused")
 
@@ -275,6 +277,41 @@ def window_start(db_path, run_date: str) -> str:
     return max(start, run_day - timedelta(days=WINDOW_MAX_DAYS)).isoformat()
 
 
+def feed_failures(db_path) -> dict:
+    """
+    {feed key: first missed day (YYYY-MM-DD)} for the feeds whose last fetch failed.
+
+    The key is the feed URL (the name when a source has none); the day is the START of the
+    window of the first run where the feed failed, i.e. the oldest entries that run could
+    not read. collect reads such a feed from that day on its next runs (never more than
+    WINDOW_MAX_DAYS back) and drops the key at its first successful fetch. Without this, a
+    feed down on the day of the weekly run lost its whole week: the next window starts
+    after it. An unreadable value is treated as empty, never fatal.
+    """
+    raw = get_meta(db_path, "feed_failures")
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    # Keep only well-formed entries: a hand-edited value must not break collect
+    out = {}
+    for key, day in data.items():
+        try:
+            out[str(key)] = date.fromisoformat(str(day)[:10]).isoformat()
+        except ValueError:
+            continue
+    return out
+
+
+def save_feed_failures(db_path, failures: dict) -> None:
+    """Replace the `feed_failures` meta value (see feed_failures)."""
+    set_meta(db_path, "feed_failures", json.dumps(failures, sort_keys=True))
+
+
 # ── articles ─────────────────────────────────────────────────────────────────
 
 def _decode(row: sqlite3.Row) -> dict:
@@ -332,6 +369,38 @@ def find_duplicate(db_path, canonical: str | None, text_hash: str | None,
     return row[0] if row else None
 
 
+def retry_candidates(db_path, since: str) -> list[dict]:
+    """
+    Articles of the base whose download is still to retry (status failed or refused)
+    published on or after `since` (YYYY-MM-DD), oldest first — the collection columns only
+    (id, url, title, source, origin, published, date_known), the shape collect gives.
+
+    The clean step reads them again even when this run did not collect them: an article
+    published before the new window (the feed moved on, or the window started after it)
+    would otherwise never be retried. `since` is run date − WINDOW_MAX_DAYS: past that, an
+    article is too old to matter and its status stays as it is.
+    """
+    marks = ",".join("?" * len(RETRY_STATUSES))
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            f"SELECT id, url, title, source, origin, published, date_known FROM articles "
+            f"WHERE status IN ({marks}) AND substr(published, 1, 10) >= ? "
+            f"ORDER BY published, id", (*RETRY_STATUSES, since[:10])).fetchall()
+    conn.close()
+    out = []
+    for r in rows:
+        row = dict(r)
+        row["title"] = row["title"] or ""
+        row["source"] = row["source"] or ""
+        row["origin"] = row["origin"] or "rss"
+        row["published"] = row["published"] or ""
+        # NULL (never written) counts as known, like collect's default
+        row["date_known"] = True if row["date_known"] is None else bool(row["date_known"])
+        out.append(row)
+    return out
+
+
 def upsert_article(db_path, row: dict) -> None:
     """
     Insert an article or update the columns given in `row` (unknown keys are ignored).
@@ -378,10 +447,13 @@ def week_articles(db_path, start: str) -> list[dict]:
 
 # ── analysis ─────────────────────────────────────────────────────────────────
 
-def pending_analysis(db_path, ids=None) -> list[dict]:
+def pending_analysis(db_path, ids=None, since: str | None = None) -> list[dict]:
     """
     Articles read in full and not analysed yet, oldest publication first; restricted to
-    `ids` when given (the week's articles, for the analyse node).
+    `ids` when given, and to articles published on or after `since` (YYYY-MM-DD) when given.
+    The analyse node passes run date − WINDOW_MAX_DAYS: an article whose analysis failed is
+    retried on the next runs even once it has left the week. The backfill passes neither
+    (the whole base).
     """
     sql = "SELECT * FROM articles WHERE status = 'ok' AND analysed_at IS NULL"
     params: list = []
@@ -391,6 +463,9 @@ def pending_analysis(db_path, ids=None) -> list[dict]:
             return []
         sql += f" AND id IN ({','.join('?' * len(ids))})"
         params = ids
+    if since:
+        sql += " AND substr(published, 1, 10) >= ?"
+        params = [*params, since[:10]]
     with sqlite3.connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(sql + " ORDER BY published, id", params).fetchall()
@@ -422,6 +497,28 @@ def save_vectors(db_path, article_id: str, vectors: list[bytes], model: str) -> 
             "INSERT INTO thesis_vectors (article_id, idx, model, vector) VALUES (?, ?, ?, ?)",
             [(article_id, i, model, v) for i, v in enumerate(vectors)])
     conn.close()
+
+
+def missing_vectors(db_path) -> list[dict]:
+    """
+    Articles analysed with at least one thesis but with no stored vector (the embedding
+    model was unreachable when they were analysed), any date, oldest first:
+    [{"id", "title", "theses", ...}] (every column, theses decoded).
+
+    thesis_refs needs a vector: without a second embedding pass these theses would be gone
+    from the similarity memory for good (analysed_at is set, so the analysis itself is
+    never redone). Re-embedding costs one /api/embed call per article.
+    """
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT id, title, source, published, theses FROM articles a "
+            "WHERE analysed_at IS NOT NULL AND theses IS NOT NULL AND theses NOT IN ('', '[]') "
+            "AND NOT EXISTS (SELECT 1 FROM thesis_vectors v WHERE v.article_id = a.id) "
+            "ORDER BY published, id").fetchall()
+    conn.close()
+    # Unreadable JSON decodes to []: nothing to embed, skipped
+    return [r for r in (_decode(row) for row in rows) if r["theses"]]
 
 
 def all_vectors(db_path) -> list[tuple[str, int, bytes]]:

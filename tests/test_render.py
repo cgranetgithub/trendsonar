@@ -69,3 +69,34 @@ class TestHeader:
     def test_display_name_is_escaped(self):
         out = _render_html("x", "2026-10-07", 3, "p", display_name="<b>R&D</b>")
         assert "&lt;b&gt;R&amp;D&lt;/b&gt; Watch" in out and "<b>R&D" not in out
+
+
+# ── the render node's fallback (src/trendsonar/nodes/render.py) ─────────────
+# An alert path that never runs must have a test (CLAUDE.md, resilience contract): when the
+# email cannot be rendered, the run must still deliver the digest, the errors and the log.
+
+def test_render_node_falls_back_to_a_minimal_email(monkeypatch):
+    from trendsonar import report
+    from trendsonar.nodes import render as render_mod
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("template <broken>")
+    monkeypatch.setattr(report, "render_email", broken)
+    # No model call for the chrome catalog: this test is about the fallback only
+    monkeypatch.setattr(render_mod, "chrome", lambda profile: {})
+    node = render_mod.make_render_node({"name": "p", "display_name": "My <Watch>"})
+    out = node({"digest_md": "## A subject\nThe letter & its text.",
+                "errors": ["collect:Dead:404"],
+                "run_log": [{"node": "collect", "icon": "📡", "summary": "3/3 sources parsed"}],
+                "run_date": "2026-12-05"})
+
+    html = out["email_html"]
+    assert html.startswith("<!DOCTYPE html>")
+    assert "My &lt;Watch&gt;" in html                       # escaped display name
+    assert "The letter &amp; its text." in html              # the digest, escaped
+    assert "collect:Dead:404" in html                        # the earlier errors
+    assert "collect: 3/3 sources parsed" in html             # the run log
+    assert "template &lt;broken&gt;" in html                 # why, escaped
+    assert out["report_html"] == ""
+    assert any(e.startswith("render: template <broken>") for e in out["errors"])
+    assert out["run_log"][-1]["node"] == "render"

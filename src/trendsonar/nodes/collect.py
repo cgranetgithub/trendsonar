@@ -39,13 +39,22 @@ def make_collect_node(profile: dict):
     (`pipeline.max_articles_per_source`) applies AFTER the window filter, most recent
     first: a feed whose first entries are old must not lose its fresh ones to the cap.
 
+    A feed that answers an error (HTTP error, unreadable content, timeout) is remembered in
+    the database (store.feed_failures, with the first day its failed run could not read):
+    on the next runs its entries are taken from that day rather than from the window start
+    (never more than 21 days back), until its first successful fetch clears it. Otherwise a
+    feed down on the day of the weekly run lost its whole week, since the next window
+    starts after it.
+
     It fills:
       window          {"start", "end"} — read by clean (the week) and the report;
       collected       every kept entry: id, url, title, source, origin, published,
                       date_known, summary (the RSS excerpt, read by the accounts node);
       articles_raw    = collected (the accounts node reads this key);
-      collect_report  per source {name, url, entries, in_window, kept, error} and per
-                      search result {title, url, site, date, kept, reason}.
+      collect_report  per source {name, url, entries, in_window, kept, error, since} —
+                      `since` is the day the source was read from when a previous failure
+                      widened it, None otherwise (`in_window` then counts from `since`) —
+                      and per search result {title, url, site, date, kept, reason}.
 
     No deduplication here except the exact one (the same entry id met twice, e.g. one
     article in two feeds of one outlet): the clean step drops exact duplicates against the
@@ -75,11 +84,15 @@ def make_collect_node(profile: dict):
         # The window. The database is created (or migrated from v1) here, the first node
         # that needs it. A broken database costs the widening, never the run: the window
         # falls back to the last 7 days.
+        failures: dict = {}      # feed key -> first missed day (store.feed_failures)
+        db_ok = False
         try:
             if db_path is None:
                 raise ValueError("profile without a name: no database")
             store.init_db(db_path, min_chars)
             start = store.window_start(db_path, run_date)
+            db_ok = True
+            failures = store.feed_failures(db_path)
         except Exception as e:
             errors.append(f"collect: window from the database impossible ({e}) — last "
                           f"{store.WINDOW_DAYS} days used")
@@ -112,23 +125,41 @@ def make_collect_node(profile: dict):
         # Sources that answer but deliver no entry: emptied feed, moved feed, or an error
         # page served with a 200. Counted as "parsed", they used to stay silent forever.
         empty_sources = []
+        widened = []             # "name since day" of the sources read from an older day
+        before = dict(failures)  # to save the failures only when they changed
+        # A failed feed is never read from earlier than this (same bound as the window)
+        floor = (date.fromisoformat(run_date[:10])
+                 - timedelta(days=store.WINDOW_MAX_DAYS)).isoformat()
 
         # A single HTTP client reused for all sources (performance)
         with httpx.Client(timeout=20, follow_redirects=True, headers=FEED_HEADERS) as client:
             for source in sources:
+                key = source_key(source)
+                # A feed that failed on an earlier run is read from the first day that run
+                # missed, so its entries of the missed week are not lost
+                src_start = start
+                if key in failures:
+                    src_start = max(min(start, failures[key]), floor)
                 row = {"name": source["name"], "url": source.get("url", ""), "entries": 0,
-                       "in_window": 0, "kept": 0, "error": ""}
+                       "in_window": 0, "kept": 0, "error": "",
+                       "since": src_start if src_start < start else None}
                 source_rows.append(row)
                 try:
                     entries = _fetch_feed(client, source)
                 except Exception as e:
-                    # Log the error but carry on with the other sources
+                    # Log the error but carry on with the other sources. Remember the first
+                    # day this run could not read (kept when it already failed before).
                     errors.append(f"collect:{source['name']}:{e}")
                     failed_sources.append(source["name"])
                     row["error"] = str(e) or type(e).__name__
+                    failures.setdefault(key, start)
                     continue
+                # Answered: its missed days are read now, the failure is cleared
+                failures.pop(key, None)
+                if row["since"]:
+                    widened.append(f"{source['name']} since {row['since']}")
                 every_entry.extend(entries)
-                in_window, kept = select_in_window(entries, start, max_per_source)
+                in_window, kept = select_in_window(entries, src_start, max_per_source)
                 row.update(entries=len(entries), in_window=len(in_window))
                 if not entries:
                     empty_sources.append(source["name"])
@@ -141,11 +172,25 @@ def make_collect_node(profile: dict):
                     articles.append(article)
                     row["kept"] += 1
 
+        # Persist the failures (new ones, cleared ones). A database error costs the widening
+        # of the next run, never this one.
+        if db_ok and failures != before:
+            try:
+                store.save_feed_failures(db_path, failures)
+            except Exception as e:
+                errors.append(f"collect: failed feeds not recorded ({e}) — the next run "
+                              f"reads them from its window start only")
+
         n_ok = len(sources) - len(failed_sources)
         n_in_window = sum(r["in_window"] for r in source_rows)
         n_entries = sum(r["entries"] for r in source_rows)
         # The names, not just the count: a dead source must be visible in the email
-        err_note = f" · failed: {', '.join(failed_sources)}" if failed_sources else ""
+        err_note = ""
+        if failed_sources:
+            err_note = (f" · failed: {', '.join(failed_sources)} (read from the missed days "
+                        f"on the next runs, up to {store.WINDOW_MAX_DAYS} days back)")
+        if widened:
+            err_note += f" · failed last time, read further back: {', '.join(widened)}"
         if empty_sources:
             err_note += f" · no entries: {', '.join(empty_sources)}"
         if repeated:
@@ -176,13 +221,23 @@ def make_collect_node(profile: dict):
     return collect
 
 
+def source_key(source: dict) -> str:
+    """Key of a feed in store.feed_failures: its URL, or its name when it has none."""
+    return source.get("url") or source["name"]
+
+
 def select_in_window(entries: list, start: str, cap: int) -> tuple[list, list]:
     """
     (entries published on or after `start`, those kept after the per-source cap).
 
     The cap keeps the MOST RECENT entries of the window: feeds are not always sorted, and
     a feed listing old posts first must not lose its fresh ones. Pure function. An entry
-    without a date carries its collection date (see _entry_date), so it is in the window.
+    without a date carries the run's collection time (see _fetch_feed), so it is in the
+    window.
+
+    Python's sort is stable, also with reverse=True: entries with the same date keep the
+    feed's order. That is what keeps an undated feed right — all its entries carry the one
+    collection time, the feed lists its newest first, so the cap keeps its FIRST entries.
     """
     in_window = [a for a in entries if (a.get("published") or "")[:10] >= start[:10]]
     newest_first = sorted(in_window, key=lambda a: a.get("published") or "", reverse=True)
@@ -276,6 +331,11 @@ def _fetch_feed(client: httpx.Client, source: dict,
     is_release_feed = source["url"].rstrip("/").endswith("/releases.atom")
 
     articles = []
+    # ONE collection time for every undated entry of the feed. It used to be taken inside
+    # the loop: entries lower in the feed got later timestamps, so the newest-first cap of
+    # select_in_window kept the feed's LAST entries forever (posts 19..12 of a 20-entry
+    # undated feed, every run). With one shared time, the stable sort keeps the feed order.
+    collected_at = datetime.now(timezone.utc).isoformat()
     entries = feed.entries if max_per_source is None else feed.entries[:max_per_source]
     for entry in entries:
         url = entry.get("link", "").strip()
@@ -295,7 +355,7 @@ def _fetch_feed(client: httpx.Client, source: dict,
             source=source["name"],
             # No date in the feed: the collection time, flagged by date_known = False so the
             # report can say the date is a guess
-            published=published or datetime.now(timezone.utc).isoformat(),
+            published=published or collected_at,
             # `ignore_summary: true` in sources.yaml: feed whose summary is parasitic text
             # (a professional-body feed repeated the box of a 2025 article under every post —
             # a business-watch digest cited it as a source dated September).

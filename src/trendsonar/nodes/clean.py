@@ -18,13 +18,21 @@ title-similarity dedup of v1 is gone). Every article is upserted into `articles`
 text only when it is `ok`. Then `state["week"]` = every status-ok article of the window
 FROM THE DATABASE, so the articles read by earlier runs inside the window count too.
 
+Retries: besides what this run collected, the node downloads again every article of the
+base still `failed` or `refused` and published within the last store.WINDOW_MAX_DAYS (21)
+days (store.retry_candidates), through the same code path. Without that, a download that
+failed on the weekly run was never retried: the next window starts after it, so the feed
+entry is not collected again. Their report rows carry `retry: True`. Not on a
+`--no-collect` run, which must work on exactly the stored articles.
+
 Resilience: the node never raises. A failure of the reading degrades the run (error + ❌
 line) and the week is still loaded from the database; a failed or refused download is
-retried on the next run, since its status is not final.
+retried on the next runs (up to 21 days after its publication), since its status is not
+final.
 """
 
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from trendsonar import store
 from trendsonar.nodes import fulltext
@@ -59,7 +67,7 @@ def _report_row(article: dict, status: str, length: int, duplicate_of, cached: b
     return {"id": article["id"], "url": article["url"], "title": article.get("title", ""),
             "source": article.get("source", ""), "published": article.get("published", ""),
             "status": status, "length": int(length or 0), "duplicate_of": duplicate_of,
-            "cached": cached}
+            "cached": cached, "retry": bool(article.get("retry"))}
 
 
 def clean_articles(collected: list, db_path, min_chars: int) -> tuple[list, dict]:
@@ -67,8 +75,10 @@ def clean_articles(collected: list, db_path, min_chars: int) -> tuple[list, dict
     Read, classify and store the collected articles. Returns (clean_report, counts).
 
     `clean_report` has one row per collected article, in collection order: id, url, title,
-    source, published, status, length, duplicate_of, cached. `counts` = {status: n}, plus
-    "cached" (number of articles reused without download).
+    source, published, status, length, duplicate_of, cached, retry (True for an earlier
+    failed download that this run did not collect, see retry_articles). `counts` =
+    {status: n}, plus "cached" (number of articles reused without download) and "retry"
+    (number of earlier failures tried again).
 
     Downloads go through `fulltext._download_all`, looked up at call time (the tests replace
     it; the network is cut in the suite).
@@ -131,7 +141,8 @@ def clean_articles(collected: list, db_path, min_chars: int) -> tuple[list, dict
         rows[article["id"]] = _report_row(article, status, len(cleaned), duplicate_of, False)
 
     # Same canonical URL as an article of this run: a duplicate of it once it got a final
-    # verdict; if its download failed, this one is retried with it next run (status failed)
+    # verdict; if its download failed, this one is retried with it on the next runs (status
+    # failed, picked up by retry_articles even when the feed no longer lists it)
     for article, base, original in canonical_dups:
         original_status = (rows.get(original) or {}).get("status")
         if original_status in store.FINAL_STATUSES:
@@ -146,23 +157,41 @@ def clean_articles(collected: list, db_path, min_chars: int) -> tuple[list, dict
         store.upsert_article(db_path, stored)
 
     report = [r for r in rows.values() if r is not None]
-    counts: dict = {"cached": sum(1 for r in report if r["cached"])}
+    counts: dict = {"cached": sum(1 for r in report if r["cached"]),
+                    "retry": sum(1 for r in report if r["retry"])}
     for r in report:
         counts[r["status"]] = counts.get(r["status"], 0) + 1
     return report, counts
+
+
+def retry_articles(db_path, run_date: str, collected: list) -> list:
+    """
+    The base's articles still to download (failed or refused) published within the last
+    WINDOW_MAX_DAYS days that this run did not collect, flagged `retry: True` — in the
+    shape of collected entries, so clean_articles treats them exactly like the others.
+    """
+    since = (date.fromisoformat(run_date[:10])
+             - timedelta(days=store.WINDOW_MAX_DAYS)).isoformat()
+    collected_ids = {a["id"] for a in collected}
+    return [{**row, "summary": "", "retry": True}
+            for row in store.retry_candidates(db_path, since)
+            if row["id"] not in collected_ids]
 
 
 def _summary(counts: dict, n: int, n_week: int, start: str, min_chars: int) -> str:
     """Run-log line: the counts per status, then the week."""
     parts = [f"{counts[s]} {s}" for s in STATUS_ORDER if counts.get(s)]
     line = f"{n} collected"
+    if counts.get("retry"):
+        line += f" + {counts['retry']} earlier failed download(s) tried again"
     if counts.get("cached"):
         line += f" ({counts['cached']} already read, not downloaded again)"
     if parts:
         line += " · " + ", ".join(parts)
     line += f" · ok = ≥{min_chars:,} chars"
     if counts.get("failed") or counts.get("refused"):
-        line += " · failed/refused retried next run"
+        line += (f" · failed/refused retried on the next runs (up to "
+                 f"{store.WINDOW_MAX_DAYS} days after publication)")
     return line + f" · week: {n_week} articles read in full since {start}"
 
 
@@ -170,6 +199,7 @@ def make_clean_node(profile: dict):
     """Creates the clean node (see the module docstring)."""
     db_path = profile_paths(profile).db(profile["name"])
     min_chars = min_article_chars(profile["settings"]["pipeline"])
+    no_collect = bool(profile.get("no_collect"))
 
     def clean(state: dict) -> dict:
         t0 = time.monotonic()
@@ -177,10 +207,14 @@ def make_clean_node(profile: dict):
         run_log = list(state.get("run_log", []))
         collected = state.get("collected") or []
         start = (state.get("window") or {}).get("start") or state.get("run_date", "")
+        run_date = state.get("run_date") or date.today().isoformat()
         report, counts, failed = [], {}, None
         try:
             store.init_db(db_path, min_chars)
-            report, counts = clean_articles(collected, db_path, min_chars)
+            # Earlier failed downloads, tried again with this run's articles. Not on a
+            # --no-collect run: it must work on exactly what is stored.
+            retries = [] if no_collect else retry_articles(db_path, run_date, collected)
+            report, counts = clean_articles(collected + retries, db_path, min_chars)
         except Exception as e:
             # Whole step impossible (database locked, thread pool…): nothing is lost — the
             # articles not stored come back with the next collection.
@@ -193,7 +227,7 @@ def make_clean_node(profile: dict):
         for r in report:
             if r["status"] != "ok" and not r["cached"]:
                 print(f"[clean] {r['status']:<9} {r['length']:>6,} chars · {r['source']} · "
-                      f"{r['title']}")
+                      f"{r['title']}{' (retry)' if r['retry'] else ''}")
 
         week, week_error = [], None
         try:
@@ -209,12 +243,14 @@ def make_clean_node(profile: dict):
         else:
             summary = _summary(counts, len(collected), len(week), start, min_chars)
             # Every download failed or was refused: no network, a DNS outage, or a proxy
-            # answering with private addresses — loud, like v1's read node
-            fresh = [r for r in report if not r["cached"]]
+            # answering with private addresses — loud, like v1's read node. Judged on this
+            # run's own articles: a site that stays down would otherwise make every run
+            # with nothing new collected look like a network outage, for 21 days.
+            fresh = [r for r in report if not r["cached"] and not r["retry"]]
             if fresh and all(r["status"] in store.RETRY_STATUSES for r in fresh):
                 icon = "❌"
                 errors.append(f"clean: none of the {len(fresh)} articles could be downloaded "
-                              f"(failed or refused) — all retried on the next run")
+                              f"(failed or refused) — all retried on the next runs")
         return {"clean_report": report, "week": week, "errors": errors,
                 "run_log": run_log + [{"node": "clean", "icon": icon, "summary": summary,
                                        "duration_s": time.monotonic() - t0}]}

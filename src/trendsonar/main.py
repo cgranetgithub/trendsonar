@@ -239,12 +239,14 @@ def backfill(profile_name: str, paths: Paths | None = None, llm: str | None = No
     yet (summary, theses, quotes, vectors), oldest first, each stored as soon as it is done —
     an interrupted backfill resumes where it stopped. The similarity step compares the
     week's theses with these: without a backfill, nothing can "come back" for weeks.
+    Then it embeds again the theses of articles analysed without vectors (any date). A lost
+    Claude login or a usage limit stops it early (exit 1; run it again later).
     With `--llm claude:<model>` it fills that model's own database (seeded from the local
     one on first use, see llm.use_model_data), with `analysis.workers` calls in parallel.
     Returns an exit code.
     """
     from trendsonar import store
-    from trendsonar.nodes.analyse import analyse_rows
+    from trendsonar.nodes.analyse import analyse_rows, reembed_missing
     from trendsonar.nodes.fulltext import min_article_chars
     from trendsonar.paths import profile_paths
     try:
@@ -275,11 +277,17 @@ def backfill(profile_name: str, paths: Paths | None = None, llm: str | None = No
               flush=True)
 
     report = analyse_rows(profile, rows, progress=progress)
+    # Theses analysed without vectors (embedding model down, now or on an earlier run):
+    # embedded again, or they would never reach the similarity memory
+    vectors = reembed_missing(profile)
+    stopped = (f" · STOPPED ({report['stopped']}): {report['skipped']} not analysed, "
+               f"run backfill again" if report["stopped"] else "")
     print(f"[{profile_name}] backfill done: {report['new']} analysed, "
-          f"{len(report['failed'])} failed (retried next time), {report['no_vector']} without "
-          f"vectors, {report['theses']} theses · {report['tokens_in']:,}→"
-          f"{report['tokens_out']:,} tokens · {(time.monotonic() - t0) / 60:.0f} min")
-    return 0 if not report["failed"] else 1
+          f"{len(report['failed'])} failed (retried next time), {report['theses']} theses · "
+          f"vectors computed again for {vectors['done']}, {vectors['left']} still without · "
+          f"{report['tokens_in']:,}→{report['tokens_out']:,} tokens · "
+          f"{(time.monotonic() - t0) / 60:.0f} min{stopped}")
+    return 0 if not (report["failed"] or report["stopped"] or vectors["left"]) else 1
 
 
 def run(profile_name: str, force: bool = False, dry_run: bool = False,
