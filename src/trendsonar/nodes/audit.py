@@ -157,9 +157,6 @@ def pipeline_description(settings: dict, summary_focus: str = "") -> str:
   similarity step below, in code, before the writer sees anything.
   The result is shown below. When you propose changing the check, respect these choices
   or say explicitly why the trade-off should change.
-- Stage names for your diagnosis keep their historical labels: "filter" = the analyse step,
-  "selection" = the similarity step (what counts as a trend), "brief" = the material the
-  writer received (summary, theses, quotes), "sources" = collect and clean.
 """
 
 
@@ -374,7 +371,7 @@ You may reason in prose first. Then end your answer with a JSON block, and nothi
   "diagnosis": [
     {{"symptom": "the defect or bias, briefly",
       "likely_cause": "why the pipeline most likely produced it",
-      "stage": "sources|filter|selection|brief|instructions|local_model|checks",
+      "stage": "collect|clean|analysis|similarity|material|instructions|local_model|checks",
       "confidence": "observed|hypothesis",
       "change": "the concrete change to make in the pipeline",
       "expected_effect": "what it would fix, and any risk"}}
@@ -773,7 +770,8 @@ def _render_audit(result: dict, meta: dict, t: dict | None = None) -> str:
 _SEVERITY_COLORS = {"high": "#c0392b", "medium": "#b9770e", "low": "#7f8c8d"}
 # The pipeline stages the reviewer may name (`stage` of a diagnosis) — their label is the
 # chrome catalog's "stage_<name>", in the digest language
-_STAGES = ("sources", "filter", "selection", "brief", "instructions", "local_model", "checks")
+_STAGES = ("collect", "clean", "analysis", "similarity", "material", "instructions",
+           "local_model", "checks")
 
 
 def _render_audit_report(result: dict, t: dict | None = None) -> str:

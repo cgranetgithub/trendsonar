@@ -883,7 +883,7 @@ DETAILED = {
     ],
     "biases": [{"bias": "Thèse gaz", "evidence": "omet les 85 % de renouvelables"}, "biais libre"],
     "diagnosis": [{"symptom": "Convergence forcée", "likely_cause": "La fiche de [12] omet la nuance",
-                   "stage": "brief", "confidence": "observed",
+                   "stage": "material", "confidence": "observed",
                    "change": "Fiches plus longues pour les articles cités en tendance",
                    "expected_effect": "Moins de contresens ; coût de contexte"}],
     "missed": ["Correction du Nasdaq"],
@@ -900,7 +900,7 @@ class TestDetailedReport:
         assert r["justifications"]["overreach"] == "Relie quatre textes sans lien."
         assert r["defects"][2]["severity"] == ""          # unknown severity dropped, item kept
         assert r["biases"][1] == {"bias": "biais libre", "evidence": ""}
-        assert r["diagnosis"][0]["stage"] == "brief"
+        assert r["diagnosis"][0]["stage"] == "material"
         assert r["contested"][0] == "2 millions de canards"
 
     def test_old_format_still_renders(self):
@@ -926,7 +926,7 @@ class TestDetailedReport:
                         "What the review missed"):
             assert heading in h
         assert h.index("admission explicite") < h.index("canards")   # high before low
-        assert "La fiche de [12] omet la nuance" in h and ">Brief<" in h and "observed" in h
+        assert "La fiche de [12] omet la nuance" in h and ">Material<" in h and "observed" in h
         assert "/audit-review" in h
 
     def test_empty_report_renders_nothing(self):
