@@ -1,78 +1,166 @@
 """
 Delivery (src/trendsonar/nodes/send.py) beyond the email retries tested in test_main_alert.py:
-the `file` method, the TLS modes, and the configuration check of main.py.
+the `file` method, the report attachment, `last_sent`, the TLS modes, and the configuration
+check of main.py.
 """
 
 import smtplib
-import sqlite3
 import ssl
 
 import pytest
 import yaml
 
 import trendsonar.main as main
+from trendsonar import store
 from trendsonar.nodes import send as send_mod
 from trendsonar.nodes.send import _deliver, make_send_node
 from trendsonar.paths import Paths
 
 from tests.briefs import READER
 
-ARTICLE = {"id": "a1", "title": "T", "url": "https://example.org/a", "source": "S",
-           "published": "2026-11-20", "summary": "", "score": 7.0}
 
-
-def _seen(paths: Paths, name: str) -> list:
+def _last_sent(paths: Paths, name: str):
     db = paths.db(name)
     if not db.exists():
-        return []
-    with sqlite3.connect(db) as conn:
-        return conn.execute("SELECT id FROM seen_articles").fetchall()
+        return None
+    return store.get_meta(db, "last_sent")
 
 
-def _file_profile(tmp_path) -> dict:
+def _file_profile(tmp_path, **extra) -> dict:
     paths = Paths(tmp_path / "config", tmp_path / "data")
     return {"name": "p", "display_name": "P", "paths": paths, "email": {},
-            "settings": {"delivery": {"method": "file"}}}
+            "settings": {"delivery": {"method": "file"}}, **extra}
+
+
+def _smtp_profile(tmp_path, **extra) -> dict:
+    paths = Paths(tmp_path / "config", tmp_path / "data")
+    return {"name": "p", "display_name": "P", "paths": paths,
+            "email": {"subject": "S {date}", "recipient": "r@x.y"},
+            "settings": {"delivery": {"method": "smtp", "smtp": {"host": "h", "port": 587}}},
+            **extra}
 
 
 def _state(**extra) -> dict:
-    return {"digest_html": "<p>digest</p>", "run_date": "2026-11-28",
-            "articles_scored": [ARTICLE], "errors": [], "run_log": [], **extra}
+    return {"email_html": "<p>email</p>", "report_html": "<html>report</html>",
+            "run_date": "2026-11-28", "errors": [], "run_log": [], **extra}
 
 
 class TestFileDelivery:
-    def test_writes_the_digest_and_marks_seen(self, tmp_path):
+    def test_writes_email_and_report_and_records_last_sent(self, tmp_path):
         profile = _file_profile(tmp_path)
         out = make_send_node(profile)(_state())
-        target = profile["paths"].reports("p") / "2026-11-28.html"
-        assert target.read_text() == "<p>digest</p>"
+        folder = profile["paths"].reports("p")
+        assert (folder / "2026-11-28.html").read_text() == "<p>email</p>"
+        assert (folder / "2026-11-28-report.html").read_text() == "<html>report</html>"
         assert not out["errors"]
-        assert _seen(profile["paths"], "p") == [("a1",)]
+        assert _last_sent(profile["paths"], "p") == "2026-11-28"
         assert "written to" in out["run_log"][-1]["summary"]
+        assert "last delivery date set to 2026-11-28" in out["run_log"][-1]["summary"]
 
-    def test_rewrites_the_archive_synthesize_made(self, tmp_path):
+    def test_digest_markdown_archived_when_present(self, tmp_path):
         profile = _file_profile(tmp_path)
-        target = tmp_path / "elsewhere" / "2026-11-28-force-0700.html"
-        target.parent.mkdir()
-        make_send_node(profile)(_state(report_path=str(target)))
-        assert target.read_text() == "<p>digest</p>"
-        assert not profile["paths"].reports("p").exists()
+        make_send_node(profile)(_state(digest_md="## A subject"))
+        assert (profile["paths"].reports("p") / "2026-11-28.md").read_text() == "## A subject"
 
-    def test_failed_write_marks_nothing_and_fails_the_run(self, tmp_path):
-        """Same contract as a failed email: articles come back, the service exits in error."""
+    def test_failed_write_keeps_last_sent_and_fails_the_run(self, tmp_path):
+        """Same contract as a failed email: the window reaches back, the service fails."""
         profile = _file_profile(tmp_path)
         blocker = tmp_path / "data"
         blocker.write_text("a file where the data folder should be")
         out = make_send_node(profile)(_state())
-        assert out["errors"] and out["errors"][0].startswith("send: delivery to")
-        assert "no article marked seen" in out["run_log"][-1]["summary"]
+        assert out["errors"] and out["errors"][-1].startswith("send: delivery to")
+        assert "last delivery date unchanged" in out["run_log"][-1]["summary"]
 
-    def test_dry_run_writes_nothing_and_marks_nothing(self, tmp_path):
-        profile = {**_file_profile(tmp_path), "dry_run": True, "force": True}
+    def test_dry_run_archives_apart_and_keeps_last_sent(self, tmp_path):
+        profile = _file_profile(tmp_path, dry_run=True, force=True)
         out = make_send_node(profile)(_state())
-        assert not profile["paths"].reports("p").exists()
-        assert _seen(profile["paths"], "p") == []
+        files = sorted(p.name for p in profile["paths"].reports("p").iterdir())
+        # Set apart: never the name of a real email
+        assert len(files) == 2 and all("-force-" in f for f in files)
+        assert any(f.endswith("-report.html") for f in files)
+        assert _last_sent(profile["paths"], "p") is None
         assert "dry-run" in out["run_log"][-1]["summary"]
+
+    def test_forced_run_does_not_overwrite_the_email_of_the_day(self, tmp_path):
+        profile = _file_profile(tmp_path)
+        make_send_node(profile)(_state())
+        make_send_node({**profile, "force": True})(_state(email_html="<p>test</p>"))
+        folder = profile["paths"].reports("p")
+        assert (folder / "2026-11-28.html").read_text() == "<p>email</p>"
+        assert len(list(folder.glob("2026-11-28-force-*-report.html"))) == 1
+
+    def test_no_email_sends_nothing(self, tmp_path):
+        profile = _file_profile(tmp_path)
+        out = make_send_node(profile)(_state(email_html=""))
+        assert not profile["paths"].reports("p").exists()
+        assert out["run_log"][-1]["icon"] == "📭"
+
+
+class TestSmtpDelivery:
+    def _sent(self, monkeypatch) -> list:
+        sent = []
+        monkeypatch.setattr(send_mod, "_deliver",
+                            lambda cfg, sender, pw, msg, name: sent.append(msg) or 1)
+        monkeypatch.setenv("EMAIL_SENDER", "a@b.c")
+        monkeypatch.setenv("EMAIL_PASSWORD", "x")
+        return sent
+
+    def test_report_attached_as_html(self, tmp_path, monkeypatch):
+        sent = self._sent(monkeypatch)
+        profile = _smtp_profile(tmp_path)
+        out = make_send_node(profile)(_state())
+        msg = sent[0]
+        assert msg.get_content_type() == "multipart/mixed"
+        body, attachment = msg.get_payload()
+        assert body.get_content_type() == "text/html"
+        assert body.get_payload(decode=True).decode() == "<p>email</p>"
+        assert attachment.get_content_type() == "text/html"
+        assert attachment.get_filename() == "report-p-2026-11-28.html"
+        assert attachment.get_content_charset() == "utf-8"
+        assert attachment.get_payload(decode=True).decode() == "<html>report</html>"
+        assert msg["Subject"] == "S 2026-11-28" and msg["To"] == "r@x.y"
+        # Archived too, and the window's start moves
+        folder = profile["paths"].reports("p")
+        assert (folder / "2026-11-28-report.html").exists()
+        assert _last_sent(profile["paths"], "p") == "2026-11-28"
+        assert "report attached" in out["run_log"][-1]["summary"]
+
+    def test_without_report_no_attachment(self, tmp_path, monkeypatch):
+        sent = self._sent(monkeypatch)
+        make_send_node(_smtp_profile(tmp_path))(_state(report_html=""))
+        assert sent[0].get_content_type() == "multipart/alternative"
+        assert len(sent[0].get_payload()) == 1
+
+    def test_dry_run_never_calls_smtp(self, tmp_path, monkeypatch):
+        sent = self._sent(monkeypatch)
+        profile = _smtp_profile(tmp_path, dry_run=True, force=True)
+        out = make_send_node(profile)(_state())
+        assert sent == [] and out["run_log"][-1]["icon"] == "🧪"
+        assert _last_sent(profile["paths"], "p") is None
+
+    def test_alert_does_not_move_last_sent(self, tmp_path, monkeypatch):
+        """A model-missing alert covered no week: the next window must not shrink."""
+        sent = self._sent(monkeypatch)
+        profile = _smtp_profile(tmp_path)
+        out = make_send_node(profile)(_state(report_html="", alert=True))
+        assert len(sent) == 1 and not out["errors"]
+        assert _last_sent(profile["paths"], "p") is None
+
+    def test_failed_delivery_keeps_last_sent(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("EMAIL_SENDER", "a@b.c")
+        monkeypatch.setenv("EMAIL_PASSWORD", "x")
+
+        def fail(*a, **k):
+            raise OSError("DNS")
+        monkeypatch.setattr(send_mod, "_deliver", fail)
+        profile = _smtp_profile(tmp_path)
+        store.init_db(profile["paths"].db("p"))
+        store.set_meta(profile["paths"].db("p"), "last_sent", "2026-11-21")
+        out = make_send_node(profile)(_state())
+        assert out["errors"][-1].startswith("send: delivery to r@x.y failed")
+        assert _last_sent(profile["paths"], "p") == "2026-11-21"
+        # The email is still archived: it is what explains the failed week
+        assert (profile["paths"].reports("p") / "2026-11-28.html").exists()
 
 
 class _FakeConn:
@@ -148,12 +236,24 @@ class TestCheck:
     def test_ready_configuration(self, tmp_path, monkeypatch, capsys):
         class Resp:
             def raise_for_status(self): pass
-            def json(self): return {"models": [{"name": "f:latest"}, {"name": "s"}]}
+            def json(self): return {"models": [{"name": "f:latest"}, {"name": "s"},
+                                               {"name": "bge-m3:latest"}]}
         monkeypatch.setattr(main.httpx, "get", lambda *a, **k: Resp())
         paths = self._home(tmp_path)
         (paths.profile_dir("p") / "accounts.yaml").write_text("accounts: []\n")
         assert main.check([], paths) == 0
         assert "configuration ready" in capsys.readouterr().out
+
+    def test_missing_embedding_model_fails(self, tmp_path, monkeypatch, capsys):
+        """v2: thesis vectors need bge-m3 — no longer a warning."""
+        class Resp:
+            def raise_for_status(self): pass
+            def json(self): return {"models": [{"name": "f:latest"}, {"name": "s"}]}
+        monkeypatch.setattr(main.httpx, "get", lambda *a, **k: Resp())
+        paths = self._home(tmp_path)
+        (paths.profile_dir("p") / "accounts.yaml").write_text("accounts: []\n")
+        assert main.check([], paths) == 1
+        assert "model_embed `bge-m3` is not installed" in capsys.readouterr().out
 
     def test_invalid_profile_fails(self, tmp_path, capsys):
         paths = self._home(tmp_path)

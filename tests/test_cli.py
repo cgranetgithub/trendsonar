@@ -34,6 +34,21 @@ class TestParsing:
         assert seen["name"] == "security" and seen["dry_run"] and not seen["force"]
         assert seen["paths"].config_dir == tmp_path / "config"
 
+    @pytest.mark.parametrize("command", ["backfill-themes", "draft-families"])
+    def test_v1_theme_commands_are_gone(self, command, capsys):
+        """Their tables are dropped by the v2 migration (docs/v2-plan.md)."""
+        with pytest.raises(SystemExit) as exc:
+            main.main([command, "--profile", "p"])
+        assert exc.value.code == 2
+        assert "invalid choice" in capsys.readouterr().err
+
+    def test_force_only_changes_the_archive_naming(self):
+        """v2 has no « seen » state: the help must not promise to bypass one."""
+        run_p = next(a for a in main.build_parser()._subparsers._group_actions[0]
+                     .choices.values() if a.prog.endswith(" run"))
+        force = next(a for a in run_p._actions if "--force" in a.option_strings)
+        assert "-force-HHMM" in force.help and "seen" not in force.help.split("(")[0]
+
     def test_audit_report_options_pass_through(self, monkeypatch, tmp_path):
         from trendsonar import audit_report
         seen = []

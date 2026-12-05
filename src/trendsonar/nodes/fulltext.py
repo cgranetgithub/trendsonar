@@ -75,14 +75,17 @@ def min_article_chars(pipeline: dict) -> int:
 #   ok       full text extracted, cleaned, and at least `min_article_chars` long
 #   short    page read, but its cleaned text is under `min_article_chars`: a brief, not
 #            an article — final, never selected for the synthesis (since 2026-11-30)
-#   empty    page read, but nothing useful extracted (or an explicit teaser) — final
+#   empty    page read, but nothing useful extracted — final
+#   paywall  page read, but it is an explicit teaser (subscription wall, "continue reading
+#            with…", see is_teaser) — final. Folded into `empty` until v2 (2026-12-05):
+#            the clean report must tell a paywalled source from a broken one
 #   blocked  refusal by the site (401, 402, 403, 451) — final, no point retrying
 #   refused  URL not fetched: not http(s), or its host resolves to a non-public address
 #            (check_public_url). Retried on the next run: the check costs no connection,
 #            and a machine whose DNS returns private "fake" addresses (some VPNs and
 #            transparent proxies) must not lose its articles for good to a setup issue
 #   failed   network failure, timeout, 5xx — retried on the next run
-FINAL_STATUSES = ("ok", "short", "empty", "blocked")
+FINAL_STATUSES = ("ok", "short", "paywall", "empty", "blocked")
 
 def _normalize(text: str) -> str:
     """Comparable form of a text: spaces, typographic quotes and apostrophes unified."""
@@ -311,6 +314,8 @@ def gate_text(status: str, text: str, min_chars: int) -> tuple[str, str]:
     Final verdict on a downloaded page: (status, cleaned text).
 
     - a download that did not succeed keeps its status (blocked, empty, failed, refused);
+    - an explicit teaser → `paywall` (the raw text is returned for its length only: it is
+      not the article and must never be stored as one);
     - nothing left after cleaning → `empty`;
     - a cleaned text under `min_chars` → `short` (the text is returned for the log only);
     - otherwise `ok`, with the cleaned text: only these articles go on.
@@ -318,6 +323,8 @@ def gate_text(status: str, text: str, min_chars: int) -> tuple[str, str]:
     """
     if status != "ok":
         return status, ""
+    if text and is_teaser(text, min_chars):
+        return "paywall", text
     cleaned = clean_extracted(text, min_chars)
     if not cleaned:
         return "empty", ""
@@ -351,7 +358,7 @@ def _download_all(urls: list[str], min_chars: int = 0) -> list[tuple[str, str]]:
 # Statuses that are a final verdict on an article the read step turns down: the article is
 # marked seen by `send` after a successful delivery, so it is not downloaded every week.
 # `failed` and `refused` are NOT final: the article comes back on the next run.
-REJECTED_FINAL = ("short", "blocked", "empty")
+REJECTED_FINAL = ("short", "paywall", "blocked", "empty")
 
 
 def read_articles(articles: list, min_chars: int) -> dict:
@@ -360,7 +367,7 @@ def read_articles(articles: list, min_chars: int) -> dict:
 
     Returns a dict:
       kept      articles with `full_text` set (cleaned, >= min_chars), in input order
-      rejected  articles turned down for good (short, blocked, empty) — marked seen after
+      rejected  articles turned down for good (short, paywall, blocked, empty) — marked seen after
                 a successful delivery
       retry     articles whose download failed or was refused — never marked, retried
       details   one (status, length, title, source) per article not kept, for the log

@@ -232,8 +232,8 @@ def test_default_subject_in_the_digest_language(tmp_path, monkeypatch):
     profile = {"name": "p", "display_name": "P", "language": "fr", "email": {"recipient": "r"},
                "paths": Paths(tmp_path / "c", tmp_path / "d"),
                "settings": {"delivery": {"method": "smtp", "smtp": {"host": "h", "port": 1}}}}
-    send_mod.make_send_node(profile)({"digest_html": "<p>x</p>", "run_date": "2026-12-03",
-                                      "errors": [], "run_log": [], "articles_scored": []})
+    send_mod.make_send_node(profile)({"email_html": "<p>x</p>", "run_date": "2026-12-03",
+                                      "errors": [], "run_log": []})
     assert sent == ["Veille P — 2026-12-03"]
 
 

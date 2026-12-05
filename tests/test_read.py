@@ -1,16 +1,13 @@
 """
 Tests of the `read` node (src/trendsonar/nodes/fulltext.py): page-chrome cleaning, the
-minimum-length gate, and which rejected articles `send` marks as seen. Network simulated
+minimum-length gate, and which articles the node rejects for good. Network simulated
 (fetch replaced, or httpx.MockTransport). French strings are data matched against French
 pages, not project language.
 """
 
-import sqlite3
-
 import pytest
 
 import trendsonar.nodes.fulltext as ft
-from trendsonar.nodes.send import make_send_node
 from trendsonar.paths import Paths
 
 
@@ -107,13 +104,15 @@ class TestGate:
         status, cleaned = ft.gate_text("ok", chrome + "x" * 1446, 1500)
         assert status == "short" and len(cleaned) == 1446
 
-    def test_teaser_and_nothing_left_are_empty(self):
-        # A short text (< 2 × min_chars) carrying a marker anywhere is a teaser
+    def test_teaser_is_paywall_and_nothing_left_is_empty(self):
+        # A short text (< 2 × min_chars) carrying a marker anywhere is a teaser. Since v2 it
+        # is reported as `paywall`, not `empty`; the raw text comes back for its length only
         assert len(BODY) < 3000
-        assert ft.gate_text("ok", "Réservé aux abonnés\n" + BODY, 1500) == ("empty", "")
+        teaser = "Réservé aux abonnés\n" + BODY
+        assert ft.gate_text("ok", teaser, 1500) == ("paywall", teaser)
         # A long text with the marker in its last characters is a teaser too
         long_text = BODY * 3 + " Réservé aux abonnés"
-        assert ft.gate_text("ok", long_text, 1500) == ("empty", "")
+        assert ft.gate_text("ok", long_text, 1500)[0] == "paywall"
         assert ft.gate_text("ok", "", 1500) == ("empty", "")
 
     def test_marker_in_the_middle_of_a_long_body_is_kept(self):
@@ -266,35 +265,3 @@ def test_read_node_uses_the_guarded_client(tmp_path, monkeypatch):
     assert requested == ["https://news.example/long"]
     assert [a["id"] for a in out["articles_read"]] == ["long"]
     assert out["articles_rejected"] == []
-
-
-# ── seen-marking after delivery ──────────────────────────────────────────────
-
-def _seen(profile) -> set:
-    db = profile["paths"].db("p")
-    if not db.exists():
-        return set()
-    with sqlite3.connect(db) as conn:
-        return {r[0] for r in conn.execute("SELECT id FROM seen_articles")}
-
-
-def test_send_marks_final_rejections_not_failures(tmp_path, fake_fetch):
-    profile = _profile(tmp_path)
-    articles = [_article(k) for k in ("long", "short", "paywall", "down", "internal")]
-    out = ft.make_read_node(profile)({"articles_raw": articles, "run_log": []})
-    scored = [{**a, "score": 7.0} for a in out["articles_read"]]
-    state = {"digest_html": "<p>d</p>", "run_date": "2026-11-30", "errors": [], "run_log": [],
-             "articles_scored": scored, "articles_rejected": out["articles_rejected"]}
-    sent = make_send_node(profile)(state)
-    assert not sent["errors"]
-    assert _seen(profile) == {"long", "short", "paywall"}
-    assert "1 scored + 2 rejected marked seen" in sent["run_log"][-1]["summary"]
-
-
-def test_rejections_not_marked_when_delivery_fails(tmp_path, fake_fetch):
-    profile = _profile(tmp_path)
-    (tmp_path / "data").write_text("a file where the data folder should be")
-    state = {"digest_html": "<p>d</p>", "run_date": "2026-11-30", "errors": [], "run_log": [],
-             "articles_scored": [], "articles_rejected": [_article("short")]}
-    sent = make_send_node(profile)(state)
-    assert sent["errors"] and "no article marked seen" in sent["run_log"][-1]["summary"]

@@ -23,7 +23,7 @@ from trendsonar.nodes.grounding import (
     make_grounding_node,
     render_grounding,
 )
-from trendsonar.nodes.synthesize import AUDIT_SLOT, DOSSIER_SLOT
+from trendsonar.nodes.synthesize import AUDIT_SLOT
 
 # Minimal corpus: only the source matters for the count
 CORPUS = [
@@ -298,37 +298,6 @@ class TestArchiving:
     Without a re-archiving by `send`, the file reread weeks later would not contain the
     alerts the email carried. Observed on the 2026-09-06 run.
     """
-
-    def test_send_archives_what_it_sends(self, tmp_path, monkeypatch):
-        from unittest.mock import patch
-        from trendsonar.nodes.send import make_send_node
-
-        monkeypatch.chdir(tmp_path)
-
-        monkeypatch.setenv("TRENDSONAR_HOME", str(tmp_path))
-        monkeypatch.setenv("EMAIL_SENDER", "a@b.c")
-        monkeypatch.setenv("EMAIL_PASSWORD", "x")
-        profile = {"name": "t", "force": True,
-                  "settings": {"delivery": {"method": "smtp", "smtp": {"host": "h", "port": 587}}},
-                  "email": {"subject": "S {date}", "recipient": "r@x.y"}}
-
-        # `synthesize` already wrote the file and passed its path in the state;
-        # `send` must rewrite THIS file, without creating a second one.
-        target = tmp_path / "data/reports/t/2026-09-06.html"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("version before grounding")
-
-        with patch("smtplib.SMTP"):
-            make_send_node(profile)({
-                "digest_html": f"<p>D</p>ALERT_BOX{AUDIT_SLOT}<div>{DOSSIER_SLOT}</div>",
-                "run_date": "2026-09-06", "report_path": str(target),
-                "articles_scored": [], "errors": [], "run_log": [],
-            })
-
-        archive = target.read_text()
-        assert "ALERT_BOX" in archive
-        assert AUDIT_SLOT not in archive and DOSSIER_SLOT not in archive
-        assert len(list(target.parent.glob("*.html"))) == 1   # no duplicate file
 
     def test_a_forced_run_does_not_overwrite_the_digest_of_the_day(self, tmp_path, monkeypatch):
         """

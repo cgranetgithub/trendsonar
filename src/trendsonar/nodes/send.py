@@ -2,14 +2,14 @@ import os
 import smtplib
 import ssl
 import time
+from datetime import datetime
 from pathlib import Path
 
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
+from trendsonar import store
 from trendsonar.chrome import chrome
-from trendsonar.state import Article
-from trendsonar.nodes.dedup import _init_db, _mark_seen
 from trendsonar.paths import profile_paths
 
 
@@ -72,15 +72,83 @@ def _deliver(smtp_cfg: dict, sender: str, password: str, msg, profile_name: str,
             time.sleep(delay)
 
 
+def archive_paths(run_date: str, reports_dir: Path, force: bool,
+                  dry_run: bool) -> tuple[Path, Path]:
+    """
+    (email archive, report archive) for a run: `<date>.html` and `<date>-report.html` in
+    the profile's reports folder.
+
+    Same rule as v1's `_report_path` (nodes/synthesize.py), which a forced test once broke:
+    on 2026-09-07, a validation run overwrote the 07:00 digest the user had read. A forced
+    run writes alongside, timestamped (`<date>-force-HHMM`), as soon as an email exists for
+    the day; a dry-run ALWAYS writes alongside, so it never takes the name of a real email.
+    Both files of a run share one stem.
+    """
+    stem = run_date
+    if dry_run or (force and (reports_dir / f"{run_date}.html").exists()):
+        stem = f"{run_date}-force-{datetime.now():%H%M}"
+    return reports_dir / f"{stem}.html", reports_dir / f"{stem}-report.html"
+
+
+def _archive(email_html: str, report_html: str, digest_md: str, email_path: Path,
+             report_path: Path, profile_name: str) -> list[str]:
+    """
+    Write the archive (email, report, and the digest's Markdown when there is one).
+    Returns the warnings: an impossible archive (disk full) never prevents the send.
+    """
+    warnings = []
+    files = [(email_path, email_html)]
+    if report_html:
+        files.append((report_path, report_html))
+    if digest_md:
+        files.append((email_path.with_suffix(".md"), digest_md))
+    for path, content in files:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        except OSError as e:
+            warnings.append(f"send: archive not written ({path}): {e}")
+            print(f"[{profile_name}] ⚠️ archive not written ({path}): {e}")
+    return warnings
+
+
+def build_message(email_html: str, report_html: str, subject: str, sender: str,
+                  recipient: str, profile_name: str, run_date: str):
+    """
+    The MIME message. With a report: multipart/mixed, the HTML body first, then the report
+    attached as `report-<profile>-<date>.html` (text/html, utf-8) — the email stays short
+    and the full step-by-step report travels with it. Without one: multipart/alternative
+    with the HTML body only (no plain-text version), as in v1.
+    """
+    if report_html:
+        msg = MIMEMultipart("mixed")
+        msg.attach(MIMEText(email_html, "html", "utf-8"))
+        attachment = MIMEText(report_html, "html", "utf-8")
+        attachment.add_header("Content-Disposition", "attachment",
+                              filename=f"report-{profile_name}-{run_date}.html")
+        msg.attach(attachment)
+    else:
+        msg = MIMEMultipart("alternative")
+        msg.attach(MIMEText(email_html, "html", "utf-8"))
+    msg["Subject"] = subject
+    msg["From"] = sender
+    msg["To"] = recipient
+    return msg
+
+
 def make_send_node(profile: dict):
     """
     Creates the delivery node for a given profile.
 
     `settings.yaml > delivery.method`:
     - smtp: an email. SMTP settings from settings.yaml, credentials from the environment
-      variables, recipient and subject from the profile's profile.yaml;
-    - file: the digest is written to its archive path under the data directory, and that
-      file is the delivery.
+      variables, recipient and subject from the profile's profile.yaml; the full report is
+      attached;
+    - file: the email is written to its archive path under the data directory (with the
+      report next to it), and those files are the delivery.
+
+    The body is `state["email_html"]` and the attachment `state["report_html"]`: both are
+    rendered before this node (report.py), nothing is rendered here.
     """
     settings = profile["settings"]
     profile_name = profile["name"]
@@ -94,150 +162,138 @@ def make_send_node(profile: dict):
     recipient = email_cfg.get("recipient", "")
     paths = profile_paths(profile)
     db_path = paths.db(profile_name)
-    force = profile.get("force", False)  # in --force, seen_articles is not polluted
+    reports_dir = paths.reports(profile_name)
+    force = profile.get("force", False)
+    dry_run = profile.get("dry_run", False)
+    # For init_db only (a database created here must be migrated with the profile's own
+    # threshold, like collect does)
+    min_chars = int((settings.get("pipeline") or {}).get("min_article_chars", 1_500))
 
     def send_email(state: dict) -> dict:
         """
-        Delivers the HTML digest (email or file), then — and only if delivery succeeded —
-        marks the scored articles as "seen" in the database.
+        Archives, then delivers the email (or file), then — only after a successful
+        non-dry-run delivery — records `meta.last_sent = run_date`, which sets the start of
+        the next run's window (store.window_start). A failed delivery therefore widens the
+        next window: no week is lost.
 
         SMTP credentials (EMAIL_SENDER, EMAIL_PASSWORD) are read from the environment
         variables, which main.py loads from a .env file.
 
-        It is here, and nowhere else, that `seen_articles` is fed. As long as the digest has
-        not gone out, today's articles remain "new" and will be re-collected on the next
-        run: an Ollama or Gmail outage costs a run, not the articles.
+        Nothing is marked "seen" any more (v2): an article read once is cached in the
+        database by the clean step, and the window decides what a run covers.
+
+        `state["alert"]` (set by main.py's alert and failure emails) delivers the same way
+        but never moves last_sent: no week was covered.
         """
         t0 = time.monotonic()
         errors = list(state.get("errors", []))
+        run_log = list(state.get("run_log", []))
+        run_date = state["run_date"]
+        email_html = state.get("email_html", "") or ""
+        report_html = state.get("report_html", "") or ""
 
-        # Systematic cleanup of the slot reserved for the quality sections.
-        # `send` is the only node always executed whatever the path: this is therefore where
-        # the marker must disappear, otherwise it would leak into the email as soon as an
-        # upstream node is disabled or fails.
-        from trendsonar.nodes.synthesize import AUDIT_REPORT_SLOT, AUDIT_SLOT, DOSSIER_SLOT
-        digest_html = (state.get("digest_html", "")
-                       .replace(AUDIT_SLOT, "").replace(AUDIT_REPORT_SLOT, "")
-                       .replace(DOSSIER_SLOT, ""))
+        if not email_html:
+            # No content → nothing is sent, and last_sent does not move.
+            return {"run_log": run_log + [{
+                "node": "send", "icon": "📭",
+                "summary": "no email to send · last delivery date unchanged",
+                "duration_s": time.monotonic() - t0}]}
 
-        # Re-archiving of the HTML actually sent. `synthesize` already wrote a version, but
-        # the nodes that follow it (grounding, audit) add their sections to it: without this
-        # step, the report on disk would not match the email received, and the archive is
-        # precisely what is reread weeks later to understand a digest.
-        # We rewrite the file `synthesize` produced, whose path it put in the state.
-        # Recomputing the path here would create a second file in --force mode, where the
-        # name carries a timestamp so as not to overwrite the morning digest.
-        report_path = state.get("report_path", "")
-        if digest_html and report_path:
-            try:
-                Path(report_path).write_text(digest_html, encoding="utf-8")
-            except Exception as e:
-                print(f"[{profile_name}] ⚠️ re-archiving impossible: {e}")
-        if digest_html and profile.get("dry_run"):
-            # --dry-run: the whole pipeline ran and the digest is archived alongside
-            # ("-force-HHMM"), but no email goes out and nothing is marked seen. Used to
-            # validate a change on all profiles without saturating Gmail ("421 Server
+        # The archive, before the delivery: it is what is reread weeks later. In file mode
+        # (outside a dry-run) it IS the delivery, written below with the failure checked
+        email_path, report_path = archive_paths(run_date, reports_dir, force, dry_run)
+        if method != "file" or dry_run:
+            errors.extend(_archive(email_html, report_html, state.get("digest_md", ""),
+                                   email_path, report_path, profile_name))
+
+        if dry_run:
+            # --dry-run: the whole pipeline ran and the email is archived alongside
+            # ("-force-HHMM"), but nothing is delivered and last_sent does not move. Used
+            # to validate a change on all profiles without saturating Gmail ("421 Server
             # busy" after about ten close-together sendings, 2026-09-07).
-            log_entry = {
-                "node":       "send",
-                "icon":       "🧪",
-                "summary":    f"dry-run: email not sent · archive {report_path or '—'} · no article marked seen",
-                "duration_s": time.monotonic() - t0,
-            }
-            return {"run_log": list(state.get("run_log", [])) + [log_entry]}
-        if not digest_html:
-            # No content → nothing is sent, so nothing is marked seen.
-            log_entry = {
-                "node":       "send",
-                "icon":       "📭",
-                "summary":    "no digest to send · no article marked seen",
-                "duration_s": time.monotonic() - t0,
-            }
-            return {"run_log": list(state.get("run_log", [])) + [log_entry]}
+            return {"errors": errors, "run_log": run_log + [{
+                "node": "send", "icon": "🧪",
+                "summary": (f"dry-run: email not sent · archive {email_path} · last "
+                            f"delivery date unchanged"),
+                "duration_s": time.monotonic() - t0}]}
 
         n_attempts = 1
         destination = recipient
         try:
             if method == "file":
-                # The archive IS the delivery: written again here, with the failure checked,
-                # because the re-archiving above only warns. Without an archive path in the
-                # state (an alert email, or synthesize could not write), the path is computed.
-                from trendsonar.nodes.synthesize import _report_path
-                target = (Path(report_path) if report_path else
-                          _report_path(state["run_date"], profile_name, ".html", force,
-                                       reports_dir=paths.reports(profile_name)))
-                destination = str(target)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(digest_html, encoding="utf-8")
+                # The archive IS the delivery: written here, with the failure checked.
+                destination = str(email_path)
+                email_path.parent.mkdir(parents=True, exist_ok=True)
+                email_path.write_text(email_html, encoding="utf-8")
+                if report_html:
+                    report_path.write_text(report_html, encoding="utf-8")
+                digest_md = state.get("digest_md", "")
+                if digest_md:
+                    errors.extend(_archive_md(digest_md, email_path, profile_name))
             else:
                 sender = os.environ["EMAIL_SENDER"]
                 password = os.environ["EMAIL_PASSWORD"]
                 # The profile's subject as written; without one, the chrome catalog's in
-                # the digest language. translate=False: never a model call at delivery
-                # time (the translation, if any, was cached by the writer)
-                subject = (subject_template.format(date=state["run_date"])
+                # the digest language. translate=False: never a model call at delivery time
+                subject = (subject_template.format(date=run_date)
                            if subject_template else
                            chrome(profile, translate=False)["subject"].format(
-                               name=display_name, date=state["run_date"]))
-
-                # Build the MIME multipart/alternative message
-                # (only the HTML part is attached — no plain-text version)
-                msg = MIMEMultipart("alternative")
-                msg["Subject"] = subject
-                msg["From"] = sender
-                msg["To"] = recipient
-                msg.attach(MIMEText(digest_html, "html", "utf-8"))
-
+                               name=display_name, date=run_date))
+                msg = build_message(email_html, report_html, subject, sender, recipient,
+                                    profile_name, run_date)
                 n_attempts = _deliver(smtp_cfg, sender, password, msg, profile_name)
         except Exception as e:
-            # Delivery failed (after all the attempts, for SMTP): mark NOTHING. The HTML
-            # report is already archived on disk by synthesize, and the articles will come
-            # back on the next run. main.py reads this error to make the service exit in
-            # failure — keep the "send: delivery to" prefix.
+            # Delivery failed (after all the attempts, for SMTP): last_sent does not move,
+            # so the next run's window reaches back to the last delivery. main.py reads
+            # this error to make the service exit in failure — keep the "send: delivery to"
+            # prefix.
             msg_err = f"send: delivery to {destination} failed — {e}"
             print(f"[{profile_name}] ❌ {msg_err}")
             errors.append(msg_err)
-            log_entry = {
-                "node":       "send",
-                "icon":       "❌",
-                "summary":    f"delivery failed ({e}) · no article marked seen",
-                "duration_s": time.monotonic() - t0,
-            }
-            return {"errors": errors, "run_log": list(state.get("run_log", [])) + [log_entry]}
+            return {"errors": errors, "run_log": run_log + [{
+                "node": "send", "icon": "❌",
+                "summary": f"delivery failed ({e}) · last delivery date unchanged",
+                "duration_s": time.monotonic() - t0}]}
 
         verb = "written to" if method == "file" else "sent to"
-        print(f"[{profile_name}] Digest {verb} {destination}")
+        print(f"[{profile_name}] Email {verb} {destination}")
 
-        # Delivery succeeded → the scored articles must never come back.
-        # We mark ALL those with a reliable score, including those under the threshold:
-        # rescoring them every week would cost LLM time for a certain rejection.
-        # Same for the articles the `read` node turned down for good (text too short,
-        # site refusal, nothing extractable): downloading them again every week would
-        # give the same verdict. Download failures are in neither list: they are retried.
-        scored: list[Article] = list(state.get("articles_scored", []))
-        rejected: list[Article] = list(state.get("articles_rejected", []))
-        to_mark = scored + rejected
-        marked_note = "0 articles marked seen"
-        if to_mark and not force:
-            try:
-                _init_db(db_path)
-                _mark_seen(to_mark, db_path)
-                marked_note = f"{len(scored)} scored + {len(rejected)} rejected marked seen"
-            except Exception as e:
-                # Rare case: email sent but database not updated. The articles will be
-                # sent again on the next run (duplicates in the digest), which is benign.
-                msg_err = f"send: email sent but seen_articles marking failed — {e}"
-                print(f"[{profile_name}] ⚠️ {msg_err}")
-                errors.append(msg_err)
+        # Delivery succeeded → the next window starts from here at the latest. Not for an
+        # alert email (model missing, run interrupted): no week was covered, and moving
+        # last_sent would shrink the next window over the articles this run never read.
+        if state.get("alert"):
+            return {"errors": errors, "run_log": run_log + [{
+                "node": "send", "icon": "📨",
+                "summary": f"alert {verb} {destination} · last delivery date unchanged",
+                "duration_s": time.monotonic() - t0}]}
+        sent_note = f"last delivery date set to {run_date}"
+        try:
+            store.init_db(db_path, min_chars)
+            store.set_meta(db_path, "last_sent", run_date)
+        except Exception as e:
+            # Rare: email sent but the date not recorded. The next window is the default
+            # 7 days (or reaches back to the previous delivery): benign, never a failure.
+            msg_err = f"send: email sent but last_sent not recorded — {e}"
+            print(f"[{profile_name}] ⚠️ {msg_err}")
+            errors.append(msg_err)
+            sent_note = "last delivery date NOT recorded"
 
-        force_note = " · --force mode (nothing marked seen)" if force else ""
+        attached = " · report attached" if report_html and method != "file" else ""
         retry_note = f" · sent on attempt {n_attempts}" if n_attempts > 1 else ""
-        log_entry = {
-            "node":       "send",
-            "icon":       "📨",
-            "summary":    f"digest {verb} {destination} · {marked_note}{force_note}{retry_note}",
-            "duration_s": time.monotonic() - t0,
-        }
-        return {"errors": errors, "run_log": list(state.get("run_log", [])) + [log_entry]}
+        return {"errors": errors, "run_log": run_log + [{
+            "node": "send", "icon": "📨",
+            "summary": f"email {verb} {destination}{attached} · {sent_note}{retry_note}",
+            "duration_s": time.monotonic() - t0}]}
 
     return send_email
+
+
+def _archive_md(digest_md: str, email_path: Path, profile_name: str) -> list[str]:
+    """The digest's Markdown next to the email (file delivery). Never fatal."""
+    path = email_path.with_suffix(".md")
+    try:
+        path.write_text(digest_md, encoding="utf-8")
+    except OSError as e:
+        print(f"[{profile_name}] ⚠️ archive not written ({path}): {e}")
+        return [f"send: archive not written ({path}): {e}"]
+    return []
