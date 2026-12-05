@@ -6,7 +6,7 @@ forced the decision, the decision itself, and its consequences, including the on
 accepted as costs. Dates and figures come from the reference deployment (one machine, an RTX
 3090 Ti with 24 GB of VRAM; see [architecture.md](architecture.md) for how the pieces fit).
 
-The decisions are not independent. Most of them serve the first one: the doctrine.
+The decisions are not independent. Most of them serve the first one: the doctrine. Since 2026-12-05 the pipeline is v2 (decision 29); the v1 machinery is documented in [v1-history.md](v1-history.md).
 
 ## Contents
 
@@ -31,6 +31,17 @@ The decisions are not independent. Most of them serve the first one: the doctrin
 19. [Features instead of profile names](#19-features-instead-of-profile-names)
 20. [Never overwrite a delivered digest with a test run](#20-never-overwrite-a-delivered-digest-with-a-test-run)
 21. [Count independent sources per theme to decide what is a trend](#21-count-independent-sources-per-theme-to-decide-what-is-a-trend)
+22. [The profile describes the reader; the package owns the prompts](#22-the-profile-describes-the-reader-the-package-owns-the-prompts)
+23. [The configurator scores precision per dimension and lets the code decide](#23-the-configurator-scores-precision-per-dimension-and-lets-the-code-decide)
+24. [The configurator proposes sources; the user qualifies them](#24-the-configurator-proposes-sources-the-user-qualifies-them)
+25. [The brief is checked on real articles before the first run, without a trace](#25-the-brief-is-checked-on-real-articles-before-the-first-run-without-a-trace)
+26. [The digest is a letter for a new reader, its justification a dossier under it](#26-the-digest-is-a-letter-for-a-new-reader-its-justification-a-dossier-under-it)
+27. [The letter's context comes from pages found by search, never from the model's memory](#27-the-letters-context-comes-from-pages-found-by-search-never-from-the-models-memory)
+28. [The audit reads the dossier and rates clarity apart from trust](#28-the-audit-reads-the-dossier-and-rates-clarity-apart-from-trust)
+29. [v2 — a simple, checkable pipeline (2026-12-05)](#29-v2--a-simple-checkable-pipeline-2026-12-05)
+
+Decisions marked "Superseded by v2" describe machinery v2 removed; they stay as the record of
+why it existed and what was measured.
 
 ---
 
@@ -61,6 +72,8 @@ exists (decision 2), why the digest develops only the trends the counting found
 rather than add it. Digests are shorter and sometimes empty, by design.
 
 ## 2. Grounding: count independent sources per section, flag but never censor
+
+> Superseded by v2 (2026-12-05): the trend-vocabulary check is gone; the `check` node only verifies figures (decision 3), and what is a trend is counted in Python by the `similar` node (decision 29).
 
 **Context.** After the founding incident (decision 1), the project needed a check that does
 not depend on the model's goodwill. The first version counted sources per paragraph. On
@@ -117,6 +130,8 @@ installed model) as absent from the cited article.
 
 ## 4. Balanced corpus selection over publication days
 
+> Superseded by v2 (2026-12-05): the classic selection was removed on 2026-12-03; in v2 the week is a publication-date window (`collect`), and the writer gets at most 8 articles per trend, oldest to newest. The lesson (the axis is publication, never collection) stands.
+
 *Superseded on 2026-12-03 (decision 22): the classic synthesis and its selection were removed; the counted-signals digest picks its own articles. Kept for the measurements.*
 
 **Context.** The synthesis reads a sliding window (`synthesis_window_days`, 14) that can hold
@@ -154,6 +169,8 @@ distinguishable. `brief` (formerly `fulltext`) loads the corpus through the same
 `_load_corpus` as `synthesize`, so it briefs exactly the articles the synthesis will receive.
 
 ## 5. Read articles in full; extractive briefs verified word for word
+
+> Partly superseded by v2 (2026-12-05): reading every article in full and the length gate stay (`clean` node); the extractive brief is replaced by the `analyse` node's summary and theses, each with a quote checked word for word. Never a written excerpt still holds.
 
 *The `brief` node described here was removed on 2026-12-03 with the classic synthesis (decision 22). Full-text reading and `verified_sentences` remain: the trend digest's summaries keep passages only if found word for word.*
 
@@ -196,7 +213,7 @@ decisive judgment must be made on the text. A new `read` node, between `dedup` a
 only cleaned texts of at least `pipeline.min_article_chars` (1,500 characters, every source,
 every profile); the filter scores title, source and the start of the text (4,000 characters
 in batches until 2026-12-01; since then each article alone, up to 12,000 characters, with
-its themes — see CLAUDE.md, "Theme registry").
+its themes — see v1-history.md, "Theme registry").
 Measured on the local-ai corpus that day (164 texts): median 5,200 characters; 11 texts of
 exactly 237 characters were GitHub page chrome; 400 to 1,500 characters were briefs,
 micro-posts and release notes; across five profiles 72–81% of the articles tried reach
@@ -226,6 +243,8 @@ fetched (non-public address)"). DNS rebinding between the check and the connecti
 caught.
 
 ## 7. Mark articles "seen" only after a successful delivery
+
+> Superseded by v2 (2026-12-05): there is no "seen" state any more. The run's window starts at `meta.last_sent`, which moves only after a successful, non-dry-run delivery, so a failed run widens the next window (up to 21 days) and loses nothing. The principle is the same.
 
 **Context.** An unattended agent runs weekly and nobody watches it. If articles were marked
 as seen early in the pipeline, any later failure (Ollama down, synthesis crash, SMTP outage)
@@ -313,6 +332,8 @@ from the presence of a file.
 
 ## 11. Model rankings read the corpus, never the digest, and decay with time
 
+> Superseded by v2 (2026-12-05): `model_rankings` is removed (a profile that still declares it gets a warning). The lesson stands: never let a model read its own output back as evidence.
+
 **Context.** The `model_rankings` feature tells the synthesis which models the sources are
 talking about right now. On 2026-09-10, the digest was still attributing qwen3.6:27b to the
 reader four days after the switch to qwen3.8:27b. Three defects were found:
@@ -352,6 +373,8 @@ article contains them; the figure check accepts them through `prompt_context` (d
 
 ## 13. Digest memory and shared rigor rules live in code
 
+> Superseded by v2 (2026-12-05): the digest memory (headings of past digests) is removed; past digests are not given to the writer. The rigor rules still live in code (`reader.py`).
+
 **Context.** The external evaluation of 2026-10-07 showed that security put "the AI agent" at
 the top five times in a row without ever saying so, and that general-ai and local-ai gave,
 one day apart, two contradictory readings of the same corpus. It also found defects common to
@@ -378,6 +401,8 @@ sent, which is why test runs are archived apart (decision 20).
 
 ## 14. Calibrate the filter to use the whole scale
 
+> Superseded by v2 (2026-12-05): there is no relevance filter and no score; every article read in full is analysed.
+
 **Context.** The filter is an entry gate and is meant to be generous, but a filter that gives
 a high score to most articles no longer sorts anything: on general-ai, 78% of the articles
 scored 8 or above.
@@ -395,6 +420,8 @@ of scores at 8 or above while keeping 52 of 60 articles above the threshold. The
 shows the share of scores at 8 or above so the calibration can be tracked over time.
 
 ## 15. Section headings, no global title, templates as suggestions
+
+> Partly superseded by v2 (2026-12-05): the digest is one `## ` section per counted trend, the heading stating the thesis, no global title; `angles` are accepted in `reader.yaml` but unused.
 
 **Context.** The global title was specified nowhere, and the model invented one: « Digest
 cybersécurité » then « Digest analyseur » on the same profile ten minutes apart, both
@@ -573,6 +600,8 @@ which is nothing like a "seen" state.
 
 ## 21. Count independent sources per theme to decide what is a trend
 
+> Superseded by v2 (2026-12-05): theme registry, families and week-by-week spike/rise counting are removed. A trend is now a thesis of the week that earlier theses of other sites match (cosine plus a judge), counted in Python: at least `min_sources_per_trend` sites, one published before the window (see [architecture.md](architecture.md#what-each-node-does), `similar`, and decision 29).
+
 **Context.** Until 2026-12-01 a single synthesis call was asked to find the trends in about
 50 extractive briefs of up to 900 characters. Audits of the digests of three profiles
 (2026-11-30 and 12-01) rated them 4/10, and the digests carried no supported trend claim:
@@ -599,7 +628,7 @@ articles and to explain what the count found:
    version with one generic section per signal, from raw full texts, read worse than the
    classic digest and was replaced the same day.)
 
-The rules and thresholds are in [architecture.md](architecture.md#trend-counting).
+The rules and thresholds are in [architecture.md](architecture.md#what-each-node-does).
 
 **Measured before building it** (a prototype on 3 months of the local-ai corpus and of a
 broader business profile, full texts of at least 1,500 characters only, 2026-12-01):
@@ -636,6 +665,8 @@ broader business profile, full texts of at least 1,500 characters only, 2026-12-
   The long-term effect on digest quality is not measured yet.
 
 ## 22. The profile describes the reader; the package owns the prompts
+
+> Partly superseded by v2 (2026-12-05): `reader.yaml` still owns who reads and what the digest concludes, and the package still owns every prompt; but `signals`/`noise` no longer drive a filter (they are context for the analysis prompt and the audit), and `threshold` and `angles` are unused.
 
 **Context.** By 2026-12-03, every quality gain of the previous weeks — the summary rules, the
 per-profile summary focus (five-model test: the facts the reader needed kept in 3 runs out
@@ -727,6 +758,8 @@ moves feeds it doubts to the end, with its reason, refused on Enter.
 
 ## 25. The brief is checked on real articles before the first run, without a trace
 
+> Superseded by v2 (2026-12-05): `configure --validate` (and `validate.py`) are removed together with the relevance filter it measured.
+
 **Context.** A brief is the user's hypothesis about what they want; the filter reads it in
 its own way. The first digest, weeks later, is too late and too indirect to show the gap.
 
@@ -751,6 +784,8 @@ the user sees whether the change took. Nothing is written to the profile's datab
   1 of 21 passed because the feeds were general energy news.
 
 ## 26. The digest is a letter for a new reader, its justification a dossier under it
+
+> Superseded by v2 (2026-12-05): the letter/dossier split is removed; the digest is one document of trend sections, and the full step-by-step report is attached to the email instead.
 
 **Context.** The first real French digests after the configurator (2026-12-03, audits 5/10)
 read, in the maintainer's words, like "an explication de texte, not a newsletter": every
@@ -788,6 +823,8 @@ letter: the strongest fact, as the fact of the week, never called a trend.
 
 ## 27. The letter's context comes from pages found by search, never from the model's memory
 
+> Superseded by v2 (2026-12-05): background pages (`context:`, `background_docs`) are removed; every fact in the digest must come from an article behind a counted trend.
+
 **Context.** The letter must place each subject for a new reader: what the object is, who
 makes it, what happened before. The writer only saw the week's articles, so it either gave
 no context or would have taken it from memory — a local 27B model writing about models
@@ -822,6 +859,8 @@ notes with passages kept only if found word for word. The documents join the cor
 
 ## 28. The audit reads the dossier and rates clarity apart from trust
 
+> Partly superseded by v2 (2026-12-05): there is no dossier; the audit reads the digest, the material and each article's analysis. The sixth criterion, clarity for a new reader, rated apart from `overall`, stays.
+
 **Context.** Since decision 26 the digest is a letter followed by a dossier. The judge still
 saw the letter alone, judged as a "review", on five criteria that all measure trust. Nothing
 measured what the maintainer had found missing in the first French digests ("an explication
@@ -837,3 +876,48 @@ overall ratings that `audit-report` compares.
 
 **Rejected.** Folding clarity into `overall` (history no longer comparable); a separate
 model call for style (cost, and the judge already reads everything).
+
+## 29. v2 — a simple, checkable pipeline (2026-12-05)
+
+**Context.** The v1 pipeline of decisions 21 to 28 (relevance filter, theme registry,
+families, spike and rise counting, background pages, a letter split from its dossier) was
+judged by the maintainer, on 2026-12-05, **worse than the digests of October 2026**: too
+complicated, impossible to check by hand, with data lost at every step (a title-similarity
+dedup, a score per article, one theme per article, labels counted instead of claims). The
+audits agreed: 3 to 4 out of 10. Each fix of the previous days (PRs #21 to #23) added a stage
+instead of making the existing ones verifiable.
+
+**Decision.** Rebuild as v2 (contract: [v2-plan.md](v2-plan.md), result:
+[architecture.md](architecture.md)), on the maintainer's requirements:
+
+- **Every step produces a report a human can check**: what was collected, what was kept and
+  why, with dates, lengths and clickable links, grouped by outcome. The full report is attached
+  to the email and archived; the email carries the digest, the per-step tallies, the audit
+  summary and the newsletter within a size budget.
+- **Fewer steps**: collect → clean → analyse → similar → digest → check → audit → render →
+  send. No title dedup, no relevance filter, no theme registry, no week-by-week counting, no
+  background pages, no letter/dossier.
+- **The newsletter of the week**: one short summary per article read in full.
+- **Theses and themes per article**, stored with the full text (and one bge-m3 vector per
+  thesis), so later articles can be matched against earlier ones. A thesis is kept with a
+  quote found word for word in the article.
+- **A trend is a subject that comes back**: a thesis of this week that earlier articles of
+  other sites already put forward. Counted in Python: at least
+  `pipeline.min_sources_per_trend` (3) distinct sites, press releases excluded, at least one
+  article published before the window. The model only judges candidate pairs (cosine ≥
+  `similarity.min_cosine`) and explains.
+- **A digest in the October tone**: a thesis, how it settled in from the oldest article to
+  the newest, what it changes for the reader, citations `[N]` — no claim without an article
+  behind it, no meta talk. **A week without a trend** gets one line; the newsletter is the
+  content.
+- **Compare models**: every profile runs with the local 27B and with Claude (`--llm
+  claude:sonnet`), on separate databases.
+- **Kept**: SearXNG search at collection, the figures check, the audit, the machine
+  inventory, the Claude backend, the `accounts` and `regulatory` features.
+- **Window instead of "seen"**: a run covers the publication days since the last delivery
+  (7 to 21 days), so nothing needs marking (supersedes decision 7's mechanism).
+
+**Consequences.** A v1 database is migrated in place (backed up first) and its articles
+carry no analysis until `trendsonar backfill`. The lessons of v1 outlive its machinery and are
+kept in [v1-history.md](v1-history.md), with the full text of the v1 `CLAUDE.md`. Accepted
+cost: a thin first run, since a trend needs articles published before the window.
