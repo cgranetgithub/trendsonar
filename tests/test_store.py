@@ -265,6 +265,35 @@ def test_pending_analysis(tmp_path):
     assert [a["id"] for a in store.pending_analysis(db)] == ["a", "b"]
     assert [a["id"] for a in store.pending_analysis(db, ["b", "c", "d"])] == ["b"]
     assert store.pending_analysis(db, []) == []
+    assert [a["id"] for a in store.pending_analysis(db, since="2026-11-02")] == ["b"]
+
+
+def test_retry_candidates(tmp_path):
+    db = tmp_path / "p.db"
+    store.init_db(db)
+    for aid, published, status in (("f", "2026-11-20", "failed"), ("r", "2026-11-18", "refused"),
+                                   ("o", "2026-11-20", "ok"), ("old", "2026-11-01", "failed")):
+        store.upsert_article(db, {"id": aid, "url": f"https://x/{aid}", "status": status,
+                                  "published": published, "source": "S"})
+    rows = store.retry_candidates(db, "2026-11-14")
+    assert [r["id"] for r in rows] == ["r", "f"]              # oldest first, only retries
+    assert rows[0] == {"id": "r", "url": "https://x/r", "title": "", "source": "S",
+                       "origin": "rss", "published": "2026-11-18", "date_known": True}
+
+
+def test_missing_vectors(tmp_path):
+    db = tmp_path / "p.db"
+    store.init_db(db)
+    thesis = {"theses": [{"text": "t", "quote": "q", "quote_ok": True}]}
+    for aid in ("with", "without", "nothesis", "unanalysed"):
+        store.upsert_article(db, {"id": aid, "url": f"https://x/{aid}", "status": "ok",
+                                  "published": "2026-11-01"})
+    store.save_analysis(db, "with", thesis, "m", "en")
+    store.save_analysis(db, "without", thesis, "m", "en")
+    store.save_analysis(db, "nothesis", {"summary": "s"}, "m", "en")
+    store.save_vectors(db, "with", [b"v"], "bge-m3")
+    rows = store.missing_vectors(db)
+    assert [r["id"] for r in rows] == ["without"] and rows[0]["theses"][0]["text"] == "t"
 
 
 def test_vectors_and_links(tmp_path):

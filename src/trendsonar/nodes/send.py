@@ -165,6 +165,7 @@ def make_send_node(profile: dict):
     reports_dir = paths.reports(profile_name)
     force = profile.get("force", False)
     dry_run = profile.get("dry_run", False)
+    no_collect = bool(profile.get("no_collect"))
     # For init_db only (a database created here must be migrated with the profile's own
     # threshold, like collect does)
     min_chars = int((settings.get("pipeline") or {}).get("min_article_chars", 1_500))
@@ -183,7 +184,8 @@ def make_send_node(profile: dict):
         database by the clean step, and the window decides what a run covers.
 
         `state["alert"]` (set by main.py's alert and failure emails) delivers the same way
-        but never moves last_sent: no week was covered.
+        but never moves last_sent: no week was covered. Same for a `--no-collect` run
+        (`profile["no_collect"]`): it delivers, but read no feed.
         """
         t0 = time.monotonic()
         errors = list(state.get("errors", []))
@@ -265,6 +267,14 @@ def make_send_node(profile: dict):
             return {"errors": errors, "run_log": run_log + [{
                 "node": "send", "icon": "📨",
                 "summary": f"alert {verb} {destination} · last delivery date unchanged",
+                "duration_s": time.monotonic() - t0}]}
+        # Nor for a --no-collect run: no feed was read, so moving last_sent would shrink the
+        # next window over entries no run has collected yet.
+        if no_collect:
+            return {"errors": errors, "run_log": run_log + [{
+                "node": "send", "icon": "📨",
+                "summary": (f"email {verb} {destination} · last delivery date unchanged "
+                            f"(--no-collect: no feed read)"),
                 "duration_s": time.monotonic() - t0}]}
         sent_note = f"last delivery date set to {run_date}"
         try:

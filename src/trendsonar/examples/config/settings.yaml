@@ -39,6 +39,7 @@ llm:
 #          (reports/{profile}/{date}.html). Useful to try trendsonar without an SMTP account.
 # Either way, the date of the last delivery (`last_sent`, in the profile database) moves only
 # once delivery succeeded: the next run's window starts there, so a failed run loses nothing.
+# A --dry-run or a --no-collect run never moves it.
 # With smtp the full step-by-step report is attached to the email.
 delivery:
   method: file         # start with file; switch to smtp once .env holds the credentials

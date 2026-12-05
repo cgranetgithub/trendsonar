@@ -199,7 +199,7 @@ def test_collect_keeps_the_window_then_caps_most_recent_first(tmp_path, feeds):
 
     rows = {r["name"]: r for r in out["collect_report"]["sources"]}
     assert rows["A"] == {"name": "A", "url": "https://a.example/rss", "entries": 4,
-                         "in_window": 3, "kept": 2, "error": ""}
+                         "in_window": 3, "kept": 2, "error": "", "since": None}
     assert rows["B"]["entries"] == 2 and rows["B"]["in_window"] == 2 and rows["B"]["kept"] == 1
     assert rows["Dead"]["entries"] == 0 and "404" in rows["Dead"]["error"]
     assert out["collect_report"]["no_collect"] is False
@@ -237,3 +237,81 @@ def test_entry_date_none_when_the_feed_gives_none():
     from trendsonar.nodes.collect import _entry_date
     entry = feedparser.parse(b"<rss><channel><item><title>x</title></item></channel></rss>").entries[0]
     assert _entry_date(entry) is None
+
+
+# ── failed feeds read from the missed days; undated feeds keep their first entries ──
+
+def test_a_failed_feed_is_read_from_its_missed_days_then_cleared(tmp_path, feeds, monkeypatch):
+    """
+    Week 1 (run 2026-11-28, window from 11-21): feed A answers 404 — its entries of the
+    week are missed. Week 2 (run 12-05, last_sent 11-28): A answers again and is read from
+    11-21, not from the window start, then the failure is cleared.
+    """
+    from trendsonar import store
+    from trendsonar.nodes.collect import make_collect_node
+    profile = _node_profile(tmp_path, cap=10)
+    db = profile["paths"].db("p")
+    monkeypatch.setitem(FEEDS, "https://a.example/rss", None)          # A is down
+    out = make_collect_node(profile)({"errors": [], "run_log": [], "run_date": "2026-11-28"})
+    assert out["window"]["start"] == "2026-11-21"
+    assert store.feed_failures(db) == {"https://a.example/rss": "2026-11-21",
+                                       "https://dead.example/rss": "2026-11-21"}
+    assert "read from the missed days on the next runs" in out["run_log"][-1]["summary"]
+
+    store.set_meta(db, "last_sent", "2026-11-28")
+    monkeypatch.setitem(FEEDS, "https://a.example/rss", _rss(
+        ("https://a.example/missed", "Mon, 23 Nov 2026 08:00:00 +0000"),
+        ("https://a.example/older", "Mon, 16 Nov 2026 08:00:00 +0000"),
+        ("https://a.example/3", "Thu, 03 Dec 2026 08:00:00 +0000")))
+    out = make_collect_node(profile)({"errors": [], "run_log": [], "run_date": "2026-12-05"})
+    assert out["window"]["start"] == "2026-11-28"
+    urls = [a["url"] for a in out["collected"]]
+    assert "https://a.example/missed" in urls            # published in the missed week
+    assert "https://a.example/older" not in urls         # before the failed run's window
+    rows = {r["name"]: r for r in out["collect_report"]["sources"]}
+    assert rows["A"]["since"] == "2026-11-21" and rows["A"]["in_window"] == 2
+    assert rows["B"]["since"] is None
+    assert "A since 2026-11-21" in out["run_log"][-1]["summary"]
+    # A answered: cleared. Dead still fails: its first missed day is kept, not moved
+    assert store.feed_failures(db) == {"https://dead.example/rss": "2026-11-21"}
+
+
+def test_a_failed_feed_never_reads_more_than_21_days_back(tmp_path, feeds):
+    from trendsonar import store
+    from trendsonar.nodes.collect import make_collect_node
+    profile = _node_profile(tmp_path, cap=10)
+    db = profile["paths"].db("p")
+    store.init_db(db)
+    store.save_feed_failures(db, {"https://a.example/rss": "2026-09-01"})
+    out = make_collect_node(profile)({"errors": [], "run_log": [], "run_date": "2026-12-05"})
+    rows = {r["name"]: r for r in out["collect_report"]["sources"]}
+    assert rows["A"]["since"] == "2026-11-14"
+    assert "https://a.example/old" not in [a["url"] for a in out["collected"]]   # Nov 2
+
+
+def test_unreadable_feed_failures_are_ignored(tmp_path):
+    from trendsonar import store
+    db = tmp_path / "p.db"
+    store.init_db(db)
+    store.set_meta(db, "feed_failures", "not json")
+    assert store.feed_failures(db) == {}
+    store.set_meta(db, "feed_failures", '{"a": "2026-11-21", "b": "yesterday"}')
+    assert store.feed_failures(db) == {"a": "2026-11-21"}
+
+
+def test_an_undated_feed_keeps_its_first_entries_under_the_cap(tmp_path, feeds, monkeypatch):
+    """
+    Undated entries used to get datetime.now() one by one: lower entries were "newer", and
+    the newest-first cap kept the feed's LAST entries forever. The feed lists newest first,
+    so the cap must keep its first ones.
+    """
+    from trendsonar.nodes.collect import make_collect_node
+    undated = _rss(*[(f"https://u.example/{i}", None) for i in range(1, 21)])
+    monkeypatch.setitem(FEEDS, "https://u.example/rss", undated)
+    profile = _node_profile(tmp_path, cap=8)
+    profile["sources"] = [{"name": "U", "url": "https://u.example/rss"}]
+    out = make_collect_node(profile)({"errors": [], "run_log": [], "run_date": "2026-12-05"})
+    assert [a["url"] for a in out["collected"]] == [f"https://u.example/{i}" for i in range(1, 9)]
+    # One shared collection time, flagged as a guess
+    assert len({a["published"] for a in out["collected"]}) == 1
+    assert all(a["date_known"] is False for a in out["collected"])

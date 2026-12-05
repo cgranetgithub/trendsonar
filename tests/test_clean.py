@@ -74,7 +74,7 @@ def test_statuses_and_report_rows(tmp_path, downloads, capsys):
     row = out["clean_report"][0]
     assert row == {"id": "ok", "url": "https://a.example/ok", "title": "Title https://a.example/ok",
                    "source": "Src", "published": "2026-12-03", "status": "ok",
-                   "length": len(BODY), "duplicate_of": None, "cached": False}
+                   "length": len(BODY), "duplicate_of": None, "cached": False, "retry": False}
     lengths = {r["id"]: r["length"] for r in out["clean_report"]}
     assert lengths["short"] == 1499 and lengths["paywall"] > 0 and lengths["403"] == 0
 
@@ -232,6 +232,65 @@ def test_never_raises_when_the_database_is_unusable(tmp_path, downloads):
     out = make_clean_node(profile)(_state([_article("https://a.example/ok")]))
     assert out["run_log"][-1]["icon"] == "❌" and out["week"] == []
     assert len(out["errors"]) == 2      # the reading and the week
+
+
+def test_earlier_failed_downloads_are_retried_without_being_collected(tmp_path, monkeypatch):
+    """
+    Last week's failed and refused downloads are not in this run's feeds any more (the
+    window moved on): the clean step downloads them again from the base, within 21 days
+    of their publication, and records their new status.
+    """
+    profile = _profile(tmp_path)
+    db = _db(profile)
+    monkeypatch.setattr(fulltext, "_download_all",
+                        lambda urls, min_chars=0: [("failed", "") for _ in urls])
+    make_clean_node(profile)(_state([
+        _article("https://a.example/ok", "late", published="2026-11-20"),
+        _article("https://a.example/other", "refused", published="2026-11-25"),
+        _article("https://a.example/gone", "stale", published="2026-11-10")]))
+    assert {r["status"] for r in store.known_articles(db, ["late", "refused", "stale"]).values()} \
+        == {"failed"}
+
+    asked = []
+
+    def now_up(urls, min_chars=0):
+        asked.extend(urls)
+        return [PAGES[u] for u in urls]
+    monkeypatch.setattr(fulltext, "_download_all", now_up)
+    out = make_clean_node(profile)(_state([_article("https://a.example/short")]))
+    # Collected first, then the retries oldest first; 11-10 is over 21 days before 12-05
+    assert asked == ["https://a.example/short", "https://a.example/ok",
+                     "https://a.example/other"]
+    rows = {r["id"]: r for r in out["clean_report"]}
+    assert rows["late"]["retry"] is True and rows["late"]["status"] == "ok"
+    assert rows["refused"]["retry"] is True and rows["short"]["retry"] is False
+    assert "stale" not in rows
+    stored = store.known_articles(db, ["late", "stale"])
+    assert stored["late"]["status"] == "ok" and stored["late"]["full_text"] == BODY
+    assert stored["late"]["published"] == "2026-11-20"       # its own date, kept
+    assert stored["stale"]["status"] == "failed"
+    assert "1 collected + 2 earlier failed download(s) tried again" in out["run_log"][-1]["summary"]
+    # A retry read late is not in this week (published before the window start)
+    assert [a["id"] for a in out["week"]] == []
+
+
+def test_retries_failing_again_are_not_called_an_outage(tmp_path, monkeypatch, downloads):
+    """A site still down must not make every run look like a network outage."""
+    profile = _profile(tmp_path)
+    make_clean_node(profile)(_state([_article("https://a.example/down")]))
+    out = make_clean_node(profile)(_state([_article("https://a.example/ok")]))
+    assert out["clean_report"][1]["retry"] and out["clean_report"][1]["status"] == "failed"
+    assert out["run_log"][-1]["icon"] == "🧹" and out["errors"] == []
+    assert "retried on the next runs (up to 21 days after publication)" in \
+        out["run_log"][-1]["summary"]
+
+
+def test_no_collect_run_does_not_retry_downloads(tmp_path, downloads):
+    profile = _profile(tmp_path)
+    make_clean_node(profile)(_state([_article("https://a.example/down")]))
+    downloads.clear()
+    out = make_clean_node({**profile, "no_collect": True})(_state([]))
+    assert downloads == [] and out["clean_report"] == []
 
 
 def test_nothing_collected(tmp_path, downloads):

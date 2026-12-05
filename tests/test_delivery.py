@@ -57,6 +57,17 @@ class TestFileDelivery:
         assert "written to" in out["run_log"][-1]["summary"]
         assert "last delivery date set to 2026-11-28" in out["run_log"][-1]["summary"]
 
+    def test_no_collect_run_delivers_but_keeps_last_sent(self, tmp_path):
+        """--no-collect read no feed: moving last_sent would shrink the next window."""
+        profile = _file_profile(tmp_path, no_collect=True)
+        store.init_db(profile["paths"].db("p"))
+        store.set_meta(profile["paths"].db("p"), "last_sent", "2026-11-21")
+        out = make_send_node(profile)(_state())
+        assert (profile["paths"].reports("p") / "2026-11-28.html").exists()
+        assert not out["errors"]
+        assert _last_sent(profile["paths"], "p") == "2026-11-21"
+        assert "--no-collect" in out["run_log"][-1]["summary"]
+
     def test_digest_markdown_archived_when_present(self, tmp_path):
         profile = _file_profile(tmp_path)
         make_send_node(profile)(_state(digest_md="## A subject"))

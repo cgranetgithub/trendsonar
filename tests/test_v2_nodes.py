@@ -87,6 +87,135 @@ def test_without_embeddings_the_article_is_analysed_but_has_no_vector(profile, m
     assert report["new"] == 1 and report["no_vector"] == 1 and store.all_vectors(db) == []
 
 
+def test_the_node_retries_unanalysed_articles_of_the_last_21_days(profile, monkeypatch):
+    """
+    An article whose analysis failed last week has left the week: it is analysed now,
+    oldest first, while an article older than 21 days is left to the backfill.
+    """
+    db = _db(profile)
+    for aid, published in [("week", "2026-12-02"), ("lastweek", "2026-11-20"),
+                           ("old", "2026-11-01")]:
+        store.upsert_article(db, _article(aid, f"site-{aid}", published))
+    seen = []
+
+    def invoke(messages):
+        seen.append(messages[0].content)
+        return _answer()
+    monkeypatch.setattr(an, "analysis_llm", lambda s: SimpleNamespace(invoke=invoke))
+    monkeypatch.setattr(an.analysis, "embed_texts", lambda u, m, texts: [
+        _vec(1, 0, 0) for _ in texts])
+    week = store.week_articles(db, "2026-11-28")
+    out = an.make_analyse_node(profile)({
+        "week": week, "window": {"start": "2026-11-28"}, "run_date": "2026-12-05",
+        "errors": [], "run_log": []})
+    report = out["analysis_report"]
+    assert report["new"] == 2 and report["outside_week"] == 1 and report["cached"] == 0
+    assert "Title lastweek" in seen[0] and "Title week" in seen[1]      # oldest first
+    assert [r["id"] for r in store.pending_analysis(db)] == ["old"]
+    assert out["week"][0]["summary"]                                     # reloaded
+    assert "1 pending article(s) published before the week tried again" in \
+        out["run_log"][-1]["summary"]
+
+
+def test_missing_vectors_are_computed_again(profile, monkeypatch):
+    """Analysed while the embedding model was down: the next run embeds the theses."""
+    db = _db(profile)
+    store.upsert_article(db, _article("a", "site-a", "2026-09-01"))   # any date
+    monkeypatch.setattr(an, "analysis_llm", lambda s: SimpleNamespace(
+        invoke=lambda m: _answer()))
+    monkeypatch.setattr(an.analysis, "embed_texts", lambda u, m, texts: None)
+    an.analyse_rows(profile, store.pending_analysis(db))
+    assert [r["id"] for r in store.missing_vectors(db)] == ["a"]
+    assert store.thesis_refs(db) == []
+    # Still down: reported as left, nothing stored
+    out = an.make_analyse_node(profile)({"week": [], "window": {"start": "2026-11-28"},
+                                         "run_date": "2026-12-05", "errors": [],
+                                         "run_log": []})
+    assert out["analysis_report"]["no_vector_left"] == 1
+    assert any("without vectors" in e for e in out["errors"])
+    # Back up: embedded again, the thesis is in the similarity memory
+    monkeypatch.setattr(an.analysis, "embed_texts", lambda u, m, texts: [
+        _vec(1, 0, 0) for _ in texts])
+    out = an.make_analyse_node(profile)({"week": [], "window": {"start": "2026-11-28"},
+                                         "run_date": "2026-12-05", "errors": [],
+                                         "run_log": []})
+    assert out["analysis_report"]["revectored"] == 1
+    assert out["analysis_report"]["no_vector_left"] == 0
+    assert store.missing_vectors(db) == [] and len(store.thesis_refs(db)) == 1
+    assert out["errors"] == []
+
+
+def test_a_lost_login_stops_the_analyses_a_refusal_does_not(profile, monkeypatch):
+    from trendsonar.llm import ClaudeAnswerError
+    db = _db(profile)
+    for i in range(4):
+        store.upsert_article(db, _article(f"a{i}", f"site-{i}", f"2026-12-0{i + 1}"))
+    calls = []
+
+    def invoke(messages):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ClaudeAnswerError("claude -p answer unusable (stop_reason refusal)")
+        raise RuntimeError("claude -p failed (error): Invalid API key · Please run /login")
+    monkeypatch.setattr(an, "analysis_llm", lambda s: SimpleNamespace(invoke=invoke))
+    report = an.analyse_rows(profile, store.pending_analysis(db))
+    # The refusal is one failed article; the lost login stops the run after one call
+    assert [f["id"] for f in report["failed"]] == ["a0"]
+    assert report["stopped"].startswith("claude -p failed") and report["skipped"] == 3
+    assert len(calls) == 2
+    assert len(store.pending_analysis(db)) == 4           # nothing lost, all retried
+
+
+@pytest.mark.parametrize("message, systemic", [
+    ("claude -p failed (error): Claude AI usage limit reached|1765000000", True),
+    ("claude -p failed (error): You've hit your limit · resets 3pm", True),
+    ("claude -p failed (error): OAuth token has expired. Please run /login", True),
+    ("`claude` not found — install Claude Code, or set llm.claude_bin", True),
+    ("no JSON object in the answer", False),
+    ("claude -p (haiku) did not answer within 600 s", False),
+])
+def test_systemic_errors(message, systemic):
+    assert an.is_systemic(RuntimeError(message)) is systemic
+
+
+def test_parallel_analysis_stops_quickly_on_a_usage_limit(profile, monkeypatch):
+    """Claude backend: bounded submission — a usage limit does not run the whole queue."""
+    db = _db(profile)
+    for i in range(30):
+        store.upsert_article(db, _article(f"a{i:02d}", f"site-{i}", "2026-12-01"))
+    calls = []
+
+    def invoke(messages):
+        calls.append(1)
+        raise RuntimeError("claude -p failed (error): Claude AI usage limit reached")
+    monkeypatch.setattr(an, "analysis_llm", lambda s: SimpleNamespace(invoke=invoke))
+    claude = {**profile, "settings": {**profile["settings"], "llm": {"backend": "claude_code"},
+                                      "analysis": {"workers": 2}}}
+    report = an.analyse_rows(claude, store.pending_analysis(db))
+    assert report["new"] == 0 and report["failed"] == [] and report["skipped"] == 30
+    assert len(calls) <= 4                                 # at most workers * 2 in flight
+
+
+def test_backfill_embeds_missing_vectors_again(profile, monkeypatch, capsys):
+    """`trendsonar backfill`: after analysing, theses left without vectors are embedded."""
+    import trendsonar.main as main
+    db = _db(profile)
+    store.upsert_article(db, _article("old", "site-a", "2026-08-01"))
+    store.save_analysis(db, "old", {"summary": "s", "theses": [
+        {"text": "t", "quote": "q", "quote_ok": True}]}, "f", "English")
+    store.upsert_article(db, _article("new", "site-b", "2026-08-02"))
+    monkeypatch.setattr(main, "load_profile", lambda name, paths=None: profile)
+    monkeypatch.setattr(main, "select_model_data", lambda p: None)
+    monkeypatch.setattr(main, "check_models", lambda p: [])
+    monkeypatch.setattr(an, "analysis_llm", lambda s: SimpleNamespace(
+        invoke=lambda m: _answer()))
+    monkeypatch.setattr(an.analysis, "embed_texts", lambda u, m, texts: [
+        _vec(1, 0, 0) for _ in texts])
+    assert main.backfill("p") == 0
+    assert store.missing_vectors(db) == [] and store.pending_analysis(db) == []
+    assert "vectors computed again for 1" in capsys.readouterr().out
+
+
 def test_claude_backend_runs_analyses_in_parallel_ollama_does_not(profile):
     assert an.workers(profile["settings"]) == 1
     claude = {**profile["settings"], "llm": {"backend": "claude_code"},
@@ -159,3 +288,11 @@ def test_the_similar_node_never_raises(profile, monkeypatch):
     out = sm.make_similar_node(profile)({"week": [], "window": {"start": "2026-11-28"},
                                          "run_log": [], "errors": []})
     assert out["similar"] == {} and out["errors"] and out["run_log"][-1]["icon"] == "❌"
+
+
+def test_the_real_claude_quota_message_stops_the_run():
+    """The wording Claude Code printed on 2026-12-05 when the 5-hour quota ran out."""
+    msg = ("claude -p failed (success): You've hit your 5-hour limit · resets 8:40pm "
+           "(Europe/Paris) · out of usage credits")
+    assert an.is_systemic(RuntimeError(msg))
+    assert not an.is_systemic(RuntimeError("no JSON object in the answer"))
