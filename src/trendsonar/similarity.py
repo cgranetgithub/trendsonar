@@ -199,8 +199,9 @@ def build_subjects(week_theses: list, links: dict, window_start: str,
     """
     `links`: {(week_article_id, week_idx): [(candidate_ref, cosine, verdict), ...]}.
     A star = one week thesis + every candidate whose verdict is not "unrelated". Stars merge
-    (union-find) only when a week thesis of one is linked to a week thesis of the other:
-    two stars that merely share an OLD article stay apart (no transitive catch-alls).
+    (union-find) only when a week thesis of one makes the SAME CLAIM as a week thesis of
+    the other: two stars that merely share an OLD article, or whose week theses are only
+    about the same object, stay apart (no transitive catch-alls).
     Subjects with no linked candidate are not returned.
     Each subject: theses, articles, sites (distinct `source`, press releases excluded),
     first, last, has_older, contrary, trend, reason. Pure function.
@@ -227,7 +228,10 @@ def build_subjects(week_theses: list, links: dict, window_start: str,
                 continue
             kept[key].append((cand, cos, verdict))
             cand_key = (cand["article_id"], cand["idx"])
-            if cand_key in week:                   # linked to another WEEK thesis: merge
+            # merge only two week theses that make the SAME claim: chaining "same object"
+            # links between week theses built catch-all subjects (KV cache + engines + MCP
+            # + API security under one heading, first real run, 2026-12-05)
+            if cand_key in week and verdict == "same_claim":
                 parent[find(key)] = find(cand_key)
 
     # group by root

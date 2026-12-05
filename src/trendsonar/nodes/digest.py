@@ -71,8 +71,10 @@ THE MATERIAL
 
 YOUR TASK
 For each subject, one section:
-- A level-2 Markdown heading ("## ") that states the thesis — what is changing — in a few
-  words, without a date. No level-1 title for the whole text.
+- A level-2 Markdown heading ("## ") that states the subject's thesis of the week — what
+  is changing — in a few words, without a date. No level-1 title for the whole text. Stay
+  on that thesis: an article of the subject that is about a neighbouring topic gets a
+  sentence at most.
 - First explain what it is about, so that someone who never heard of it follows: what the
   object is, who is behind it.
 - Then tell how it settled in, from the oldest article to the newest: who said what and
@@ -195,6 +197,8 @@ def build_material(trends: list, articles: dict, theses: list,
     """
     per_trend = [trend_articles(s, articles) for s in trends]
     contraries = [contrary_articles(s, theses) for s in trends]
+    # (article id, thesis index) -> text of the week theses, to state each subject's anchor
+    texts = {(t.get("article_id"), t.get("idx")): t.get("text") for t in theses}
 
     def render() -> tuple[str, list]:
         numbers: dict = {}
@@ -211,9 +215,13 @@ def build_material(trends: list, articles: dict, theses: list,
                 else:
                     blocks.append(f"[{numbers[a['id']]}] (see above)")
             sites = subject.get("sites")
+            # the subject's anchor: the thesis (or theses) of this week it was built on —
+            # the heading restates it, the section does not wander to neighbouring topics
+            anchors = [texts.get(tuple(k)) for k in subject.get("theses") or []]
+            anchor = "".join(f"\nThesis of the week: {a}" for a in anchors if a)
             parts.append(f"=== SUBJECT {i} ({sites} sites, "
-                         f"{subject.get('first') or '?'} → {subject.get('last') or '?'}) ===\n"
-                         + "\n\n".join(blocks))
+                         f"{subject.get('first') or '?'} → {subject.get('last') or '?'}) ==="
+                         + anchor + "\n\n" + "\n\n".join(blocks))
         return "\n\n".join(parts), corpus
 
     text, corpus = render()

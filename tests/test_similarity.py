@@ -224,3 +224,14 @@ def test_performance_smoke():
     t0 = time.time()
     out = sim.find_candidates(week, base, min_cosine=0.0)
     assert time.time() - t0 < 2 and len(out) == 50
+
+
+def test_week_theses_about_the_same_object_only_do_not_merge():
+    """Two week theses linked as same_object stay two subjects; same_claim merges them."""
+    w1 = ref("w1", source="s1", published="2026-12-02")
+    w2 = ref("w2", source="s2", published="2026-12-03")
+    old = ref("o", source="s3", published="2026-10-01")
+    for verdict, n in (("same_object", 2), ("same_claim", 1)):
+        links = {("w1", 0): [(w2, 0.8, verdict), (old, 0.8, "same_claim")],
+                 ("w2", 0): [(w1, 0.8, verdict)]}
+        assert len(sim.build_subjects([w1, w2], links, "2026-11-28")) == n
