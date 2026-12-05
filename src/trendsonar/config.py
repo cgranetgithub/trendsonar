@@ -28,8 +28,13 @@ from trendsonar.reader import READER_FILE, load_reader
 FEATURES: dict[str, str | None] = {
     "accounts": "accounts.yaml",                 # signals on followed companies
     "regulatory": "regulatory_calendar.yaml",    # verified deadlines, countdown
-    "model_rankings": None,                      # model notoriety block (local models)
     "machine_inventory": None,                   # installed Ollama models in the prompt
+}
+
+# Features that existed in v1 and do nothing in v2: still accepted in profile.yaml (the
+# maintainer's real profile declares one) but reported as a warning, never a ConfigError.
+RETIRED_FEATURES = {
+    "model_rankings": "model_rankings is no longer used (v2)",
 }
 
 PROFILE_FILES = ("profile.yaml", "sources.yaml", READER_FILE)
@@ -92,8 +97,7 @@ def validate_settings(settings: dict, where: Path) -> list[str]:
     problems: list[str] = []
     for key in ("ollama.base_url", "ollama.model_filter", "ollama.model_synthesize"):
         _require(settings, key, str, where, problems)
-    # Optional (bge-m3 when absent): the embedding model that shortlists the existing themes
-    # shown to the filter (trendsonar/themes.py)
+    # Optional (bge-m3 when absent): the embedding model of the theses (analyse, similar)
     embed = _get(settings, "ollama.model_embed")
     if embed is not None and (not isinstance(embed, str) or not embed.strip()):
         problems.append(f"{where}: `ollama.model_embed` must be a non-empty string, got {embed!r}")
@@ -125,8 +129,9 @@ def validate_settings(settings: dict, where: Path) -> list[str]:
                                 or num_ctx < 2048):
         problems.append(f"{where}: `ollama.num_ctx_synthesize` must be an integer ≥ 2048, "
                         f"got {num_ctx!r}")
-    for key in ("pipeline.max_articles_per_source", "pipeline.max_articles_for_synthesis"):
-        _require(settings, key, int, where, problems)
+    # (`pipeline.max_articles_for_synthesis` and the v1-only keys of old settings files are
+    # no longer read, nor required: unknown keys are tolerated)
+    _require(settings, "pipeline.max_articles_per_source", int, where, problems)
     # Optional (1,500 when absent): the minimum length of an article's text, see the `read`
     # node. A string or a negative number would silently let everything through or nothing.
     min_chars = _get(settings, "pipeline.min_article_chars")
@@ -160,7 +165,7 @@ def validate_profile_files(profile_yaml: dict, sources: dict,
         problems.append(f"{p_yaml}: `features` must be a list, got {features!r}")
     else:
         for f in features:
-            if not isinstance(f, str) or f not in FEATURES:
+            if not isinstance(f, str) or (f not in FEATURES and f not in RETIRED_FEATURES):
                 problems.append(f"{p_yaml}: unknown feature {f!r} "
                                 f"(known: {', '.join(sorted(FEATURES))})")
     for key in ("display_name", "language"):
@@ -223,31 +228,13 @@ def feature_warnings(profile: dict) -> list[str]:
     `--check` should say it before the run does.
     """
     folder = profile["paths"].profile_dir(profile["name"])
-    return [f"{folder / FEATURES[f]}: missing, required by feature `{f}`"
-            for f in profile["features"] if FEATURES.get(f) and not (folder / FEATURES[f]).is_file()] \
-        + [f"{p} — families disabled until fixed" for p in profile.get("families_problems", [])]
-
-
-def validate_families(families, where: Path) -> list[str]:
-    """
-    `families.yaml` (optional): `families: [{label, description}]`, labels unique. The list
-    is the maintainer's — the filter model only classifies themes into it (themes.py).
-    """
-    if not isinstance(families, list) or not families:
-        return [f"{where}: `families` must be a non-empty list of {{label, description}}"]
-    problems, seen = [], set()
-    for i, f in enumerate(families, 1):
-        label = f.get("label") if isinstance(f, dict) else None
-        if not isinstance(label, str) or not label.strip():
-            problems.append(f"{where}: family #{i} needs a non-empty `label`")
-            continue
-        if label.strip().casefold() in seen:
-            problems.append(f"{where}: family `{label}` is listed twice")
-        seen.add(label.strip().casefold())
-        description = f.get("description", "")
-        if not isinstance(description, str):
-            problems.append(f"{where}: family `{label}`: `description` must be a string")
-    return problems
+    warnings = [f"{folder / FEATURES[f]}: missing, required by feature `{f}`"
+                for f in profile["features"]
+                if FEATURES.get(f) and not (folder / FEATURES[f]).is_file()]
+    # a retired v1 feature is accepted but does nothing: say so
+    warnings += [f"{folder / 'profile.yaml'}: {RETIRED_FEATURES[f]}"
+                 for f in profile["features"] if f in RETIRED_FEATURES]
+    return warnings
 
 
 def list_profiles(paths: Paths) -> list[str]:
@@ -289,15 +276,6 @@ def load_profile(profile_name: str, paths: Paths | None = None) -> dict:
                         f"describe the reader in {READER_FILE} instead (see "
                         f"docs/configuration.md) and delete prompts.yaml")
     reader = load_reader(profile_dir / READER_FILE, problems)
-    # families.yaml is optional and does not change the digest by itself: an invalid file
-    # disables the families with a warning (`check`, run log) instead of cancelling the run.
-    families, families_problems = None, []
-    families_file = profile_dir / "families.yaml"
-    if families_file.is_file():
-        families = _read_yaml(families_file, families_problems).get("families")
-        families_problems += validate_families(families, families_file)
-        if families_problems:
-            families = None
     if problems:
         raise ConfigError(problems)
 
@@ -312,12 +290,8 @@ def load_profile(profile_name: str, paths: Paths | None = None) -> dict:
         # Complementary search queries (SearXNG), optional: only used if `search.enabled` is
         # true in settings.yaml. See src/trendsonar/nodes/search.py.
         "search_queries": sources.get("search_queries") or [],
-        # The reader brief: every prompt is built from it (trendsonar/reader.py)
+        # The reader brief (trendsonar/reader.py)
         "reader": reader,
-        # Optional theme families (families.yaml), None without the file
-        "families": ([{"label": f["label"].strip(), "description": f.get("description", "")}
-                      for f in families] if families else None),
-        "families_problems": families_problems,
         "settings": settings,
         "paths": paths,
     }

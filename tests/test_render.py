@@ -11,7 +11,6 @@ from trendsonar.nodes.synthesize import (
     _md_to_html,
     _render_html,
     _render_run_log,
-    _render_sources,
 )
 
 
@@ -20,17 +19,6 @@ class TestEscaping:
         out = _md_to_html('Booby-trapped title </a><a href="https://phish.example">clic</a>')
         assert "<a href=\"https://phish.example\">" not in out
         assert "&lt;/a&gt;" in out
-
-    def test_booby_trapped_rss_title_in_sources(self):
-        out = _render_sources([{"url": "https://ok.example/a", "source": "Blog",
-                                "title": '</a><a href="https://phish.example">x', "score": 8}])
-        assert 'href="https://phish.example"' not in out
-        assert "&lt;/a&gt;" in out
-
-    def test_non_http_url_is_not_a_link(self):
-        out = _render_sources([{"url": "javascript:alert(1)", "source": "x",
-                                "title": "t", "score": 5}])
-        assert "javascript:" not in out
 
     def test_log_and_errors_are_escaped(self):
         out = _render_run_log([{"node": "collect", "icon": "📡", "summary": "<b>x</b>",

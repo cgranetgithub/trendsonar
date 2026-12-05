@@ -43,41 +43,13 @@ CHROME_EN = {
     "footer": "Profile {profile} · written by {model}",
     "footer_plain": "Profile {profile}",
     "subject": "{name} Watch — {date}",
-    # Sources list and run log (synthesize._render_sources, _render_run_log)
-    "sources_title": "📚 SOURCES ({n} articles)",
+    # Sources list and run log (synthesize._render_run_log)
     "log_title": "📋 EXECUTION REPORT",
     "log_node": "Node",
     "log_summary": "Summary",
     "log_duration": "Duration",
     "log_total": "Total",
     "log_errors": "⚠️ Errors:",
-    # The dossier under the letter (trend_digest, since 2026-12-03)
-    "background_label": "background",
-    "dossier_title": "📒 BEHIND THIS LETTER",
-    "dossier_intro": "For whoever wants to check: what each claim rests on, how sure it is, "
-                     "and what was set aside.",
-    # The count box (in the dossier) and the degraded digests (trend_digest)
-    "count_box": "**What the counting detected this week** _(independent sources per week, "
-                 "press releases excluded, over {weeks} weeks)_",
-    "count_spike": "{observed} sources this week, ≈{expected} expected",
-    "count_rise": "{recent} of sources over 4 weeks, against {before} before",
-    "count_nothing": "no subject clearly gained independent sources",
-    "no_corpus": "## Nothing salient this week\n\nNo article read in full over the last "
-                 "two weeks: no material for a digest.",
-    "failed_all": "## ⚠️ Digest not written\n\nAn error stopped the writing: `{error}`. "
-                  "The articles stay in the database and come back on the next run.",
-    # Grounding box (grounding.render_grounding)
-    "gr_title": "⚠️ INSUFFICIENTLY SUPPORTED CLAIMS",
-    "gr_intro": "{n} passage(s) present a trend without the required number of independent "
-                "sources.",
-    "gr_intro_of": "{n} passage(s) out of {total} trend claim(s) present a trend without the "
-                   "required number of independent sources.",
-    "gr_all_flagged": "No trend claim in this digest is properly supported.",
-    "gr_check": "Check the articles before relying on it.",
-    "gr_count": "{n} independent source(s) out of the {required} required — {sources}",
-    "gr_no_source": "no source cited",
-    "gr_note": "Deterministic count of the distinct sources cited per section (from one "
-               "heading to the next). Two articles from the same outlet count as one source.",
     # Figures box (grounding.render_figures)
     "fig_title": "⚠️ FIGURES MISSING FROM THE CITED ARTICLES",
     "fig_intro": "{n} passage(s) write a figure that none of the cited articles contains. "
@@ -163,10 +135,11 @@ CHROME_EN = {
     "sev_high": "high",
     "sev_medium": "medium",
     "sev_low": "low",
-    "stage_sources": "Sources",
-    "stage_filter": "Filter",
-    "stage_selection": "Selection",
-    "stage_brief": "Brief",
+    "stage_collect": "Collect",
+    "stage_clean": "Clean",
+    "stage_analysis": "Analysis",
+    "stage_similarity": "Similarity",
+    "stage_material": "Material",
     "stage_instructions": "Instructions",
     "stage_local_model": "Local model",
     "stage_checks": "Checks",
@@ -267,37 +240,12 @@ CHROME_FR = {
     "footer": "Profil {profile} · rédigé par {model}",
     "footer_plain": "Profil {profile}",
     "subject": "Veille {name} — {date}",
-    "sources_title": "📚 SOURCES ({n} articles)",
     "log_title": "📋 RAPPORT D'EXÉCUTION",
     "log_node": "Étape",
     "log_summary": "Résumé",
     "log_duration": "Durée",
     "log_total": "Total",
     "log_errors": "⚠️ Erreurs :",
-    "background_label": "contexte",
-    "dossier_title": "📒 LES COULISSES DE CETTE LETTRE",
-    "dossier_intro": "Pour qui veut vérifier : sur quoi repose chaque affirmation, avec quel "
-                     "degré de confiance, et ce qui a été écarté.",
-    "count_box": "**Ce que le comptage a détecté cette semaine** _(sources indépendantes par "
-                 "semaine, communiqués exclus, sur {weeks} semaines)_",
-    "count_spike": "{observed} sources cette semaine, ≈{expected} attendues",
-    "count_rise": "{recent} des sources sur 4 semaines, contre {before} avant",
-    "count_nothing": "aucun sujet n'a nettement gagné de sources indépendantes",
-    "no_corpus": "## Rien de saillant cette semaine\n\nAucun article lu en entier sur "
-                 "les deux dernières semaines : pas de matière pour un digest.",
-    "failed_all": "## ⚠️ Digest non rédigé\n\nUne erreur a empêché l'écriture : `{error}`. "
-                  "Les articles restent en base, ils seront repris au prochain run.",
-    "gr_title": "⚠️ AFFIRMATIONS INSUFFISAMMENT ÉTAYÉES",
-    "gr_intro": "{n} passage(s) présentent une tendance sans le nombre requis de sources "
-                "indépendantes.",
-    "gr_intro_of": "{n} passage(s) sur {total} affirmation(s) de tendance présentent une "
-                   "tendance sans le nombre requis de sources indépendantes.",
-    "gr_all_flagged": "Aucune affirmation de tendance de ce digest n'est correctement étayée.",
-    "gr_check": "Vérifie les articles avant de t'y fier.",
-    "gr_count": "{n} source(s) indépendante(s) sur les {required} requises — {sources}",
-    "gr_no_source": "aucune source citée",
-    "gr_note": "Décompte déterministe des sources distinctes citées par section (d'un titre "
-               "au suivant). Deux articles du même média comptent pour une seule source.",
     "fig_title": "⚠️ CHIFFRES ABSENTS DES ARTICLES CITÉS",
     "fig_intro": "{n} passage(s) écrivent un chiffre qu'aucun des articles cités ne "
                  "contient. À vérifier avant de le reprendre.",
@@ -379,10 +327,11 @@ CHROME_FR = {
     "sev_high": "élevée",
     "sev_medium": "moyenne",
     "sev_low": "faible",
-    "stage_sources": "Sources",
-    "stage_filter": "Filtre",
-    "stage_selection": "Sélection",
-    "stage_brief": "Résumé",
+    "stage_collect": "Collecte",
+    "stage_clean": "Nettoyage",
+    "stage_analysis": "Analyse",
+    "stage_similarity": "Similarité",
+    "stage_material": "Matière",
     "stage_instructions": "Consignes",
     "stage_local_model": "Modèle local",
     "stage_checks": "Vérifications",
