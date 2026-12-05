@@ -215,28 +215,6 @@ def test_a_seed_that_fails_halfway_leaves_no_target(tmp_path, monkeypatch):
     assert not target.exists() and not list(tmp_path.glob("*.seeding-*"))
 
 
-def test_unscored_rows_never_reach_the_writer(tmp_path):
-    """Rows of a seeded Claude database that the backfill did not score stay out."""
-    from trendsonar.nodes.filter import _init_corpus_db
-    from trendsonar.nodes import synthesize as syn
-    from trendsonar.nodes import trend_digest as td
-    db = tmp_path / "p.db"
-    _init_corpus_db(db)
-    from trendsonar.nodes.fulltext import init_fulltext_columns
-    init_fulltext_columns(db)
-    with llm.sqlite3.connect(db) as c:
-        for i, score in (("a", 8.0), ("b", None)):
-            c.execute("INSERT INTO articles_corpus (id, url, title, source, summary, published, "
-                      "score, collected_at, full_text, fetch_status) VALUES "
-                      "(?, ?, 'T', ?, 's', date('now'), ?, datetime('now'), ?, 'ok')",
-                      (i, f"https://x/{i}", f"S{i}", score, "word " * 400))
-    td.init_summary_column(db)
-    corpus = list(td._load_rows(db, 1500).values())
-    assert [a["id"] for a in corpus] == ["a"]
-    # and the formatter itself no longer crashes on a missing score
-    assert "Score: ?" in syn._format_articles([{**corpus[0], "score": None}])
-
-
 def test_ollama_keeps_the_profile_data():
     from trendsonar.paths import Paths
     paths = Paths("c", "d")
@@ -323,19 +301,3 @@ def test_no_collect_skips_every_feed(monkeypatch, tmp_path):
     # The report says so, and the window is still set (the week comes from the database)
     assert out["collect_report"]["no_collect"] is True
     assert out["window"] == {"start": "2026-11-28", "end": "2026-12-05"}
-
-
-def test_a_refused_article_does_not_stop_the_filter():
-    """A refusal on one article leaves it unscored; scoring of the others goes on."""
-    from trendsonar.nodes import filter as flt
-
-    class Refuses:
-        def invoke(self, messages):
-            raise llm.ClaudeAnswerError("refusal")
-    assert flt._invoke(Refuses(), "x").content == ""
-
-    class Down:
-        def invoke(self, messages):
-            raise RuntimeError("usage limit reached")
-    with pytest.raises(flt.LLMUnavailableError):
-        flt._invoke(Down(), "x")

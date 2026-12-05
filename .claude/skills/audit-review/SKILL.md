@@ -54,11 +54,11 @@ of `CLAUDE.md` first — most rules have a dated incident behind them.
 
 | Symptom | Where to look |
 |---|---|
-| Trend on too few sources, generalization | the synthesis prompt (`SYNTHESIS` in `src/trendsonar/reader.py`), the counted signals (`src/trendsonar/trends.py`), `_continuity_block` in `src/trendsonar/nodes/synthesize.py`, `src/trendsonar/nodes/grounding.py` (did the check flag it? if not, why?) |
-| Figure or fact not in the cited article | `check_figures` in grounding, the article summaries (`SUMMARY_PROMPT` and the figure check in `src/trendsonar/nodes/trend_digest.py`), the rigor rules of `_continuity_block` |
-| Corpus not representative, topics missed | the profile's `sources.yaml` and `search_queries`, the reader brief (`reader.yaml`: signals, noise, threshold) and how `reader.py` turns it into filter criteria, the article choice of `select_articles` in `trend_digest.py` |
-| One source dominates | `select_articles` in `trend_digest.py` (one per outlet before any second), the feeds' `max_articles_per_source` |
-| Biased or sensational angle | the reader brief's `tone`, the doctrine and forbidden moves of `SYNTHESIS` in `reader.py` |
+| Trend on too few sources, generalization | the writer's prompt (`DIGEST_PROMPT` in `src/trendsonar/nodes/digest.py`), the counting of trends (`src/trendsonar/similarity.py`, `src/trendsonar/nodes/similar.py`) |
+| Figure or fact not in the cited article | `check_figures` in grounding, the per-article analysis (`src/trendsonar/analysis.py`: summary, theses, verified quotes), the rigor rules of `DIGEST_PROMPT` |
+| Corpus not representative, topics missed | the profile's `sources.yaml` and `search_queries`, the reader brief (`reader.yaml`: signals, noise, focus), the article choice of `trend_articles` in `src/trendsonar/nodes/digest.py` |
+| One source dominates | the site counting of `src/trendsonar/similarity.py`, the feeds' `max_articles_per_source` |
+| Biased or sensational angle | the reader brief's `tone`, the doctrine and forbidden moves of `DIGEST_PROMPT` in `src/trendsonar/nodes/digest.py` |
 
 A defect the deterministic checks could have caught is worth more than a prompt rule: a
 check counts, a prompt asks. Prefer a check when one is possible, and remember the grounding

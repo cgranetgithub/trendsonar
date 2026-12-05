@@ -551,12 +551,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Interview that writes a profile's reader brief (reader.yaml)")
     configure_p.add_argument("--profile", default=None,
                              help="Refine this profile's brief (default: create a new profile)")
-    only = configure_p.add_mutually_exclusive_group()   # one step alone, never both
-    only.add_argument("--sources", action="store_true",
-                      help="Only propose sources for an existing profile (--profile)")
-    only.add_argument("--validate", action="store_true",
-                      help="Only check an existing profile's brief on real articles of its "
-                           "sources (--profile)")
+    configure_p.add_argument("--sources", action="store_true",
+                             help="Only propose sources for an existing profile (--profile)")
     configure_p.add_argument("--llm", default=None, help=llm_help)
 
     backfill_p = sub.add_parser(
@@ -599,7 +595,7 @@ def main(argv: list[str] | None = None):
     if args.command == "configure":
         from trendsonar.configure import configure
         sys.exit(configure(paths, profile_name=args.profile, llm_spec=args.llm,
-                           sources_only=args.sources, validate_only=args.validate))
+                           sources_only=args.sources))
     if args.command == "backfill":
         sys.exit(backfill(args.profile, paths, llm=args.llm, limit=args.limit))
     if args.command == "run":

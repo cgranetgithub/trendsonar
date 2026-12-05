@@ -1,11 +1,9 @@
 ollama:
   base_url: "http://localhost:11434"
-  model_filter: "qwen3.8:27b"      # assesses each article alone: score + themes (filter node).
-                                   # The 9B (qwen3.5:9b) is 2x faster but its scores were
-                                   # unstable and lenient (measured 2026-12-01)
-  model_embed: "bge-m3"            # shortlists the existing themes shown to the filter
-                                   # (optional: without it, shortlist by usage)
-  model_synthesize: "qwen3.8:27b"  # writing the final digest (trend_digest node)
+  model_filter: "qwen3.8:27b"      # per-article analysis and the similarity judge (analyse,
+                                   # similar nodes), one call at a time
+  model_embed: "bge-m3"            # one vector per thesis (analyse, similar nodes)
+  model_synthesize: "qwen3.8:27b"  # writing the digest (digest node)
                                    # Chosen on 06/09/2026: Artificial Analysis
                                    # intelligence index 41.4 versus 29.0
                                    # for qwen3.6:27b, at equal size. Measured at 32K
@@ -20,7 +18,7 @@ ollama:
 # Which model answers the pipeline's LLM calls (trendsonar/llm.py). Per run:
 # `trendsonar run --llm ollama | claude | claude:<model>`.
 #   ollama       — the local models above (default).
-#   claude_code  — ONE Claude model for every call (filter, briefs, summaries, writing),
+#   claude_code  — ONE Claude model for every call (analysis, similarity, writing),
 #                  through headless Claude Code (`claude -p`) logged in with your own
 #                  Claude subscription: nothing billed per call, it counts against the
 #                  plan's usage limits. The embeddings (model_embed) stay on Ollama.
@@ -49,10 +47,9 @@ delivery:
 
 pipeline:
   max_articles_per_source: 8     # cap per source — keeps a prolific source from monopolizing the digest
-  max_articles_for_synthesis: 50 # cap on the articles of one run passed on after the filter (all are kept in the corpus)
 
   # Minimum length of an article, in characters of cleaned text. Every new article is read
-  # in full BEFORE the filter, which scores the text, not the title and RSS summary. A text
+  # in full (clean step) and analysed on its text, not the title and RSS summary. A text
   # shorter than this is a news brief, a micro-post or a short release note — not an article
   # of substance — and never enters the corpus. Same threshold for every source.
   # Measured on 2026-11-30: median article 5,200 characters; 72-81% of articles reach 1,500.
@@ -94,8 +91,8 @@ similarity:
 #
 # What this sends off the server: the digest; the titles, sources, briefs and full text
 # (capped at 8,000 characters per article) of the corpus, all already public; and the
-# synthesis instructions as sent — profile prompt, rigor rules, headings of the previous
-# digests and, for local-ai, the inventory of the machine's Ollama models.
+# writer's instructions as sent (rigor rules and, with the machine_inventory feature, the
+# inventory of the machine's Ollama models).
 audit:
   enabled: false
   backend: "claude_cli"     # claude_cli (subscription) | api (Console billing)
@@ -119,7 +116,7 @@ audit:
 #
 # RSS feeds are a fixed list: they cannot tell whether a topic is seen ELSEWHERE.
 # A few queries per profile (`search_queries` in sources.yaml) add articles
-# from other outlets, which then go through the whole pipeline (dedup, filter score, corpus).
+# from other outlets, which then go through the whole pipeline (clean, analyse, similar).
 # The goal is diversity of independent sources, not freshness.
 #
 # Prerequisite: the deploy/searxng/ instance running (see its README). Instance missing
@@ -168,19 +165,6 @@ search:
     - "globenewswire."
     - "einpresswire."
     - "accessnewswire."
-
-# Background of the letter's subjects (trendsonar/context.py): for each subject the letter is
-# likely to develop, the filter model writes a few background queries, SearXNG finds pages
-# (category "general", no time range), they are read in full and turned into notes the
-# writer may cite for CONTEXT — never as evidence of a trend. Works only with search
-# enabled above. A subject's documents are reused for refresh_days.
-context:
-  enabled: true
-  max_subjects: 3           # the strongest signals (plus the fact of the week on a weak week)
-  queries_per_subject: 2
-  results_per_query: 5      # results looked at per query
-  docs_per_subject: 3       # background documents kept per subject, at most
-  refresh_days: 28          # a recurring subject searches again after this many days
 
 digest:
   # Language the digest is written in — the only user-facing language setting. Code,

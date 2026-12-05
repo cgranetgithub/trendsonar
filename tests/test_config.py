@@ -16,7 +16,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 SETTINGS = {
     "ollama": {"base_url": "http://localhost:11434", "model_filter": "f", "model_synthesize": "s"},
-    "pipeline": {"max_articles_per_source": 8, "max_articles_for_synthesis": 50},
+    "pipeline": {"max_articles_per_source": 8},
     "delivery": {"method": "file"},
 }
 SOURCES = {"feeds": [{"name": "Feed", "url": "https://example.org/rss"}]}
@@ -114,7 +114,7 @@ class TestInvalid:
     def test_all_problems_reported_at_once(self, tmp_path):
         settings = {"ollama": {}, "pipeline": {}, "delivery": {"method": "file"}}
         problems = _problems(_home(tmp_path, settings=settings, profile={"features": ["x"]}))
-        assert len(problems) >= 6
+        assert len(problems) >= 5
 
     def test_invalid_yaml(self, tmp_path):
         paths = _home(tmp_path)
@@ -128,7 +128,21 @@ class TestFeatures:
         profile = load_profile("p", _home(tmp_path, profile={"features": ["accounts",
                                                                           "model_rankings"]}))
         warnings = feature_warnings(profile)
-        assert len(warnings) == 1 and "accounts.yaml" in warnings[0]
+        assert len([w for w in warnings if "accounts.yaml" in w]) == 1
+
+    def test_the_retired_model_rankings_feature_loads_with_a_warning(self, tmp_path):
+        """A v1 profile still declaring `model_rankings` must load (never a ConfigError)."""
+        profile = load_profile("p", _home(tmp_path, profile={"features": ["model_rankings",
+                                                                          "machine_inventory"]}))
+        warnings = feature_warnings(profile)
+        assert len(warnings) == 1 and "model_rankings is no longer used (v2)" in warnings[0]
+
+    def test_old_settings_keys_of_v1_are_tolerated(self, tmp_path):
+        """`pipeline.max_articles_for_synthesis` and `context:` are no longer read or needed."""
+        settings = {**SETTINGS, "pipeline": {**SETTINGS["pipeline"],
+                                             "max_articles_for_synthesis": 50},
+                    "context": {"enabled": True, "max_subjects": 3}}
+        assert load_profile("p", _home(tmp_path, settings=settings))["name"] == "p"
 
     def test_graph_follows_features_not_profile_names(self, tmp_path):
         """A profile named after no built-in profile gets the nodes it declares."""
@@ -259,43 +273,3 @@ class TestReaderBrief:
         paths = _home(tmp_path)
         (paths.profile_dir("p") / "reader.yaml").write_text("- a list\n")
         assert any("must be a mapping of the reader brief keys" in p for p in _problems(paths))
-
-
-class TestFamilies:
-    """families.yaml is optional; when present it must be a usable list (2026-12-01)."""
-
-    def test_absent_is_none(self, tmp_path):
-        assert load_profile("p", _home(tmp_path))["families"] is None
-
-    def test_loaded_and_trimmed(self, tmp_path):
-        paths = _home(tmp_path)
-        (paths.profile_dir("p") / "families.yaml").write_text(yaml.safe_dump(
-            {"families": [{"label": " Agent governance ", "description": "d"},
-                          {"label": "EU funding"}]}))
-        assert load_profile("p", paths)["families"] == [
-            {"label": "Agent governance", "description": "d"},
-            {"label": "EU funding", "description": ""}]
-
-    def test_invalid_file_disables_families_without_failing(self, tmp_path):
-        """An optional file must never cancel a digest: warning, families off."""
-        paths = _home(tmp_path)
-        (paths.profile_dir("p") / "families.yaml").write_text(yaml.safe_dump(
-            {"families": [{"label": "A"}, {"label": "a"}, {"description": "no label"},
-                          {"label": "B", "description": 3}]}))
-        profile = load_profile("p", paths)
-        assert profile["families"] is None
-        warnings = " ".join(feature_warnings(profile))
-        assert "listed twice" in warnings and "family #3 needs" in warnings
-        assert "`description` must be a string" in warnings and "families disabled" in warnings
-
-    def test_empty_list_disabled(self, tmp_path):
-        paths = _home(tmp_path)
-        (paths.profile_dir("p") / "families.yaml").write_text("families: []\n")
-        profile = load_profile("p", paths)
-        assert profile["families"] is None
-        assert any("non-empty list" in w for w in feature_warnings(profile))
-
-    def test_broken_yaml_disabled(self, tmp_path):
-        paths = _home(tmp_path)
-        (paths.profile_dir("p") / "families.yaml").write_text("families: [unclosed\n")
-        assert load_profile("p", paths)["families"] is None

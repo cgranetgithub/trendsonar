@@ -61,13 +61,12 @@ def test_dry_run_sends_nothing(monkeypatch, tmp_path):
     assert not (tmp_path / "data" / "db" / "business.db").exists()
 
 
-def test_dry_run_archive_always_set_apart(monkeypatch, tmp_path):
-    from trendsonar.nodes.synthesize import _report_path
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("TRENDSONAR_HOME", str(tmp_path))
-    p = _report_path("2026-10-07", "business", ".md", force=True, dry_run=True)
-    assert "-force-" in p.name
-    assert _report_path("2026-10-07", "business", ".md", force=True).name == "2026-10-07.md"
+def test_dry_run_archive_always_set_apart(tmp_path):
+    from trendsonar.nodes.send import archive_paths
+    email, report = archive_paths("2026-10-07", tmp_path, force=True, dry_run=True)
+    assert "-force-" in email.name and email.stem == report.stem.removesuffix("-report")
+    assert archive_paths("2026-10-07", tmp_path, force=True, dry_run=False)[0].name == \
+        "2026-10-07.html"
 
 
 # ── Send retries (src/trendsonar/nodes/send.py, _deliver) ─────────────────────────────────

@@ -225,32 +225,6 @@ MESSAGES_EN = {
     "sources_unreadable": "{path} cannot be read ({error}). Fix it by hand; nothing was "
                           "changed.",
     "sources_queries": "Search queries written (used when search is on): {queries}",
-    "validate_offer": "Check the description on real articles of these sources now? It "
-                      "takes a few minutes. [Y/n]",
-    "validate_intro": "I fetch the latest articles of your sources, read them in full and "
-                      "score them with the filter, as a weekly run would. Nothing is "
-                      "recorded.",
-    "validate_feeds_failed": "Unreachable feeds: {names}.",
-    "validate_read": "{read} articles read in full out of {total}.",
-    "validate_too_few": "Too few articles read in full to judge the filter; try again once "
-                        "the sources have published more.",
-    "validate_unscored": "{count} articles got no usable score from the model.",
-    "validate_no_scores": "Too few articles were scored to judge the filter: the description "
-                          "was not checked.",
-    "validate_scoring": "Scoring {count} articles…",
-    "validate_kept": "The filter would KEEP {count} of {total} (score ≥ {threshold}). A "
-                     "sample:",
-    "validate_unwanted": "Numbers of the ones you would NOT want (Enter: all fine):",
-    "validate_low": "Few articles pass: most of what these sources publish is outside your "
-                    "subject. That costs nothing in the digest, but more specific sources "
-                    "would give the trends more material.",
-    "validate_rejected": "It would REJECT these (score < {threshold}):",
-    "validate_wanted": "Numbers of the ones you WOULD want (Enter: none):",
-    "validate_agree": "The filter decides as you would: the description holds.",
-    "validate_why": "In one sentence, what makes it wrong for you? (Enter to skip)",
-    "validate_recheck": "The disputed articles, scored again with the new description:",
-    "validate_result": "{right} of {total} now decided as you wanted.",
-    "validate_no_feeds": "This profile has no feed yet: add sources first (--sources).",
     "next_sources": "Next step: the sources. Add the RSS feeds of this watch to {path} "
                     "(see docs/writing-a-profile.md), then run `trendsonar check --profile "
                     "{name}`.",
@@ -322,33 +296,6 @@ MESSAGES_FR = {
                           "été modifié.",
     "sources_queries": "Requêtes de recherche écrites (utilisées si la recherche est "
                        "active) : {queries}",
-    "validate_offer": "Vérifier la description sur de vrais articles de ces sources "
-                      "maintenant ? Ça prend quelques minutes. [O/n]",
-    "validate_intro": "Je récupère les derniers articles de tes sources, je les lis en entier "
-                      "et je les note avec le filtre, comme le ferait une exécution "
-                      "hebdomadaire. Rien n'est enregistré.",
-    "validate_feeds_failed": "Flux injoignables : {names}.",
-    "validate_read": "{read} articles lus en entier sur {total}.",
-    "validate_too_few": "Trop peu d'articles lus en entier pour juger le filtre ; réessaie "
-                        "quand les sources auront publié davantage.",
-    "validate_unscored": "{count} articles n'ont pas reçu de note exploitable du modèle.",
-    "validate_no_scores": "Trop peu d'articles notés pour juger le filtre : la description "
-                          "n'a pas été vérifiée.",
-    "validate_scoring": "Notation de {count} articles…",
-    "validate_kept": "Le filtre GARDERAIT {count} articles sur {total} (note ≥ {threshold}). "
-                     "Un échantillon :",
-    "validate_unwanted": "Numéros de ceux que tu ne voudrais PAS (Entrée : tout va bien) :",
-    "validate_low": "Peu d'articles passent : l'essentiel de ce que publient ces sources est "
-                    "hors de ton sujet. Le digest n'en souffre pas, mais des sources plus "
-                    "spécialisées donneraient plus de matière aux tendances.",
-    "validate_rejected": "Il ÉCARTERAIT ceux-ci (note < {threshold}) :",
-    "validate_wanted": "Numéros de ceux que tu VOUDRAIS (Entrée : aucun) :",
-    "validate_agree": "Le filtre décide comme toi : la description tient.",
-    "validate_why": "En une phrase, qu'est-ce qui ne va pas pour toi ? (Entrée pour passer)",
-    "validate_recheck": "Les articles contestés, notés à nouveau avec la nouvelle description :",
-    "validate_result": "{right} sur {total} désormais décidés comme tu le voulais.",
-    "validate_no_feeds": "Ce profil n'a pas encore de flux : ajoute d'abord des sources "
-                         "(--sources).",
     "next_sources": "Étape suivante : les sources. Ajoute les flux RSS de cette veille dans "
                     "{path} (voir docs/writing-a-profile.md), puis lance `trendsonar check "
                     "--profile {name}`.",
@@ -815,18 +762,15 @@ def write_profile(profile_dir: Path, draft: dict, language: str,
 
 
 def configure(paths: Paths, profile_name: str | None = None, llm_spec: str | None = None,
-              io=None, llm=None, sources_only: bool = False, checker=None,
-              validate_only: bool = False, filter_llm=None, hooks: dict | None = None) -> int:
+              io=None, llm=None, sources_only: bool = False, checker=None) -> int:
     """
     `trendsonar configure`. Exit code 0 when a profile was saved (with `--sources`: when
-    the profile has a sources.yaml; with `--validate`: when the check ran), 1 otherwise.
-    `checker`, `filter_llm` and `hooks` (validate.validate_brief's fetch/read) are for tests.
+    the profile has a sources.yaml), 1 otherwise. `checker` (the sources step's feed check)
+    is for tests.
     """
     io = io or ConsoleIO()
-    steps = {"checker": checker, "filter_llm": filter_llm, "hooks": hooks or {}}
     try:
-        return _configure(paths, profile_name, llm_spec, io, llm, sources_only, steps,
-                          validate_only)
+        return _configure(paths, profile_name, llm_spec, io, llm, sources_only, checker)
     except (EOFError, KeyboardInterrupt):
         io.say("")
         io.say("Cancelled — nothing was saved.")
@@ -834,10 +778,7 @@ def configure(paths: Paths, profile_name: str | None = None, llm_spec: str | Non
 
 
 def _configure(paths: Paths, profile_name: str | None, llm_spec: str | None, io, llm,
-               sources_only: bool = False, steps: dict | None = None,
-               validate_only: bool = False) -> int:
-    steps = steps or {}
-    checker = steps.get("checker")
+               sources_only: bool = False, checker=None) -> int:
     try:
         settings = _read_settings(paths)
         if llm_spec:
@@ -875,9 +816,9 @@ def _configure(paths: Paths, profile_name: str | None, llm_spec: str | None, io,
             if not isinstance(existing, dict):
                 existing = None
 
-    # `--sources` and `--validate` work from the saved brief: it must be one the pipeline
+    # `--sources` works from the saved brief: it must be one the pipeline
     # accepts (a hand-edited reader.yaml without `signals` crashed after the downloads)
-    if (sources_only or validate_only) and existing:
+    if sources_only and existing:
         problems = validate_reader(existing, paths.profile_dir(profile_name) / READER_FILE)
         if problems:
             for problem in problems:
@@ -893,17 +834,6 @@ def _configure(paths: Paths, profile_name: str | None, llm_spec: str | None, io,
         _sources_step(llm, io, msgs, existing, language, settings,
                       paths.profile_dir(profile_name), checker)
         return _next_steps(io, msgs, paths.profile_dir(profile_name), profile_name)
-
-    # `--validate`: straight to the check on real articles
-    if validate_only:
-        if not existing:
-            io.say(f"❌ --validate needs an existing profile with a {READER_FILE} "
-                   f"(--profile NAME)")
-            return 1
-        code = _validate_step(llm, io, msgs, existing, language, settings,
-                              paths.profile_dir(profile_name), steps, first_write=True)
-        _next_steps(io, msgs, paths.profile_dir(profile_name), profile_name)
-        return code
 
     interview = Interview(llm=llm, io=io, language=language, msgs=msgs)
     try:
@@ -943,34 +873,15 @@ def _configure(paths: Paths, profile_name: str | None, llm_spec: str | None, io,
 
     # 4. The sources: proposed for a new profile, offered for one that has some already
     # The brief is saved from here on: an interruption must not say "nothing was saved"
-    # 5. Then the check on real articles, when there are feeds to read
     has_sources = (profile_dir / "sources.yaml").is_file()
     try:
         if not has_sources or is_yes(io.ask(msgs["sources_add"]), msgs):
             _sources_step(llm, io, msgs, clean_brief(draft), language, settings, profile_dir,
                           checker)
-        if _feeds(profile_dir) and _yes_by_default(io.ask(msgs["validate_offer"]), msgs):
-            _validate_step(llm, io, msgs, brief_of(draft), language, settings, profile_dir,
-                           steps, first_write=False)
     except (EOFError, KeyboardInterrupt):
         io.say("")
     _next_steps(io, msgs, profile_dir, profile_name)
     return 0
-
-
-def _yes_by_default(answer: str, msgs: dict) -> bool:
-    """An answer to a [Y/n] question: Enter means yes."""
-    return not answer.strip() or is_yes(answer, msgs)
-
-
-def _feeds(profile_dir: Path) -> list:
-    """The profile's usable feeds, [] when it has no readable sources.yaml."""
-    from trendsonar.sources import load_sources
-    try:
-        return [f for f in load_sources(profile_dir / "sources.yaml").get("feeds") or []
-                if isinstance(f, dict) and f.get("url") and f.get("name")]
-    except ValueError:
-        return []
 
 
 def _next_steps(io, msgs, profile_dir: Path, profile_name: str) -> int:
@@ -989,63 +900,3 @@ def _sources_step(llm, io, msgs, brief, language, settings, profile_dir, checker
     choose_sources(llm, io, msgs, brief, language_name(language), profile_dir,
                    min_sources=min_sources, checker=checker or check_all,
                    search_cfg=settings.get("search") if checker is None else None)
-
-
-def _validate_step(llm, io, msgs, brief, language, settings, profile_dir: Path,
-                   steps: dict, first_write: bool) -> int:
-    """
-    The brief checked on real articles (trendsonar/validate.py). On disagreement, one more
-    interview round rewrites the brief, which is saved, and the disputed articles are scored
-    again with it. Returns 1 when the check could not start (no feed, unreadable sources,
-    model unreachable), 0 otherwise. `first_write` is False when this session already
-    wrote reader.yaml: its .bak must stay the brief from before the session.
-    """
-    from trendsonar.sources import load_sources
-    from trendsonar.nodes.filter import LLMUnavailableError, make_filter_llm
-    from trendsonar.nodes.fulltext import min_article_chars
-    from trendsonar.validate import recheck, validate_brief
-    try:
-        load_sources(profile_dir / "sources.yaml")
-    except ValueError as e:
-        io.say(msgs["sources_unreadable"].format(path=profile_dir / "sources.yaml", error=e))
-        return 1
-    feeds = _feeds(profile_dir)
-    if not feeds:
-        io.say(msgs["validate_no_feeds"])
-        return 1
-    filter_llm = steps.get("filter_llm") or make_filter_llm(settings)
-    try:
-        outcome = validate_brief(filter_llm, io, msgs, brief, feeds,
-                                 min_article_chars(settings.get("pipeline") or {}),
-                                 **steps.get("hooks", {}))
-    except LLMUnavailableError as e:
-        io.say(msgs["model_error"].format(error=str(e)[:120]))
-        return 1
-    if outcome is None:
-        return 0
-    interview = Interview(llm=llm, io=io, language=language, msgs=msgs)
-    try:
-        draft = interview.run(existing=brief, profile_name=profile_dir.name, extra_turns=[
-            ("Disagreements of the reader with the filter, on real articles of their "
-             "sources", outcome["turn"])])
-    except RuntimeError as e:
-        io.say(f"❌ {e}")
-        return 1
-    if draft is None:
-        return 0                     # the user kept the brief as it was
-    try:
-        written = write_profile(profile_dir, draft, language, None, backup=first_write)
-    except (OSError, ValueError) as e:
-        io.say(f"❌ {e}")
-        return 1
-    for path in written:
-        io.say(msgs["saved"].format(path=path))
-    # the brief is saved: an interruption of the recheck (~3 s an article) must not reach
-    # configure(), which would say "nothing was saved"
-    try:
-        recheck(filter_llm, io, msgs, brief_of(draft), outcome["disputed"])
-    except LLMUnavailableError as e:
-        io.say(msgs["model_error"].format(error=str(e)[:120]))
-    except (EOFError, KeyboardInterrupt):
-        io.say("")
-    return 0
