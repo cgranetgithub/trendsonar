@@ -374,8 +374,6 @@ def make_accounts_node(profile: dict):
 
     def accounts_node(state: dict) -> dict:
         t0 = time.monotonic()
-        from trendsonar.nodes.synthesize import AUDIT_SLOT
-
         errors = list(state.get("errors", []))
         run_log = list(state.get("run_log", []))
 
@@ -408,15 +406,15 @@ def make_accounts_node(profile: dict):
                 }],
             }
 
-        html = state.get("digest_html", "")
-        if section:
-            html = html.replace(AUDIT_SLOT, section + AUDIT_SLOT)
+        # The box is placed in the email by report.render_email (v2: the email is
+        # rendered from the state just before `send`)
+        html = section or ""
 
         n_accounts = len({s["account"] for s in signals})
         summary = (f"{len(signals)} signal(s) on {n_accounts} account(s)" if signals
                    else "no signal")
         return {
-            "digest_html": html,
+            "accounts_html": html,
             "run_log": run_log + [{
                 "node": "accounts", "icon": "📇",
                 "summary": (f"{summary} · {len(articles)} new articles examined, "

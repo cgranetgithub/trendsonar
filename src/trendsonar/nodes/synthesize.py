@@ -1,26 +1,20 @@
 """
-What every digest shares, whatever writes it: language, the memory of previous digests,
-the article formatting the writer reads, the machine inventory, the
-Markdown-to-HTML rendering of the email, and where reports are archived.
+What every digest shares, whatever writes it: the digest language, the machine inventory
+the writer reads, and the Markdown-to-HTML rendering of the email (also used by the alert
+emails of main.py and by report.py).
 
-Until 2026-12-03 this module also held the classic `synthesize` node (a 50-article selection
-spread over publication days, briefed by the `brief` node, written with the profile's own
-prompt). It was removed when the trend digest (nodes/trend_digest.py) became the only writing
-path and profiles stopped carrying prompts (trendsonar/reader.py). The module keeps its name
-because its helpers are imported across the package.
+v1 also held here the digest memory, the article formatting and the archive helpers; they
+went with the v1 writer (docs/v2-plan.md). The module keeps its name because its helpers
+are imported across the package.
 """
 
 import html
 import re
 
 import httpx
-from pathlib import Path
 
 from trendsonar.chrome import CHROME_EN, display_date, html_text
 from trendsonar.llm import backend as llm_backend, model_name as llm_model_name
-
-from trendsonar.paths import resolve
-from trendsonar.state import Article
 
 
 # Context window for the synthesis.
@@ -29,26 +23,6 @@ from trendsonar.state import Article
 # 131K KV cache = 131,072 × 144 KB = 18,432 MB → spills into RAM → 4 tok/s (measured).
 # The synthesis uses ~10K tokens at most (30 articles + thinking): 32K is plenty.
 NUM_CTX_SYNTHESIZE = 32_768  # default of settings.yaml > ollama.num_ctx_synthesize
-
-# Slot reserved for the audit node, inserted right under the digest body.
-# The existing sections (sources, log, stats) all anchor on `<div class="footer">` and
-# therefore pile up at the bottom of the page. The audit, however, must be read right
-# under the text it challenges: it needs its own insertion point.
-# It is an HTML comment — inert and invisible if nobody replaces it, which is the case
-# when the audit is disabled.
-AUDIT_SLOT = "<!--AUDIT_SLOT-->"
-
-# Second slot for the audit: its FULL report (per-criterion explanations, strengths,
-# defects, biases, diagnosis of the pipeline) is several screens long. Under the digest
-# goes a short summary (AUDIT_SLOT); the full report goes at the bottom of the email, right
-# before the run log — the maintainer's choice, 2026-11-27. Same contract: inert comment, removed
-# by `send` whatever happened upstream.
-AUDIT_REPORT_SLOT = "<!--AUDIT_REPORT_SLOT-->"
-
-# Third slot: inside the dossier under the letter (since 2026-12-03), where the grounding and
-# figure boxes go. The letter is what the reader reads and may publish; the checks belong
-# with the writer's own justification. Same contract: inert comment, removed by `send`.
-DOSSIER_SLOT = "<!--DOSSIER_SLOT-->"
 
 
 # ── Digest language ───────────────────────────────────────────────────────────
@@ -73,160 +47,6 @@ def digest_language(profile: dict) -> str:
             or (profile.get("settings", {}).get("digest") or {}).get("language")
             or "en")
     return LANGUAGE_NAMES.get(str(code).lower(), str(code))
-
-
-# ── Prompt & formatting helpers ────────────────────────────────────────────────
-
-# Service sections that are not trends: they are not recalled to the model.
-# Matched against the headings of FRENCH digests (the user's digest language), hence the
-# French words: this is data matched against digest text, not project text.
-_NOT_A_TREND = re.compile(r"écart|pour mémoire|à noter|à savoir|à retenir|en bref|brève|rien de saillant"
-                          # Same headings in an English digest (digest.language: en)
-                          r"|discarded|set aside|for the record|worth knowing|in brief|briefly"
-                          r"|nothing (?:notable|salient)",
-                          re.IGNORECASE)
-
-
-def _previous_trends(profile_name: str, run_date: str, n_digests: int = 4,
-                     reports_dir: Path | None = None) -> list[tuple[str, str]]:
-    """
-    Titles of the trends developed in the last n digests SENT for the profile.
-
-    Read from the Markdown archives (data/reports/{profile}/{date}.md), which are the exact
-    text produced by the model. --force runs (files "-force-HHMM") are ignored: they are
-    tests, not digests the user received. Only days BEFORE run_date count, so that a second
-    run on the same day does not cite itself.
-
-    Returns [(date, title), …], from the most recent to the oldest.
-    """
-    folder = reports_dir or resolve().reports(profile_name)
-    if not folder.is_dir():
-        return []
-    dated = sorted(
-        (f for f in folder.glob("*.md")
-         if "-force-" not in f.stem and f.stem < run_date),
-        key=lambda f: f.stem, reverse=True,
-    )[:n_digests]
-    trends = []
-    for f in dated:
-        try:
-            text = f.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        for line in text.splitlines():
-            if line.startswith("## ") and not _NOT_A_TREND.search(line):
-                trends.append((f.stem, line[3:].strip()))
-    return trends
-
-
-def _continuity_block(previous: list[tuple[str, str]]) -> str:
-    """
-    Block added at the end of ALL synthesis prompts (external evaluation of 2026-10-07).
-
-    1. Memory: without it, each digest rediscovered the same subject. Security put "the AI
-       agent" at the top five times in a row, with the same pieces and the same
-       implication, without ever saying "already reported"; general-ai and local-ai gave
-       two contradictory readings of the same corpus one day apart.
-    2. Rigor: the defects the evaluation demonstrated in every profile — aggregate of
-       heterogeneous facts under a "common thread", mechanism asserted without a source,
-       political reaction counted as evidence, title period taken from the text of an
-       article. And invented figures: on 2026-10-07, local-ai described "decision models
-       of 1 to 7 B" when the cited article announced Clef in 27B and 9B.
-
-    The language the digest is written in is set by the profile prompt (`{language}`);
-    this block is written in English like the rest of the project.
-    """
-    lines = ["", "", "---", "MEMORY OF PREVIOUS DIGESTS"]
-    if previous:
-        lines.append("Subjects developed in the latest letters sent for this profile:")
-        lines += [f"- {date}: {title}" for date, title in previous]
-        # Since 2026-12-03 every letter is written for a NEW reader (the maintainer: a letter
-        # must stand alone, to be published or reread later). Until then the memory said
-        # "do not develop it again, write 'Already reported on <date>' and only what is
-        # new" — every section of general-ai opened that way, for a reader who had read
-        # last week's issue.
-        lines.append(
-            "The reader of this letter may not have read them: NEVER write \"already "
-            "reported\" or refer to a previous issue in the letter. A subject that comes back "
-            "is told again in full, with its context, for a new reader; bring forward what is "
-            "new, and tell it from another angle rather than repeating the previous heading. "
-            "These past letters are NOT evidence: a subject is a trend because independent "
-            "ARTICLES below come back to it, never because a previous letter covered it. If "
-            "your reading of a subject changes, explain why in the dossier.")
-    else:
-        lines.append("No previous digest archived for this profile.")
-    lines += [
-        "",
-        "RIGOR RULES — they add to all the instructions above",
-        "- A trend is about ONE object. Do not aggregate heterogeneous facts under a "
-        "\"common thread\" or a \"pattern\": three different subjects make three "
-        "anecdotes, not one trend.",
-        "- \"Coordinated\", \"causal\", \"structural\", \"in reaction to\", "
-        "\"triggered by\" assert a mechanism. Use them only if a source establishes it; "
-        "otherwise write \"simultaneous\" or \"in the same period\".",
-        "- An appointment, a statement or a political reaction is a REACTION, not evidence "
-        "of the trend: do not count it among its sources.",
-        "- Several media outlets commenting on the same announcement count as ONE source.",
-        "- The period over which a subject came back (in the letter's prose or the dossier) "
-        "is read from the publication dates of the cited articles, never from the text of "
-        "an article.",
-        "- Every figure you write (model size, score, price, percentage, delay, date) must "
-        "appear in the article you cite. Otherwise, do not write it: an estimate of yours "
-        "presented as a fact is an error, even if it looks plausible.",
-        "- An article marked \"NOT read\" is known only by its summary: attribute to it no "
-        "fact or figure absent from that summary.",
-        "- Cite each article separately: [12][15], not [12, 15].",
-    ]
-    return "\n".join(lines)
-
-
-def _publication_day(article: dict) -> str:
-    """
-    The article's publication day (YYYY-MM-DD), falling back on its collection date when the
-    publication date is missing or unreadable — some RSS feeds provide none, and `collect`
-    then puts the current time.
-    """
-    pub = (article.get("published") or "")[:10]
-    if not (len(pub) == 10 and pub[4] == "-" and pub[:4].isdigit()):
-        pub = (article.get("collected_at") or "")[:10]
-    return pub
-
-
-def _format_articles(articles: list, start: int = 1) -> str:
-    """
-    Format the corpus as structured text for the LLM prompt.
-
-    The date shown is the PUBLICATION date, not the collection date. The prompt asks the
-    model to say over what period a trend is settling in; with the collection date it would
-    be unable to, since the pipeline runs once a week and almost all articles then carry the
-    same handful of dates. Publication spreads over several weeks and is the only axis on
-    which a pattern can be told from a coincidence.
-    """
-    parts = []
-    for i, a in enumerate(articles, start):
-        # Fall back on collected_at: some RSS feeds do not date their entries
-        date_str = _publication_day(a)
-        date_note = f" | Published: {date_str}" if date_str else ""
-        # The trend digest's summary of the full text (stored under `brief`); otherwise the
-        # feed summary, and the model is warned it knows nothing more.
-        if a.get("background"):
-            # a background document (trendsonar/context.py): context, never evidence
-            content = (f"Background notes for the subject \"{a.get('subject', '')}\" "
-                       f"(page read in full): {a['brief']}")
-        elif a.get("brief"):
-            content = f"Brief (article read in full): {a['brief']}"
-        else:
-            content = f"Feed summary (article NOT read): {(a.get('summary') or '')[:400]}"
-        parts.append(
-            f"[{i}] {a['title']}\n"
-            f"Source: {a['source']} | "
-            + ("BACKGROUND" if a.get("background") else
-               f"Score: {'?' if a.get('score') is None else format(a['score'], '.1f')}")
-            + f"{date_note}\n"
-            f"URL: {a['url']}\n"
-            f"{content}\n"
-        )
-    return "\n".join(parts)
 
 
 # ── Token & hardware stats ───────────────────────────────────────────────────
@@ -358,7 +178,6 @@ def _render_html(digest_md: str, run_date: str, article_count: int, profile_name
     <div class="meta">{shown_date} · {analyzed}</div>
   </div>
   {_md_to_html(digest_md)}
-  {AUDIT_SLOT}
   <div class="footer">{footer}</div>
 </body>
 </html>"""
@@ -501,53 +320,6 @@ def _parse_tables(text: str) -> str:
     return "\n".join(result)
 
 
-def _render_sources(articles: list[Article], t: dict | None = None) -> str:
-    """
-    Generate the HTML "Sources" section listing the numbered articles used by the LLM.
-    The LLM cites [1], [2]... in its text: this list resolves the references.
-    `t`: the chrome catalog (trendsonar/chrome.py), English by default.
-    """
-    if not articles:
-        return ""
-    t = t or CHROME_EN
-
-    li_s = "padding:3px 0;font-size:0.85em;color:#444;"
-    num_s = "color:#999;min-width:24px;display:inline-block;font-family:monospace;"
-    src_s = "color:#888;font-size:0.9em;"
-
-    items = []
-    for i, a in enumerate(articles, 1):
-        # Titles, sources and URLs come as-is from the RSS feeds and the web search:
-        # escaped, and only http(s) URLs become links (no javascript:).
-        url = a.get('url', '') or ''
-        title = html.escape(a.get('title', '') or '')
-        source = html.escape(a.get('source', '') or '')
-        score = a.get('score', 0) or 0
-        # a background page (context step) has no filter score: it is labelled instead
-        rating = (html.escape(t["background_label"]) if a.get("background")
-                  else f"{score:.1f}/10")
-        safe_url = html.escape(url, quote=True) if url.startswith(("http://", "https://")) else ""
-        link = (f'<a href="{safe_url}" style="color:#0f3460;text-decoration:none">{title}</a>'
-                if safe_url else title)
-        items.append(
-            f"<li style='{li_s}'>"
-            f"<span style='{num_s}'>[{i}]</span> "
-            f"{link} "
-            f"<span style='{src_s}'>— {source} · {rating}</span>"
-            f"</li>"
-        )
-
-    return (
-        f"<div style='margin-top:40px;border-top:1px solid #ddd;padding-top:16px'>"
-        f"<h3 style='color:#888;font-size:0.85em;font-weight:600;margin:0 0 8px;"
-        f"letter-spacing:0.05em'>{html_text(t, 'sources_title', n=len(articles))}</h3>"
-        f"<ul style='margin:0;padding-left:0;list-style:none'>"
-        f"{''.join(items)}"
-        f"</ul>"
-        f"</div>"
-    )
-
-
 def _render_run_log(run_log: list, errors: list, t: dict | None = None) -> str:
     """
     Generate the HTML section of the execution log at the end of the email.
@@ -615,69 +387,3 @@ def _render_run_log(run_log: list, errors: list, t: dict | None = None) -> str:
         f"{errors_html}"
         f"</div>"
     )
-
-
-def _report_path(run_date: str, profile_name: str, suffix: str, force: bool,
-                 dry_run: bool = False, reports_dir: Path | None = None) -> Path:
-    """
-    Archive path, protecting the day's digest from being overwritten by a --force run.
-
-    `--force` is for testing: it must not destroy the digest actually sent in the morning.
-    On 2026-09-07, a validation run on `security` overwrote the 07:00 digest that the user
-    had read — unrecoverable. A forced run therefore writes alongside, timestamped, as soon
-    as a report already exists for the day.
-    """
-    folder = reports_dir or resolve().reports(profile_name)
-    normal = folder / f"{run_date}{suffix}"
-    # --dry-run: ALWAYS alongside, even without a digest for the day. Otherwise the test
-    # would take the name of a real digest and the digest memory (_previous_trends) would
-    # believe it was sent.
-    if dry_run or (force and normal.exists()):
-        from datetime import datetime
-        return folder / f"{run_date}-force-{datetime.now():%H%M}{suffix}"
-    return normal
-
-
-def _save_markdown(digest_md: str, run_date: str, profile_name: str, force: bool = False,
-                   dry_run: bool = False, reports_dir: Path | None = None):
-    """
-    Archive the digest as Markdown, next to the HTML.
-
-    The HTML is made to be read, not analyzed: inline styles, bolted-on sections, structure
-    rebuilt on the fly. Trying to recount the sources of a past digest from its HTML is
-    tedious and unreliable archaeology — learned on 2026-09-07 while looking for the origin
-    of two false alerts. The Markdown is the exact text the model produced, with its
-    headings and its [N].
-    """
-    if not digest_md:
-        return
-    path = _report_path(run_date, profile_name, ".md", force, dry_run, reports_dir)
-    # The archive must never prevent the send: full disk or permissions → warning only,
-    # the email goes out anyway (resilience contract).
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(digest_md, encoding="utf-8")
-    except OSError as e:
-        print(f"[synthesize] ⚠️ Markdown archive not written ({path}): {e}")
-
-
-def _save_report(html: str, run_date: str, profile_name: str, force: bool = False,
-                 dry_run: bool = False, reports_dir: Path | None = None):
-    """
-    Save the HTML digest to disk in <data>/reports/{profile}/{date}.html.
-    Makes it possible to reread old digests without digging through emails.
-
-    In --force mode, if a report already exists for the day, we write alongside with a
-    timestamp rather than overwrite: a test run must not destroy the digest actually sent.
-    See _report_path.
-    """
-    path = _report_path(run_date, profile_name, ".html", force, dry_run, reports_dir)
-    # Same rule as _save_markdown: an impossible archive does not prevent the send.
-    # Returns None in that case, so the caller does not present a nonexistent path.
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(html, encoding="utf-8")
-    except OSError as e:
-        print(f"[synthesize] ⚠️ HTML archive not written ({path}): {e}")
-        return None
-    return path

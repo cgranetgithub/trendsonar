@@ -4,15 +4,12 @@ Tests of the full-text reading (src/trendsonar/nodes/fulltext.py) and of the fig
 are French text samples on purpose: they are data, not project language.
 """
 
-import sqlite3
-
 import pytest
 import httpx
 
 import trendsonar.nodes.fulltext as ft
-from trendsonar.nodes.filter import _init_corpus_db
+from trendsonar import store
 from trendsonar.nodes.grounding import check_figures, render_figures
-from trendsonar.nodes.synthesize import _format_articles
 
 
 ARTICLE_HTML = """<html><head><title>X</title></head><body>
@@ -74,50 +71,6 @@ def test_verified_sentences_two_glued_sentences():
     reply = "Dougs lève 50 millions d'euros auprès d'Expedition. La société vise l'Europe entière.\n"
     assert ft.verified_sentences(reply, source) == [
         "Dougs lève 50 millions d'euros auprès d'Expedition.", "La société vise l'Europe entière."]
-
-
-def _db(tmp_path, rows):
-    db = tmp_path / "p.db"
-    _init_corpus_db(db)
-    with sqlite3.connect(db) as conn:
-        conn.executemany(
-            "INSERT INTO articles_corpus (id, url, title, source, summary, published, score) "
-            "VALUES (?, ?, ?, ?, ?, '2026-10-14', 8)", rows)
-    return db
-
-
-def _load(db_path, *a):
-    with sqlite3.connect(db_path) as conn:
-        conn.row_factory = sqlite3.Row
-        return [dict(r) for r in conn.execute("SELECT * FROM articles_corpus")]
-
-
-LONG_TEXT = ("Phrase longue numéro un qui figure bien dans le texte. "
-             + "Le reste de l'article développe le sujet sur plusieurs paragraphes. " * 30)
-
-
-def test_migration_existing_database(tmp_path):
-    """A database from before 2026-10-15 gains the columns without losing its articles."""
-    db = tmp_path / "old.db"
-    with sqlite3.connect(db) as conn:
-        conn.execute("CREATE TABLE articles_corpus (id TEXT PRIMARY KEY, url TEXT, "
-                     "title TEXT, source TEXT, summary TEXT, published TEXT, score REAL, "
-                     "collected_at TEXT)")
-        conn.execute("INSERT INTO articles_corpus (id) VALUES ('a')")
-    ft.init_fulltext_columns(db)
-    ft.init_fulltext_columns(db)  # idempotent
-    with sqlite3.connect(db) as conn:
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(articles_corpus)")}
-        assert {"full_text", "brief", "fetch_status"} <= cols
-        assert conn.execute("SELECT count(*) FROM articles_corpus").fetchone()[0] == 1
-
-
-def test_format_articles_flags_unread_articles():
-    base = {"title": "T", "source": "S", "score": 8.0, "url": "u", "published": "2026-10-14"}
-    out = _format_articles([dict(base, brief="Brief.", summary="r"),
-                            dict(base, brief=None, summary="résumé RSS")])
-    assert "Brief (article read in full): Brief." in out
-    assert "Feed summary (article NOT read): résumé RSS" in out
 
 
 # ── Figure check (grounding) ─────────────────────────────────────
@@ -270,7 +223,7 @@ class TestPublicUrlCheck:
                                     "https://news.example/a"])
         assert results[0][0] == "refused" and results[1][0] == "ok"
         assert requested == ["https://news.example/a"]
-        assert "refused" not in ft.FINAL_STATUSES
+        assert "refused" not in store.FINAL_STATUSES
 
 
 

@@ -42,8 +42,7 @@ def _payload() -> dict:
 def _candidate(url: str, title: str = "", published: str | None = None) -> dict:
     """
     Minimal candidate, in the format produced by parse_results. With no title given, the
-    title is a single word derived from the URL: titles sharing words would be rejected as
-    "same story", which is not what most tests are about.
+    title is a single word derived from the URL.
     """
     title = title or hashlib.sha256(url.encode()).hexdigest()[:12]
     return {"url": url, "title": title, "summary": "", "published": published, "query": "q"}
@@ -139,9 +138,11 @@ def test_canonical_url_strips_tracking_and_cosmetics():
 
 # ── Selection ────────────────────────────────────────────────────────────────
 
-def _select(candidates, rss=frozenset(), max_articles=15, max_per_source=1):
+def _select(candidates, rss=frozenset(), max_articles=15, max_per_source=1,
+            window_start=None):
     return select_articles(candidates, set(rss), {"linkedin.com"}, max_articles,
-                           max_per_source, NOW, excluded_url_patterns=("/press-release",))
+                           max_per_source, NOW, excluded_url_patterns=("/press-release",),
+                           window_start=window_start)
 
 
 def test_search_result_source_is_site_domain_and_marked():
@@ -182,8 +183,12 @@ def test_per_source_quota_against_false_multiples():
     assert stats["source_quota"] == 2
 
 
-def test_same_story_under_different_titles_is_one_voice():
-    """Real titles from the 2026-10-07 run: the same announcement relayed by four sites."""
+def test_same_story_under_different_titles_is_kept():
+    """
+    v2 (maintainer, 2026-12-05): no "same story" rejection — only exact duplicates are
+    dropped. Real titles from the 2026-10-07 run, the same announcement relayed by sites:
+    all kept, telling relays apart is the similarity step's job.
+    """
     articles, stats = _select([
         _candidate("https://letsdatascience.com/a",
                    "UK Accepts 44 Healthcare AI Recommendations, Sets Out Lifecycle-Regulation Plan"),
@@ -191,22 +196,59 @@ def test_same_story_under_different_titles_is_one_voice():
                    "UK Government accepts 44 recommendations to reshape AI in healthcare regulation"),
         _candidate("https://thepharmacist.co.uk/c",
                    "Government backs healthcare AI regulation recommendations"),
-        _candidate("https://datacenterdynamics.com/d",
-                   "AirTrunk plans additional $1bn investment in data center campus in Inzai, Japan"),
     ])
-    assert [a["source"] for a in articles] == ["letsdatascience.com", "datacenterdynamics.com"]
-    assert stats["same_story"] == 2
+    assert len(articles) == 3 and "same_story" not in stats
 
+
+def test_every_result_is_reported_with_its_reason():
+    """The collect report lists the rejected results too, each with why."""
+    _, stats = _select([
+        _candidate("https://a.com/x", "A"),
+        _candidate("https://www.a.com/x/", "A again"),
+        _candidate("https://www.linkedin.com/pulse/x", "Post"),
+        _candidate("https://b.com/press-release/1", "PR"),
+        _candidate("https://the-decoder.com/y", "Covered"),
+        _candidate("https://a.com/z", "Second from a.com"),
+        _candidate("https://old.com/o", "Old", published="2026-09-01T00:00:00+00:00"),
+    ], rss={"the-decoder.com"}, window_start="2026-09-30")
+    reasons = [(r["url"], r["kept"], r["reason"]) for r in stats["results"]]
+    assert reasons == [
+        ("https://a.com/x", True, ""),
+        ("https://www.a.com/x/", False, "duplicate URL"),
+        ("https://www.linkedin.com/pulse/x", False, "excluded domain"),
+        ("https://b.com/press-release/1", False, "press release"),
+        ("https://the-decoder.com/y", False, "already covered by our feeds"),
+        ("https://a.com/z", False, "per-domain quota"),
+        ("https://old.com/o", False, "published before the window"),
+    ]
+    first = stats["results"][0]
+    assert first["site"] == "a.com" and first["title"] == "A" and first["date"] == ""
+    assert stats["outside_window"] == 1
+
+
+def test_window_rejection_does_not_take_the_domain_slot():
+    """An old result of a domain must not keep its fresh article out (quota after window)."""
+    articles, _ = _select([
+        _candidate("https://a.com/old", published="2026-09-01T00:00:00+00:00"),
+        _candidate("https://a.com/new", published="2026-10-06T00:00:00+00:00"),
+    ], window_start="2026-09-30")
+    assert [a["url"] for a in articles] == ["https://a.com/new"]
+    assert articles[0]["date_known"] is True
 
 def test_total_cap():
     candidates = [_candidate(f"https://site{i}.com/x") for i in range(30)]
     articles, stats = _select(candidates, max_articles=15)
     assert len(articles) == 15 and stats["kept"] == 15
+    # The results over the cap are listed, not silently dropped
+    assert stats["over_cap"] == 15 and len(stats["results"]) == 30
+    assert stats["results"][-1]["reason"] == "total cap reached"
 
 
 def test_undated_result_gets_query_time_and_is_counted():
-    articles, stats = _select([_candidate("https://a.com/x", published=None)])
+    articles, stats = _select([_candidate("https://a.com/x", published=None)],
+                              window_start="2026-10-01")
     assert articles[0]["published"] == NOW.isoformat()
+    assert articles[0]["date_known"] is False      # the report says the date is a guess
     assert stats["undated"] == 1
 
 
@@ -280,11 +322,41 @@ def test_collect_degrades_when_searxng_unreachable():
     search_line = out["run_log"][-1]
     assert search_line["icon"] == "⚠️" and "unavailable" in search_line["summary"]
     assert len([e for e in out["errors"] if e.startswith("search:")]) == 2
+    report = out["collect_report"]["search"]
+    assert report["enabled"] and report["queries"] == ["q1", "q2"] and report["error"]
 
 
 def test_collect_without_search_when_disabled():
     out = make_collect_node(_profile(enabled=False))({"errors": [], "run_log": []})
     assert len(out["run_log"]) == 1 and out["errors"] == []
+    assert out["collect_report"]["search"] == {"enabled": False, "queries": [],
+                                               "results": [], "error": ""}
+
+
+def test_collect_reports_search_results_and_window(monkeypatch):
+    """The search gets the window, and its per-result verdicts reach the collect report."""
+    from trendsonar.nodes import collect as col
+    seen = {}
+
+    def fake_search(cfg, queries, rss, window_start=None):
+        seen["window_start"] = window_start
+        results = [{"title": "T", "url": "https://x.com/a", "site": "x.com", "date": "",
+                    "kept": True, "reason": ""}]
+        stats = {"candidates": 1, "duplicate_url": 0, "excluded_domain": 0,
+                 "press_release": 0, "covered_by_rss": 0, "outside_window": 0,
+                 "source_quota": 0, "over_cap": 0, "undated": 1, "kept": 1,
+                 "results": results, "queries": 2, "failed_queries": 0,
+                 "suspended_engines": []}
+        art = {"id": "s1", "url": "https://x.com/a", "title": "T", "source": "x.com",
+               "published": "2026-12-05", "summary": "", "origin": "search",
+               "date_known": False}
+        return [art], stats, []
+    monkeypatch.setattr(col, "search_articles", fake_search)
+    out = make_collect_node(_profile(enabled=True))(
+        {"errors": [], "run_log": [], "run_date": "2026-12-05"})
+    assert seen["window_start"] == out["window"]["start"] == "2026-11-28"
+    assert [a["id"] for a in out["collected"]] == ["s1"]
+    assert out["collect_report"]["search"]["results"][0]["kept"] is True
 
 
 def test_committed_search_settings_stay_local():

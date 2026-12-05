@@ -11,7 +11,6 @@ from trendsonar.nodes.synthesize import (
     _md_to_html,
     _render_html,
     _render_run_log,
-    _render_sources,
 )
 
 
@@ -20,17 +19,6 @@ class TestEscaping:
         out = _md_to_html('Booby-trapped title </a><a href="https://phish.example">clic</a>')
         assert "<a href=\"https://phish.example\">" not in out
         assert "&lt;/a&gt;" in out
-
-    def test_booby_trapped_rss_title_in_sources(self):
-        out = _render_sources([{"url": "https://ok.example/a", "source": "Blog",
-                                "title": '</a><a href="https://phish.example">x', "score": 8}])
-        assert 'href="https://phish.example"' not in out
-        assert "&lt;/a&gt;" in out
-
-    def test_non_http_url_is_not_a_link(self):
-        out = _render_sources([{"url": "javascript:alert(1)", "source": "x",
-                                "title": "t", "score": 5}])
-        assert "javascript:" not in out
 
     def test_log_and_errors_are_escaped(self):
         out = _render_run_log([{"node": "collect", "icon": "📡", "summary": "<b>x</b>",
@@ -81,3 +69,34 @@ class TestHeader:
     def test_display_name_is_escaped(self):
         out = _render_html("x", "2026-10-07", 3, "p", display_name="<b>R&D</b>")
         assert "&lt;b&gt;R&amp;D&lt;/b&gt; Watch" in out and "<b>R&D" not in out
+
+
+# ── the render node's fallback (src/trendsonar/nodes/render.py) ─────────────
+# An alert path that never runs must have a test (CLAUDE.md, resilience contract): when the
+# email cannot be rendered, the run must still deliver the digest, the errors and the log.
+
+def test_render_node_falls_back_to_a_minimal_email(monkeypatch):
+    from trendsonar import report
+    from trendsonar.nodes import render as render_mod
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("template <broken>")
+    monkeypatch.setattr(report, "render_email", broken)
+    # No model call for the chrome catalog: this test is about the fallback only
+    monkeypatch.setattr(render_mod, "chrome", lambda profile: {})
+    node = render_mod.make_render_node({"name": "p", "display_name": "My <Watch>"})
+    out = node({"digest_md": "## A subject\nThe letter & its text.",
+                "errors": ["collect:Dead:404"],
+                "run_log": [{"node": "collect", "icon": "📡", "summary": "3/3 sources parsed"}],
+                "run_date": "2026-12-05"})
+
+    html = out["email_html"]
+    assert html.startswith("<!DOCTYPE html>")
+    assert "My &lt;Watch&gt;" in html                       # escaped display name
+    assert "The letter &amp; its text." in html              # the digest, escaped
+    assert "collect:Dead:404" in html                        # the earlier errors
+    assert "collect: 3/3 sources parsed" in html             # the run log
+    assert "template &lt;broken&gt;" in html                 # why, escaped
+    assert out["report_html"] == ""
+    assert any(e.startswith("render: template <broken>") for e in out["errors"])
+    assert out["run_log"][-1]["node"] == "render"

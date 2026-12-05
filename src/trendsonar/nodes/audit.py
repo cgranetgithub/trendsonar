@@ -39,7 +39,7 @@ import time
 from pathlib import Path
 
 from trendsonar import reader
-from trendsonar.chrome import CHROME_EN, chrome
+from trendsonar.chrome import CHROME_EN
 from trendsonar.paths import profile_paths
 
 
@@ -131,93 +131,83 @@ def pipeline_description(settings: dict, summary_focus: str = "") -> str:
     """
     ollama = settings.get("ollama", {}) or {}
     pipe = settings.get("pipeline", {}) or {}
-    filter_model = ollama.get("model_filter", "the light model")
+    analyse_model = ollama.get("model_filter", "the analyse model")
     writer_model = ollama.get("model_synthesize", "the writing model")
     # With the claude_code backend (trendsonar/llm.py) every call goes to one Claude model:
     # describing the local models would send the reviewer's diagnosis to the wrong place.
     llm_cfg = settings.get("llm") or {}
     if llm_cfg.get("backend") == "claude_code":
-        filter_model = writer_model = llm_cfg.get("claude_model", "a Claude model")
+        analyse_model = writer_model = llm_cfg.get("claude_model", "a Claude model")
     min_chars = pipe.get("min_article_chars", 1500)
+    min_sources = pipe.get("min_sources_per_trend", 3)
     return f"""\
-- Collection: a fixed list of RSS feeds per profile, plus a few web search queries (SearXNG).
-- Reading: every new article is downloaded and its main text extracted and cleaned of page
-  chrome. A text under {min_chars:,} characters (a news brief, a micro-post, a release note)
-  or an unreadable page (paywall, refusal) is dropped and never enters the corpus.
-{_trend_steps(filter_model, writer_model, summary_focus)}- Checks afterwards (deterministic, no model). They flag, they never edit the review:
-  - trend claims: for each SECTION (heading to heading) using trend vocabulary, count the
-    distinct sources cited; flag it under {pipe.get("min_sources_per_trend", 3)}. Counted per
-    section ON PURPOSE: digests state a thesis at the top of a section and cite in the detail
-    paragraphs; per-paragraph counting flagged digests that were right. A paragraph using
-    "convergence" without its own citations is therefore not, by itself, a check failure —
-    judge whether the SECTION supports it. Hedges ("not a trend", "what I set aside") are
-    never flagged, on purpose.
+- Collect: a fixed list of RSS feeds per profile, plus a few web search queries (SearXNG).
+  Only entries published inside the 7-day window (or since the last delivery) are kept.
+- Clean: every new article is downloaded and its main text extracted and cleaned of page
+  chrome. A text under {min_chars:,} characters (a news brief, a micro-post, a release note),
+  a paywall or an unreadable page is dropped. Only EXACT duplicates (same canonical URL or
+  same text) are removed. There is NO relevance filter: every readable article of the
+  window goes on.
+{_trend_steps(analyse_model, writer_model, min_sources, summary_focus)}- Check afterwards (deterministic, no model). It flags, it never edits the digest:
   - figures: every number on a citing line must appear in the full text of a cited article.
-    Lines citing an article that was not read in full are not checked, and figures supplied
-    by the instructions themselves (the machine's GPU, memory, installed models) are
+    Lines citing an article that has no full text are not checked, and figures supplied by
+    the instructions themselves (the machine's GPU, memory, installed models) are
     accepted — both on purpose: when in doubt, the check stays silent.
-  Their results are shown below. When you propose changing a check, respect these choices
+  There is no check of "trend vocabulary" any more: what a trend is, is decided by the
+  similarity step below, in code, before the writer sees anything.
+  The result is shown below. When you propose changing the check, respect these choices
   or say explicitly why the trade-off should change.
 """
 
 
-def _trend_steps(filter_model: str, writer_model: str, summary_focus: str = "") -> str:
-    """Counting decides what a trend is, the model explains it (the only writing path)."""
+def _trend_steps(analyse_model: str, writer_model: str, min_sources: int = 3,
+                 summary_focus: str = "") -> str:
+    """Analyse, similarity and digest steps of the v2 pipeline (docs/v2-plan.md)."""
     # The judge must know a focus steered what the summaries keep, or it blames the
-    # summariser's rules (or calls it bias) for a detail the focus ranked lower (review,
+    # analyser's rules (or calls it bias) for a detail the focus ranked lower (review,
     # 2026-12-03)
-    focus = (f"\n  The summariser was told what this watch's reader looks for, to choose among"
+    focus = (f"\n  The analyser was told what this watch's reader looks for, to choose among"
              f"\n  details AFTER the article's own main point: \"{summary_focus}\". A detail"
              f"\n  outside it may be dropped by design; a main point dropped is a defect."
              if summary_focus else "")
     return f"""\
-- Filter: {filter_model} (local) assesses each article alone, 0-10, on up to 12,000
-  characters of its full text; it tags it with ONE theme from the watch's theme registry
-  and flags press releases. Themes belong to families listed by the maintainer.
-- Counting (Python, no model): independent sources (distinct outlets, press releases
-  excluded) per theme and family, per 7-day window by publication date, over up to 12
-  weeks. A SPIKE is a subject that gets clearly more sources this week than its past
-  predicts; a RISE is a family whose share of active sources grew over the last 4 weeks.
-  The numbers and weekly curves are written by this program, not by a model, in a box the
-  reader sees under the letter.
-- Writing: ONE call to {writer_model} (local, thinking on, 32K context) with synthesis
-  instructions built by the package from the watch's reader brief (shown below). It receives the counted signals as the trends to
-  build on (it may decline one that is a single event covered by several outlets; with no
-  signal counted at the threshold, the program names ONE "fact of the week" — the most
-  covered theme of the period — to be told without trend vocabulary), and each
-  article as a SUMMARY that {filter_model} wrote from the full text: 700-1,000 characters of
-  prose, then 3-6 passages kept only if found word for word in the article.{focus}
-  It answers with a LETTER for a new reader (fact, context, why it is a trend, why it
-  matters; deliberately no source counts or "single source" notes in the prose) and a
-  DOSSIER the reader sees under it (claims → articles, confidence, set aside), given to you
-  after the review when the writer produced one.
-  The corpus below shows, per article, that summary and the full text: judge whether a
-  defect comes from the summary or from the writing.
-- Context: before writing, background pages are searched for the likely subjects (SearXNG,
-  read in full, notes by {filter_model} with verbatim passages). They are marked BACKGROUND in
-  the corpus, numbered after the articles, citable for context; the grounding check never
-  counts them as sources of a trend.
+- Analyse: {analyse_model} reads each article ALONE (one call per article, JSON, no
+  thinking) and returns a short summary, 1 to 4 theses (a claim the article puts forward,
+  each with a quote), a few themes and a kind. A quote is kept as verified only if it is
+  found word for word in the article; a summary sentence or a thesis holding a figure that
+  the article does not contain is dropped.{focus}
+- Similarity (code plus a model judge): each thesis of the week is compared with EVERY
+  earlier thesis of the base by bge-m3 vectors (cosine); the closest candidates are judged
+  by {analyse_model}: same claim / same object / contrary / unrelated. A subject is one
+  thesis of the week plus its linked earlier articles. A TREND is a subject carried by at
+  least {min_sources} distinct sites (press releases excluded) with at least one article
+  published BEFORE the week. Two posts of one site count once. At most three trends go on,
+  strongest first. Nothing is counted by the writer.
+- Digest: ONE call to {writer_model} (thinking on) with synthesis instructions built by the
+  package from the watch's reader brief (shown below). It receives, for each trend, its
+  articles in publication order with their summary, theses and verified quotes, and tells
+  what the subject is, how it settled in over time, and what it changes for the reader.
+  October tone, deliberately no source counts or thresholds in the prose. With no trend
+  the digest is a single line and the newsletter (one summary per article) is the content.
+  The corpus below holds ONLY the articles of the trends — the material the writer cited
+  from — not every article of the week: the newsletter covers the others and is not
+  judged. Judge whether a defect comes from the summary or theses (the brief) or from the
+  writing.
 """
 
 
 def _format_corpus(corpus: list) -> str:
     """
-    Formats the corpus for the judge: one article per block, with the score the local
-    filter gave it. This score is passed on deliberately — it lets the judge say whether
-    the local filtering ranked badly, not only whether the writing went astray.
+    Formats the corpus for the judge: one article per block, numbered as the digest cites it.
 
-    Each article carries its full text (capped at MAX_FULL_TEXT_CHARS) when the read node
-    could read it, otherwise its RSS summary — and the block SAYS which one it is. The
-    writer was given the same distinction (summary vs "article NOT read"): the judge must
-    know that an unread article could only be cited for what its summary says, or it will
-    blame the digest for not knowing what was behind a paywall.
-
-    "Read" follows the writer's rule exactly (`_format_articles` in synthesize.py): an
-    article counts as read when it has a `brief` — the key under which trend_digest stores the
-    summary it wrote from the full text (the classic `brief` node, removed on 2026-12-03,
-    stored its extractive excerpt there). Having a full text is not enough: an article whose
-    summary was not given would only be known to the writer by its RSS summary. Labelling those "read in full" would make the judge blame the
-    digest for facts it was never given (found by the independent review, 2026-11-27).
+    In v2 the corpus is the material of the TRENDS only (the articles the writer received),
+    not every article of the week. Each entry carries `brief` (the block the writer got:
+    summary, theses, verified quotes) and `full_text`. The block shows the brief first —
+    what the writing model actually saw; a gap between it and the full text is the
+    reviewer's best clue to a defect's cause — then the full text capped at
+    MAX_FULL_TEXT_CHARS. An entry without full text (or without brief) is labelled as
+    such, and only its summary is shown: the judge must not blame the digest for facts it
+    was never given. Tolerant of missing keys.
     """
     blocks = []
     for i, a in enumerate(corpus, 1):
@@ -225,23 +215,18 @@ def _format_corpus(corpus: list) -> str:
         if a.get("brief") and full_text:
             cut = full_text[:MAX_FULL_TEXT_CHARS]
             if len(full_text) > MAX_FULL_TEXT_CHARS:
-                # "stored": the read node already caps what it keeps, so this is not
-                # necessarily the article's real length
                 cut += f" […truncated, stored text is {len(full_text):,} characters]"
-            # The brief first: it is what the writing model actually saw. A gap between the
-            # brief and the full text is the reviewer's best clue to a defect's cause.
             body = (f"    Brief given to the writing model: {a['brief']}\n"
                     f"    Full text (article read in full):\n    {cut}")
         else:
-            body = (f"    RSS summary only (article NOT read in full):\n"
-                    f"    {(a.get('summary') or '')[:MAX_SUMMARY_CHARS]}")
+            body = (f"    Summary only (no full text available):\n"
+                    f"    {(a.get('brief') or a.get('summary') or '')[:MAX_SUMMARY_CHARS]}")
+        kind = f" · kind: {a['kind']}" if a.get("kind") else ""
         blocks.append(
             f"[{i}] {a.get('title', '')}\n"
-            f"    Source: {a.get('source', '')} · published {(a.get('published') or '')[:10]} "
-            + ("· BACKGROUND page found by web search for context — never evidence of a "
-               "trend\n" if a.get("background")
-               else f"· local score {a.get('score') or 0:.1f}/10\n")
-            + f"{body}"
+            f"    Source: {a.get('source', '')} · published "
+            f"{(a.get('published') or '')[:10]}{kind}\n"
+            f"{body}"
         )
     return "\n\n".join(blocks)
 
@@ -252,8 +237,6 @@ def _source_distribution(corpus: list) -> str:
     Gives the judge what it needs to measure diversity without counting itself.
     """
     counts: dict[str, int] = {}
-    # background pages (context step) are not sources of the digest's claims
-    corpus = [a for a in corpus if not a.get("background")]
     for a in corpus:
         s = a.get("source") or "unknown"
         counts[s] = counts.get(s, 0) + 1
@@ -262,28 +245,24 @@ def _source_distribution(corpus: list) -> str:
     return f"{len(counts)} distinct sources for {len(corpus)} articles:\n" + "\n".join(lines)
 
 
-def _format_checks(grounding: list | None, figures: list | None,
+def _format_checks(grounding: list | None = None, figures: list | None = None,
                    coverage: dict | None = None) -> str:
     """
-    Results of the deterministic checks, as the reviewer should read them. Pure function.
+    Result of the figures check, as the reviewer should read it. Pure function.
 
-    `coverage` says what the checks could actually look at. Without it, "nothing flagged"
-    would read as a validation even when no figure line was checkable or the digest had no
-    headings (in which case the trend check loses its precision).
+    `grounding` (trend-vocabulary claims) no longer exists in v2: the parameter stays,
+    tolerated when absent or given by an old caller. `coverage` says what the check could
+    actually look at: without it, "nothing flagged" would read as a validation even when no
+    figure line was checkable.
     """
-    if grounding is None and figures is None:
+    if grounding is None and figures is None and not coverage:
         return "Not available for this run."
     coverage = coverage or {}
     scope = []
-    if coverage.get("no_headings"):
-        scope.append("- WARNING: the review has no section headings, so the trend check could "
-                     "not work per section and its result is unreliable.")
     if "figures_checked" in coverage:
         scope.append(f"- Figure check covered {coverage['figures_checked']} citing line(s)"
                      + (" — nothing was checkable, so its silence proves nothing."
                         if not coverage["figures_checked"] else "."))
-    if "trend_claims" in coverage:
-        scope.append(f"- Trend vocabulary found in {coverage['trend_claims']} section(s).")
     lines = []
     for f in grounding or []:
         lines.append(f"- Trend claim with {f.get('n_sources', 0)} independent source(s) "
@@ -292,7 +271,7 @@ def _format_checks(grounding: list | None, figures: list | None,
     for f in figures or []:
         lines.append(f"- Figure(s) {', '.join(f.get('figures') or [])} not found in the cited "
                      f"article(s) {f.get('cited')}: « {f.get('excerpt', '')} »")
-    result = "\n".join(lines) or "Nothing flagged by either check."
+    result = "\n".join(lines) or "Nothing flagged by the figures check."
     return "\n".join(scope + [result]) if scope else result
 
 
@@ -300,7 +279,7 @@ def _build_audit_prompt(digest_md: str, corpus: list, context: str = "",
                         language: str = "", instructions: str = "",
                         grounding: list | None = None, figures: list | None = None,
                         settings: dict | None = None, coverage: dict | None = None,
-                        summary_focus: str = "", dossier: str = "") -> str:
+                        summary_focus: str = "") -> str:
     """
     Assembles the message submitted to the judge. Pure function: no network call, no state.
 
@@ -312,8 +291,8 @@ def _build_audit_prompt(digest_md: str, corpus: list, context: str = "",
     whole report in that language, since it is displayed in the email right under a digest
     in that language. Empty = no instruction.
 
-    `instructions` (the synthesis prompt as sent, articles removed), `grounding` and
-    `figures` (results of the deterministic checks) let the judge trace a defect to its
+    `instructions` (the synthesis prompt as sent, articles removed), `grounding` (absent in v2) and
+    `figures` (result of the figures check) let the judge trace a defect to its
     cause in the pipeline — the maintainer's request, 2026-11-27: "it must really help me
     understand and improve". Without them the judge could only say what is wrong, not why.
     """
@@ -324,18 +303,6 @@ def _build_audit_prompt(digest_md: str, corpus: list, context: str = "",
         f"\n## The exact instructions the writing model received\n\n"
         f"<instructions>\n{instructions.strip()}\n</instructions>\n"
         if instructions.strip() else "")
-    # The dossier the reader sees under the letter (design decision 26). Without it the judge
-    # blamed the letter for reservations "removed" that were in the dossier.
-    dossier_block = (
-        f"\n## The writer's dossier, shown to the reader under the review\n\n"
-        f"The review above is a LETTER meant to be read (and possibly published) on its own; "
-        f"under it the reader sees this dossier: what each claim rests on, how sure it is, "
-        f"what was set aside. Judge the letter. Use the dossier to see what the letter rests "
-        f"on and whether its confidence is honest; a caveat that changes how far a fact goes "
-        f"is still missing from the letter if it is only here, but say so as such, not as "
-        f"\"removed\".\n\n<dossier>\n{dossier.strip()}\n</dossier>\n"
-        if dossier.strip() else
-        "\n(The writer produced no dossier for this review: judge the letter alone.)\n")
     language_rule = (
         f"\nWrite every text value of the JSON in {language}, the language of the review "
         f"you are reading. Keep the JSON keys and the enumerated values (severity, stage, "
@@ -345,15 +312,17 @@ def _build_audit_prompt(digest_md: str, corpus: list, context: str = "",
     return f"""## The review to evaluate
 
 {digest_md}
-{dossier_block}{context_block}
+{context_block}
 ## How this review was produced
 
 {pipeline_description(settings or {}, summary_focus)}{instructions_block}
-## Results of the deterministic checks on this review
+## Result of the deterministic check on this review
 
 {_format_checks(grounding, figures, coverage)}
 
 ## The corpus it is drawn from
+
+These are the articles of the trends only (the material the writer received), not every article of the week.
 
 {_source_distribution(corpus)}
 
@@ -402,7 +371,7 @@ You may reason in prose first. Then end your answer with a JSON block, and nothi
   "diagnosis": [
     {{"symptom": "the defect or bias, briefly",
       "likely_cause": "why the pipeline most likely produced it",
-      "stage": "sources|filter|selection|brief|instructions|local_model|checks",
+      "stage": "collect|clean|analysis|similarity|material|instructions|local_model|checks",
       "confidence": "observed|hypothesis",
       "change": "the concrete change to make in the pipeline",
       "expected_effect": "what it would fix, and any risk"}}
@@ -730,9 +699,12 @@ def _render_audit(result: dict, meta: dict, t: dict | None = None) -> str:
     All styles are inline: Gmail strips <style> blocks.
     `t`: the chrome catalog of the digest language (trendsonar/chrome.py), English by default.
     """
-    if not result:
-        return ""
     t = t or CHROME_EN
+    if not result:
+        # v2: `send` renders the email from the state, nobody else would tell the reader
+        # that the audit failed. `meta["failure"]` carries the English diagnostic.
+        failure = (meta or {}).get("failure")
+        return _render_audit_unavailable(failure, t) if failure else ""
 
     overall = result.get("overall")
     rating_text = f"{overall:.0f}/10" if overall is not None else _label(t, "au_not_rated")
@@ -798,7 +770,8 @@ def _render_audit(result: dict, meta: dict, t: dict | None = None) -> str:
 _SEVERITY_COLORS = {"high": "#c0392b", "medium": "#b9770e", "low": "#7f8c8d"}
 # The pipeline stages the reviewer may name (`stage` of a diagnosis) — their label is the
 # chrome catalog's "stage_<name>", in the digest language
-_STAGES = ("sources", "filter", "selection", "brief", "instructions", "local_model", "checks")
+_STAGES = ("collect", "clean", "analysis", "similarity", "material", "instructions",
+           "local_model", "checks")
 
 
 def _render_audit_report(result: dict, t: dict | None = None) -> str:
@@ -965,65 +938,53 @@ def make_audit_node(profile: dict, run_audit=None):
 
     def audit(state: dict) -> dict:
         """
-        Has the digest re-read, adds the section to the email and records the ratings.
+        Has the digest re-read and records the ratings. Returns `audit` (the parsed
+        result) and `audit_meta` (what describes the call); `send` renders both
+        (report.py). The node renders no HTML since v2.
 
-        Never blocks the digest: any failure produces a ⚠️ line and leaves
-        `digest_html` intact, audit marker removed.
+        Never blocks or edits the digest: any failure leaves it intact and is made visible
+        through `audit_meta["failure"]`, an entry in `errors` and the run log.
         """
         t0 = time.monotonic()
-        html = state.get("digest_html", "")
-        # Section labels in the digest language (trendsonar/chrome.py); never raises
-        t = chrome(profile)
 
-        def insert_section(section_html: str, report_html: str = "") -> str:
-            """Fills both audit slots: the summary under the digest, the full report at the
-            bottom. An empty string removes a slot."""
-            from trendsonar.nodes.synthesize import AUDIT_REPORT_SLOT, AUDIT_SLOT
-            return html.replace(AUDIT_SLOT, section_html).replace(AUDIT_REPORT_SLOT, report_html)
+        def log(icon: str, summary: str) -> list:
+            return list(state.get("run_log", [])) + [
+                {"node": "audit", "icon": icon, "summary": summary,
+                 "duration_s": time.monotonic() - t0}]
 
         def degrade(message: str, summary: str) -> dict:
-            """Output without audit, but visible in the email and the systemd journal."""
+            """Output without audit, but visible in the email, the run log and the journal."""
             print(f"[audit] ⚠️ {message}")
-            errors = list(state.get("errors", [])) + [f"audit: {message}"]
-            log_entry = {
-                "node": "audit", "icon": "⚠️", "summary": summary,
-                "duration_s": time.monotonic() - t0,
-            }
             return {
-                "digest_html": insert_section(_render_audit_unavailable(message, t)),
-                "errors":      errors,
-                "run_log":     list(state.get("run_log", [])) + [log_entry],
+                "audit": {},
+                "audit_meta": {"failure": message, "notes": [],
+                               "duration_s": time.monotonic() - t0},
+                "errors": list(state.get("errors", [])) + [f"audit: {message}"],
+                "run_log": log("⚠️", summary),
             }
 
         digest_md = state.get("digest_md", "")
-        if not digest_md.strip():
-            # Insufficient corpus or failed generation: there is nothing to judge.
-            # This is not an audit failure, so no error is raised.
-            log_entry = {
-                "node": "audit", "icon": "🔍",
-                "summary": "no digest to audit — audit skipped",
-                "duration_s": time.monotonic() - t0,
-            }
-            return {
-                "digest_html": insert_section(""),
-                "run_log":     list(state.get("run_log", [])) + [log_entry],
-            }
-
         corpus = state.get("corpus") or []
+        if not digest_md.strip():
+            # Failed generation: there is nothing to judge. Not an audit failure.
+            return {"audit": {}, "audit_meta": {},
+                    "run_log": log("🔍", "no digest to audit — audit skipped")}
         if not corpus:
-            return degrade("corpus unavailable for the review",
-                           "⚠️ corpus unavailable — audit impossible")
+            # A week without a trend (the digest is the one-line chrome text and no article
+            # was given to a writer) or a failed writing: nothing to cross-examine. The
+            # newsletter is not judged. Not an error either.
+            return {"audit": {}, "audit_meta": {},
+                    "run_log": log("🔍", "no trend this week (empty corpus) — audit skipped")}
 
-        # Imported here, like AUDIT_SLOT above: synthesize must not be a load-time
-        # dependency of this module. The judge answers in the digest's language.
+        # Imported here: synthesize must not be a load-time dependency of this module.
+        # The judge answers in the digest's language.
         from trendsonar.nodes.synthesize import digest_language
         prompt = _build_audit_prompt(
             digest_md, corpus, context, digest_language(profile),
             instructions=state.get("synthesis_instructions", ""),
             grounding=state.get("grounding"), figures=state.get("figures"),
             settings=settings, coverage=state.get("checks_coverage"),
-            summary_focus=reader.summary_focus(profile["reader"]),
-            dossier=state.get("dossier_md", ""))
+            summary_focus=reader.summary_focus(profile["reader"]))
 
         try:
             # 4 values (API) or 5 (claude_cli: + non-blocking notes such as login expiry)
@@ -1053,6 +1014,7 @@ def make_audit_node(profile: dict, run_audit=None):
         except Exception as e:
             print(f"[audit] ⚠️ ratings not saved: {e}")
 
+        # Exactly what `_render_audit(result, meta, t)` reads
         meta = {
             "model": model, "tokens_in": tok_in, "tokens_out": tok_out,
             "cost": cost, "duration_s": time.monotonic() - t0,
@@ -1064,27 +1026,17 @@ def make_audit_node(profile: dict, run_audit=None):
         }
 
         overall = result.get("overall")
-        log_entry = {
-            "node":       "audit",
-            "icon":       "🔍",
-            # Thousands separators become spaces on the numbers only: the note after the
-            # cost has a comma of its own (the first version mangled it, 2026-11-27 run).
-            "summary":    (f"{'not rated' if overall is None else f'{overall:.0f}/10'} · "
-                          f"{model} · "
-                          + f"{tok_in:,}→{tok_out:,} tokens · ${cost:.3f}".replace(",", " ")
-                          + (" (API list price, billed to the Claude subscription)"
-                             if backend == "claude_cli" else "")),
-            "duration_s": time.monotonic() - t0,
-        }
-        output = {
-            "digest_html": insert_section(_render_audit(result, meta, t),
-                                          _render_audit_report(result, t)),
-            "audit":       result,
-            "run_log":     list(state.get("run_log", [])) + [log_entry],
-        }
+        summary = (f"{'not rated' if overall is None else f'{overall:.0f}/10'} · "
+                   f"{model} · "
+                   # Thousands separators become spaces on the numbers only: the note after
+                   # the cost has a comma of its own (the 2026-11-27 run mangled it).
+                   + f"{tok_in:,}→{tok_out:,} tokens · ${cost:.3f}".replace(",", " ")
+                   + (" (API list price, billed to the Claude subscription)"
+                      if backend == "claude_cli" else ""))
+        output = {"audit": result, "audit_meta": meta, "run_log": log("🔍", summary)}
         if notes:
-            # Into the errors list, which the email's run report displays: a warning that
-            # stays in the systemd journal is a warning nobody reads.
+            # Into the errors list, which the report displays: a warning that stays in
+            # the systemd journal is a warning nobody reads.
             output["errors"] = list(state.get("errors", [])) + [f"audit: {n}" for n in notes]
         return output
 

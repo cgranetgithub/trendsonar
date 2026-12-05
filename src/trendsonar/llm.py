@@ -126,29 +126,24 @@ def chat_model(settings: dict, role: str, **ollama_options):
 # ═══════════════════════════════════════════════════════════════════════════════
 #
 # Every LLM output is cached in the profile's database and reused by later runs: the
-# filter's scores, themes and families, the briefs, the trend-digest summaries, the model
-# mentions, the audits — and the archived digests feed the memory of the next ones. A
+# per-article analyses (summary, theses, themes), the judged similarity links, the audits. A
 # Claude run writing into the local database would leave a history nobody can tell apart
 # (independent review, 2026-12-02). So a Claude run gets its own database and archive,
 # "<profile>--<model>": the local history is never touched, each model has its own course.
 #
-# On first use that data is SEEDED from the local database: the corpus articles with their
-# texts and read verdicts are copied, everything a model produced is wiped, and the model
-# redoes the history with `backfill-themes --llm claude:<model>`. Two limits, stated rather
-# than hidden (review 2026-12-02):
-#   - the corpus only holds the articles the LOCAL filter kept: those it rejected were never
-#     stored and cannot be offered to Claude. To soften it, the seen state keeps only the
-#     corpus articles: a rejected article that a feed still carries comes back and Claude
-#     scores it itself.
-#   - the archived digests are NOT copied: their headings would feed the local model's
-#     readings into Claude's memory ("already flagged on…"). Claude's memory starts empty.
+# On first use that data is SEEDED from the local database (v2, docs/v2-plan.md "Claude
+# backend"): the source is first migrated to the v2 schema (store.init_db — a Claude database
+# must never be seeded from a v1 file), then copied with every article and its read verdict
+# and full text, and everything a model produced is wiped: the analysis columns of
+# `articles`, the thesis vectors, the judged similarity links and the audits. The Claude run
+# then analyses the history itself (`trendsonar backfill --profile P --llm claude:<model>`).
+# The archived emails are NOT copied: the Claude run's history starts empty.
 
-# What a model produced, wiped from the seed. Columns of articles_corpus, then whole tables.
-MODEL_COLUMNS = ("score", "press_release", "brief", "digest_summary", "themes_assessed_at")
-MODEL_TABLES = ("article_themes", "themes", "theme_family", "registry_meta",
-                "model_rankings", "digest_audits",
-                # background notes and the queries behind them were written by a model
-                "background_docs")
+# What a model produced, wiped from the seed. Columns of `articles`, then whole tables.
+# Vectors are bge-m3's, not Claude's, but they belong to theses Claude did not write.
+MODEL_COLUMNS = ("summary", "theses", "themes", "kind",
+                 "analysis_lang", "analysis_model", "analysed_at")
+MODEL_TABLES = ("thesis_vectors", "similarity_links", "digest_audits")
 
 
 def data_suffix(settings: dict) -> str:
@@ -178,11 +173,15 @@ def use_model_data(profile: dict) -> str:
     target.parent.mkdir(parents=True, exist_ok=True)
     if not source.exists():
         return f"new data for {suffix[2:]}: {target} (no local database to seed it from)"
+    # Migrate the local source first: the seed copies a v2 database, never a v1 file
+    from trendsonar import store
+    pipeline = (profile["settings"].get("pipeline") or {})
+    store.init_db(source, int(pipeline.get("min_article_chars", 1_500)))
     seed_model_db(source, target)
     return (f"new data for {suffix[2:]}: {target}, seeded from {source} without anything a "
-            f"model produced — run `trendsonar backfill-themes --profile {name} --llm "
+            f"model produced — run `trendsonar backfill --profile {name} --llm "
             f"claude:{llm_settings(profile['settings'])['claude_model']}` first, or the "
-            f"corpus has no score and the digest no history")
+            f"history has no analysis to match the week against")
 
 
 def seed_model_db(source, target) -> None:
@@ -204,19 +203,16 @@ def seed_model_db(source, target) -> None:
 
 
 def _wipe_model_outputs(db) -> None:
+    """NULL the analysis columns of `articles` and empty the model tables (see above)."""
     with sqlite3.connect(db) as conn:
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(articles_corpus)")}
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(articles)")}
         wiped = [c for c in MODEL_COLUMNS if c in cols]
         if wiped:
-            conn.execute("UPDATE articles_corpus SET " + ", ".join(f"{c} = NULL" for c in wiped))
+            conn.execute("UPDATE articles SET " + ", ".join(f"{c} = NULL" for c in wiped))
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         for table in MODEL_TABLES:
             if table in tables:
                 conn.execute(f"DELETE FROM {table}")
-        # Seen state: only the corpus articles (see the block comment above)
-        if {"seen_articles", "articles_corpus"} <= tables:
-            conn.execute("DELETE FROM seen_articles WHERE id NOT IN "
-                         "(SELECT id FROM articles_corpus)")
     # sqlite3's context manager commits but does not close: closed before the rename
     conn.close()
 

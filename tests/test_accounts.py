@@ -27,7 +27,6 @@ from trendsonar.nodes.accounts import (
     normalize,
     render_signals,
 )
-from trendsonar.nodes.synthesize import AUDIT_SLOT
 from trendsonar.paths import Paths
 
 NOW = datetime(2026, 10, 7, 12, 0, tzinfo=timezone.utc)
@@ -230,19 +229,18 @@ class TestFileAndNode:
         assert "" not in names
         assert len(names) == len(set(names)), "duplicate account"
 
-    def test_node_inserts_the_box_in_the_slot(self, tmp_path):
+    def test_node_returns_the_box_for_the_email(self, tmp_path):
+        """v2: the box goes to state["accounts_html"]; report.render_email places it."""
         node = make_accounts_node(profile_with_fixture(tmp_path))
         recent = datetime.now(timezone.utc).isoformat()
         state = {
-            "digest_html": f"<p>digest</p>{AUDIT_SLOT}<div class='footer'></div>",
             "articles_raw": [{"title": "Quillora lève 30 M€", "summary": "", "url": "u",
                               "source": "Maddyness", "published": recent}],
             "run_log": [], "errors": [],
         }
         out = node(state)
-        assert "SIGNALS ON YOUR ACCOUNTS" in out["digest_html"]
-        assert "Quillora" in out["digest_html"]
-        assert AUDIT_SLOT in out["digest_html"]  # the marker stays for audit and send
+        assert "SIGNALS ON YOUR ACCOUNTS" in out["accounts_html"]
+        assert "Quillora" in out["accounts_html"]
         assert out["run_log"][-1]["node"] == "accounts"
 
     def test_node_without_file_degrades_without_crashing(self, tmp_path):
@@ -250,4 +248,4 @@ class TestFileAndNode:
         node = make_accounts_node(profile_with_fixture(tmp_path, fixture=None))
         out = node({"digest_html": "x", "articles_raw": [], "run_log": [], "errors": []})
         assert out["errors"] and "accounts" in out["errors"][0]
-        assert "digest_html" not in out  # the digest is left untouched
+        assert "accounts_html" not in out  # no box

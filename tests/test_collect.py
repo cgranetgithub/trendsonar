@@ -131,3 +131,204 @@ def test_prerelease_detected_from_tag_url():
     src = {"name": "Ollama Releases", "url": "https://github.com/ollama/ollama/releases.atom"}
     arts = _fetch_feed(_client(body), src, 10)
     assert [a["url"].rsplit("/", 1)[-1] for a in arts] == ["v0.40.0"]
+
+
+# ── the collect node: window, cap after the window, report (v2) ─────────────
+
+def _rss(*items) -> bytes:
+    """An RSS feed; each item is (link, pubDate or None)."""
+    body = "".join(
+        f"<item><title>T {link}</title><link>{link}</link>"
+        + (f"<pubDate>{date}</pubDate>" if date else "") + "</item>"
+        for link, date in items)
+    return f"<rss version='2.0'><channel><title>F</title>{body}</channel></rss>".encode()
+
+
+FEEDS = {
+    # Not sorted: an old post listed first, then three fresh ones
+    "https://a.example/rss": _rss(
+        ("https://a.example/old", "Mon, 02 Nov 2026 08:00:00 +0000"),
+        ("https://a.example/1", "Tue, 01 Dec 2026 08:00:00 +0000"),
+        ("https://a.example/2", "Wed, 02 Dec 2026 08:00:00 +0000"),
+        ("https://a.example/3", "Thu, 03 Dec 2026 08:00:00 +0000")),
+    # Undated entry: collection date, in the window, date_known False; and an entry that
+    # the first feed also carries (two sections of one outlet)
+    "https://b.example/rss": _rss(("https://b.example/undated", None),
+                                  ("https://a.example/3", "Thu, 03 Dec 2026 08:00:00 +0000")),
+    "https://dead.example/rss": None,
+}
+
+
+@pytest.fixture
+def feeds(monkeypatch):
+    from trendsonar.nodes import collect as col
+
+    def handler(request):
+        body = FEEDS[str(request.url)]
+        if body is None:
+            return httpx.Response(404, content=b"gone")
+        return httpx.Response(200, content=body, headers={"content-type": "application/xml"})
+
+    real_client = httpx.Client
+    monkeypatch.setattr(col.httpx, "Client",
+                        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
+
+
+def _node_profile(tmp_path, cap=2) -> dict:
+    from trendsonar.paths import Paths
+    return {"name": "p", "paths": Paths(tmp_path / "c", tmp_path / "d"),
+            "sources": [{"name": "A", "url": "https://a.example/rss"},
+                        {"name": "B", "url": "https://b.example/rss"},
+                        {"name": "Dead", "url": "https://dead.example/rss"}],
+            "settings": {"pipeline": {"max_articles_per_source": cap}}}
+
+
+def test_collect_keeps_the_window_then_caps_most_recent_first(tmp_path, feeds):
+    from trendsonar.nodes.collect import make_collect_node
+    out = make_collect_node(_node_profile(tmp_path))(
+        {"errors": [], "run_log": [], "run_date": "2026-12-05"})
+    assert out["window"] == {"start": "2026-11-28", "end": "2026-12-05"}
+    urls = [a["url"] for a in out["collected"]]
+    # A: the old post is outside the window; of the 3 fresh ones the 2 most recent are kept.
+    # B: its copy of a.example/3 is the same entry (same id), counted once.
+    assert urls == ["https://a.example/3", "https://a.example/2", "https://b.example/undated"]
+    assert out["articles_raw"] == out["collected"]
+    undated = out["collected"][-1]
+    assert undated["date_known"] is False and undated["origin"] == "rss"
+    assert out["collected"][0]["date_known"] is True
+
+    rows = {r["name"]: r for r in out["collect_report"]["sources"]}
+    assert rows["A"] == {"name": "A", "url": "https://a.example/rss", "entries": 4,
+                         "in_window": 3, "kept": 2, "error": "", "since": None}
+    assert rows["B"]["entries"] == 2 and rows["B"]["in_window"] == 2 and rows["B"]["kept"] == 1
+    assert rows["Dead"]["entries"] == 0 and "404" in rows["Dead"]["error"]
+    assert out["collect_report"]["no_collect"] is False
+    summary = out["run_log"][-1]["summary"]
+    assert "2/3 sources parsed" in summary and "failed: Dead" in summary
+    assert "6 entries, 5 published since 2026-11-28 · 3 kept" in summary
+
+
+def test_collect_window_reaches_back_to_the_last_delivery(tmp_path, feeds):
+    """A missed week: the window starts at last_sent, the November post is back in."""
+    from trendsonar import store
+    from trendsonar.nodes.collect import make_collect_node
+    profile = _node_profile(tmp_path, cap=10)
+    db = profile["paths"].db("p")
+    store.init_db(db)
+    store.set_meta(db, "last_sent", "2026-11-14")
+    out = make_collect_node(profile)({"errors": [], "run_log": [], "run_date": "2026-12-05"})
+    assert out["window"]["start"] == "2026-11-14"
+    assert "https://a.example/old" not in [a["url"] for a in out["collected"]]   # Nov 2
+    store.set_meta(db, "last_sent", "2026-10-01")    # never more than 21 days back
+    out = make_collect_node(profile)({"errors": [], "run_log": [], "run_date": "2026-12-05"})
+    assert out["window"]["start"] == "2026-11-14"
+
+
+def test_select_in_window():
+    from trendsonar.nodes.collect import select_in_window
+    entries = [{"published": "2026-11-01"}, {"published": "2026-12-02T10:00:00+00:00"},
+               {"published": "2026-12-04"}, {"published": "2026-11-28"}]
+    in_window, kept = select_in_window(entries, "2026-11-28", 2)
+    assert len(in_window) == 3
+    assert [a["published"][:10] for a in kept] == ["2026-12-04", "2026-12-02"]
+
+
+def test_entry_date_none_when_the_feed_gives_none():
+    from trendsonar.nodes.collect import _entry_date
+    entry = feedparser.parse(b"<rss><channel><item><title>x</title></item></channel></rss>").entries[0]
+    assert _entry_date(entry) is None
+
+
+# ── failed feeds read from the missed days; undated feeds keep their first entries ──
+
+def test_a_failed_feed_is_read_from_its_missed_days_then_cleared(tmp_path, feeds, monkeypatch):
+    """
+    Week 1 (run 2026-11-28, window from 11-21): feed A answers 404 — its entries of the
+    week are missed. Week 2 (run 12-05, last_sent 11-28): A answers again and is read from
+    11-21, not from the window start, then the failure is cleared.
+    """
+    from trendsonar import store
+    from trendsonar.nodes.collect import make_collect_node
+    profile = _node_profile(tmp_path, cap=10)
+    db = profile["paths"].db("p")
+    monkeypatch.setitem(FEEDS, "https://a.example/rss", None)          # A is down
+    out = make_collect_node(profile)({"errors": [], "run_log": [], "run_date": "2026-11-28"})
+    assert out["window"]["start"] == "2026-11-21"
+    assert store.feed_failures(db) == {"https://a.example/rss": "2026-11-21",
+                                       "https://dead.example/rss": "2026-11-21"}
+    assert "read from the missed days on the next runs" in out["run_log"][-1]["summary"]
+
+    store.set_meta(db, "last_sent", "2026-11-28")
+    monkeypatch.setitem(FEEDS, "https://a.example/rss", _rss(
+        ("https://a.example/missed", "Mon, 23 Nov 2026 08:00:00 +0000"),
+        ("https://a.example/older", "Mon, 16 Nov 2026 08:00:00 +0000"),
+        ("https://a.example/3", "Thu, 03 Dec 2026 08:00:00 +0000")))
+    out = make_collect_node(profile)({"errors": [], "run_log": [], "run_date": "2026-12-05"})
+    assert out["window"]["start"] == "2026-11-28"
+    urls = [a["url"] for a in out["collected"]]
+    assert "https://a.example/missed" in urls            # published in the missed week
+    assert "https://a.example/older" not in urls         # before the failed run's window
+    rows = {r["name"]: r for r in out["collect_report"]["sources"]}
+    assert rows["A"]["since"] == "2026-11-21" and rows["A"]["in_window"] == 2
+    assert rows["B"]["since"] is None
+    assert "A since 2026-11-21" in out["run_log"][-1]["summary"]
+    # A answered: cleared. Dead still fails: its first missed day is kept, not moved
+    assert store.feed_failures(db) == {"https://dead.example/rss": "2026-11-21"}
+
+
+def test_a_failed_feed_never_reads_more_than_21_days_back(tmp_path, feeds):
+    from trendsonar import store
+    from trendsonar.nodes.collect import make_collect_node
+    profile = _node_profile(tmp_path, cap=10)
+    db = profile["paths"].db("p")
+    store.init_db(db)
+    store.save_feed_failures(db, {"https://a.example/rss": "2026-09-01"})
+    out = make_collect_node(profile)({"errors": [], "run_log": [], "run_date": "2026-12-05"})
+    rows = {r["name"]: r for r in out["collect_report"]["sources"]}
+    assert rows["A"]["since"] == "2026-11-14"
+    assert "https://a.example/old" not in [a["url"] for a in out["collected"]]   # Nov 2
+
+
+def test_unreadable_feed_failures_are_ignored(tmp_path):
+    from trendsonar import store
+    db = tmp_path / "p.db"
+    store.init_db(db)
+    store.set_meta(db, "feed_failures", "not json")
+    assert store.feed_failures(db) == {}
+    store.set_meta(db, "feed_failures", '{"a": "2026-11-21", "b": "yesterday"}')
+    assert store.feed_failures(db) == {"a": "2026-11-21"}
+
+
+def test_an_undated_feed_keeps_its_first_entries_under_the_cap(tmp_path, feeds, monkeypatch):
+    """
+    Undated entries used to get datetime.now() one by one: lower entries were "newer", and
+    the newest-first cap kept the feed's LAST entries forever. The feed lists newest first,
+    so the cap must keep its first ones.
+    """
+    from trendsonar.nodes.collect import make_collect_node
+    undated = _rss(*[(f"https://u.example/{i}", None) for i in range(1, 21)])
+    monkeypatch.setitem(FEEDS, "https://u.example/rss", undated)
+    profile = _node_profile(tmp_path, cap=8)
+    profile["sources"] = [{"name": "U", "url": "https://u.example/rss"}]
+    out = make_collect_node(profile)({"errors": [], "run_log": [], "run_date": "2026-12-05"})
+    assert [a["url"] for a in out["collected"]] == [f"https://u.example/{i}" for i in range(1, 9)]
+    # One shared collection time, flagged as a guess
+    assert len({a["published"] for a in out["collected"]}) == 1
+    assert all(a["date_known"] is False for a in out["collected"])
+
+
+def test_a_widened_feed_keeps_its_missed_days_despite_the_cap(tmp_path, feeds, monkeypatch):
+    """Cap 1: the busy current week must not push the missed week's entry out."""
+    from trendsonar import store
+    from trendsonar.nodes.collect import make_collect_node
+    profile = _node_profile(tmp_path, cap=1)
+    db = profile["paths"].db("p")
+    store.init_db(db)
+    store.save_feed_failures(db, {"https://a.example/rss": "2026-11-21"})
+    store.set_meta(db, "last_sent", "2026-11-28")
+    monkeypatch.setitem(FEEDS, "https://a.example/rss", _rss(
+        ("https://a.example/missed", "Mon, 23 Nov 2026 08:00:00 +0000"),
+        ("https://a.example/new", "Thu, 03 Dec 2026 08:00:00 +0000")))
+    out = make_collect_node(profile)({"errors": [], "run_log": [], "run_date": "2026-12-05"})
+    urls = [a["url"] for a in out["collected"]]
+    assert "https://a.example/missed" in urls and "https://a.example/new" in urls

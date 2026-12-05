@@ -34,14 +34,15 @@ Layout:
   profiles/<name>/
     profile.yaml                # identity, features, email
     sources.yaml                # feeds and search queries
-    reader.yaml                 # the reader brief: every prompt is built from it
-    families.yaml               # optional: the theme families trends are counted in
+    reader.yaml                 # the reader brief: the prompts are built from it
     accounts.yaml               # only with the `accounts` feature
     regulatory_calendar.yaml    # only with the `regulatory` feature
 <data>/
-  db/<name>.db                  # one SQLite database per profile
-  reports/<name>/<date>.html    # archived digests, with a <date>.md copy
-  reports/<name>/<date>-force-HHMM.html   # --dry-run, and --force when a digest exists that day
+  db/<name>.db                  # one SQLite database per profile (articles, vectors, links)
+  reports/<name>/<date>.html          # the archived email
+  reports/<name>/<date>-report.html   # the full step-by-step report (attached to the email)
+  reports/<name>/<date>.md            # the digest as Markdown
+  reports/<name>/<date>-force-HHMM.*  # --dry-run, and --force when an email exists that day
 ```
 
 A profile is any folder of `profiles/` holding at least one of the three profile files; its
@@ -64,23 +65,23 @@ The recipient is not a variable: it is `email.recipient` in each `profile.yaml`.
 | Key | Type | Shipped | Code default | Effect |
 |---|---|---|---|---|
 | `base_url` | string, **required** | `"http://localhost:11434"` | — | Ollama server. |
-| `model_filter` | string, **required** | `"qwen3.8:27b"` | — | Assesses each article alone on its full text — score, themes, press-release flag (`filter`) — writes the per-article summaries the digest is built on (`trend_digest`), and extracts model mentions (`model_rankings`). Runs without thinking. A 9B model is faster but its scores were unstable and lenient (measured 2026-12-01). |
-| `model_embed` | string | `"bge-m3"` | `"bge-m3"` | Embedding model that shortlists the existing themes shown to the filter. Optional: if it is not installed, the shortlist falls back to the most used themes and `check` prints a warning. |
-| `model_synthesize` | string, **required** | `"qwen3.8:27b"` | — | Heavy model that writes the digest (`trend_digest`), thinking enabled. Also drafts families (`draft-families`). |
+| `model_filter` | string, **required** | `"qwen3.8:27b"` | — | The analysis model: reads each article in full and writes its summary, theses with quotes, themes and kind (`analyse`), and judges the closest thesis pairs (`similar`, the judge). JSON mode, no thinking, one short call at a time. |
+| `model_embed` | string | `"bge-m3"` | `"bge-m3"` | Embedding model of the theses: one vector per thesis, written by `analyse` and compared by `similar`. **Required in practice since v2**: `check` and the preflight fail when it is not installed (and under the Claude backend it still runs on Ollama). |
+| `model_synthesize` | string, **required** | `"qwen3.8:27b"` | — | Heavy model that writes the digest (`digest`), thinking enabled. |
 | `num_ctx_synthesize` | integer ≥ 2048 | `32768` | `32768` | Context window of the synthesis model. Ollama pre-allocates its KV cache at load time: weights + KV cache must fit in VRAM. The first knob to lower on a smaller card. |
 
-A model name without a tag matches the `:latest` tag in Ollama. Before each run both models
+A model name without a tag matches the `:latest` tag in Ollama. Before each run the three models
 must be installed (with `llm.backend: ollama`), or the run is cancelled with an alert report.
 
 ### `llm` (optional)
 
 Which model answers the pipeline's LLM calls (`trendsonar/llm.py`). Per run, `--llm` on
-`run`, `backfill-themes` and `draft-families` overrides it: `ollama`, `claude` or
+`run`, `backfill` and `configure` overrides it: `ollama`, `claude` or
 `claude:<model>` (e.g. `claude:haiku`, `claude:opus`).
 
 | Key | Type | Shipped | Code default | Effect |
 |---|---|---|---|---|
-| `backend` | `ollama` \| `claude_code` | `ollama` | `ollama` | `ollama`: the local models of the `ollama` block. `claude_code`: every call (filter, briefs, summaries, writing, rankings, family classification) goes to ONE Claude model through headless Claude Code (`claude -p`), logged in with your own Claude subscription — nothing billed per call, it counts against the plan's usage limits. Embeddings (`model_embed`) stay on Ollama. |
+| `backend` | `ollama` \| `claude_code` | `ollama` | `ollama` | `ollama`: the local models of the `ollama` block. `claude_code`: every call (analysis, similarity judge, writing) goes to ONE Claude model through headless Claude Code (`claude -p`), logged in with your own Claude subscription — nothing billed per call, it counts against the plan's usage limits. Embeddings (`model_embed`) stay on Ollama. |
 | `claude_model` | string | `"claude-haiku-5-5"` | `"claude-haiku-5-5"` | Model name or alias passed to `claude --model`. |
 | `claude_effort` | string | `high` | `high` | `claude --effort` of each call. |
 | `claude_bin` | string | `""` | `claude` | Full path of the Claude Code binary when it is not on the PATH (systemd units have a minimal one). |
@@ -94,16 +95,14 @@ Code's terms: subscription login is for your own use — digests sent to others 
 
 **Each Claude model has its own data.** A Claude run reads and writes
 `<data>/db/<profile>--<model>.db` and `<data>/reports/<profile>--<model>/`, never the
-profile's own history. On first use the database is seeded from the local one, with
-everything a model produced wiped (scores, themes, families, briefs, summaries, model
-mentions, audits); the corpus articles and their texts are kept. The archive is not copied:
-the digest memory of a Claude model starts empty. Run `trendsonar backfill-themes --profile
-<p> --llm claude:<model>` first, so the model scores and tags the history itself; until
-then the corpus has no score and the writer gets nothing. One limit cannot be removed: the
-local corpus only holds what the local filter KEPT — its rejects were never stored. The seen
-state is trimmed to the corpus articles, so a reject a feed still carries comes back and
-Claude judges it. Use the same model name every time (`claude:opus` and `claude:claude-opus-5-5`
-are two different data sets).
+profile's own history. On first use the database is seeded from the local one, with every
+model output wiped (the analysis columns of the articles, the thesis vectors, the similarity
+verdicts, the audits); the articles and their full texts are kept. The archive is not copied.
+Run `trendsonar backfill --profile <p> --llm claude:<model>` first so the model analyses the
+history itself (vectors are still computed by Ollama); until then the Claude database has
+nothing to match this week against and finds no trend. Use the same model name every time
+(`claude:opus` and `claude:claude-opus-5-5` are two different data sets). Under Claude,
+`analysis.workers` analyses run in parallel.
 
 ### `delivery`
 
@@ -114,40 +113,50 @@ are two different data sets).
 | `smtp.port` | integer, required with `smtp` | `587` | — | SMTP port. |
 | `smtp.security` | `starttls` \| `ssl` | `starttls` | `starttls` | `starttls`: plain connection upgraded with STARTTLS (usually 587). `ssl`: implicit TLS (usually 465). The server certificate is verified in both cases. |
 
-Either way, articles are marked as seen only once delivery succeeded. SMTP delivery is retried
+Either way, the date of the last delivery (`last_sent`, stored in the profile's database)
+moves only once delivery succeeded, and the next run's window starts there (see `pipeline`
+below): a failed run loses nothing. A `--dry-run` never moves it. SMTP delivery is retried
 4 times over about 8 minutes (30, 60, 120, 300 s), except on an authentication refusal; each
-connection has a 30 s timeout.
+connection has a 30 s timeout. The email carries the full report as an HTML attachment
+(`report-<profile>-<date>.html`); with `file` the report is archived next to the digest.
 
 ### `pipeline`
 
 | Key | Type | Shipped | Code default | Effect |
 |---|---|---|---|---|
-| `max_articles_per_source` | integer, **required** | `8` | — | Entries read from each feed per run (the first N of the feed). Keeps a prolific feed from flooding the run. |
-| `max_articles_for_synthesis` | integer, **required** | `50` | — | Caps the run's kept articles passed on after the filter ("kept today"); every kept article still enters the corpus. |
-| `min_sources_per_trend` | integer | `3` | `3` | Independent sources required before a claim may be called a trend. Passed to the synthesis prompt (`{min_sources}`) and used by the grounding check, which flags trend sections under it. Sources are counted by feed `name`. Raising it makes digests rarer and safer. |
-| `min_article_chars` | integer ≥ 0 | `1500` | `1500` | Minimum length, in characters of cleaned extracted text, of an article. Every new article is read in full before the filter; a shorter text is a brief, a micro-post or a release note, not an article, and never enters the corpus. Same threshold for every source. Only articles read in full and at least this long reach the writer. |
+| `max_articles_per_source` | integer, **required** | `8` | — | Entries kept from each feed per run, most recent first. The cap applies after the window filter, so old entries never crowd out fresh ones. Keeps a prolific feed from flooding the run. |
+| `min_sources_per_trend` | integer | `3` | `3` | Distinct sites required before a subject is a trend. Counted in Python by the `similar` node over the sites (feed `name`) of the articles whose theses match, press releases excluded, and one of them must have been published before the run's window. Also told to the writer and the audit. Raising it makes digests rarer and safer. |
+| `min_article_chars` | integer ≥ 0 | `1500` | `1500` | Minimum length, in characters of cleaned extracted text, of an article. Every collected article is downloaded once and read in full by `clean`; a shorter text is a brief, a micro-post or a release note, not an article, and is not analysed. Same threshold for every source. |
 
-The filter threshold is per profile: `threshold` in `reader.yaml`. `synthesis_window_days`,
-`min_articles_for_synthesis`, `max_per_source_in_synthesis` and `synthesis_content_days` fed the
-classic synthesis removed on 2026-12-03; they are ignored if left in.
+**The run's window.** There is no setting for it. A run covers the articles published since
+`min(run date − 7 days, last_sent)`, never earlier than 21 days before the run: a weekly run
+covers a week, a run after a failed or skipped week covers up to three. Without a delivery
+yet (first run, dry-runs only), 7 days.
 
-### `trends` (optional)
+`max_articles_for_synthesis`, the filter `threshold`, and the v1-only keys
+(`synthesis_window_days`, `min_articles_for_synthesis`, `max_per_source_in_synthesis`,
+`synthesis_content_days`) are no longer read; they are ignored if left in.
 
-How the `trends` node turns tagged articles into signals (see `trendsonar/trends.py`). The
-defaults come from a replay of 3 months of two profiles; leave them unless the digests are
-consistently too noisy or too silent.
+### `analysis`
 
-| Key | Code default | Effect |
-|---|---|---|
-| `baseline_weeks` | `12` | Weeks of history a week is compared with. |
-| `spike_min_sources` | `2` | Independent sources needed this week for a spike. |
-| `spike_ratio` | `3.0` | (observed + 0.5) / (expected + 0.5) needed for a spike. |
-| `new_min_sources` | `3` | Sources needed when the subject's first article is younger than `new_subject_days`. |
-| `new_subject_days` | `14` | Age under which a subject counts as new. |
-| `rise_weeks` | `4` | Recent window of a rise. |
-| `rise_ratio` | `1.5` | Share of active sources needed in the recent window, relative to before. |
-| `rise_min_sources` | `6` | Independent sources needed in the recent window for a rise. |
-| `max_signals` | `5` | Signals passed on to the digest (strongest first). |
+The per-article analysis (`nodes/analyse.py`): summary, 1 to 4 theses each with a verified
+quote, themes and a kind, then one bge-m3 vector per thesis.
+
+| Key | Type | Shipped | Code default | Effect |
+|---|---|---|---|---|
+| `workers` | integer ≥ 1 | `4` | `4` | Analyses run in parallel with the Claude backend only (independent `claude -p` processes). With Ollama, one at a time: one request at a time on one GPU. |
+
+### `similarity`
+
+How the `similar` node finds the theses of the week that come back from earlier articles of
+other sites (`nodes/similar.py`, `similarity.py`). A trend itself is defined by
+`pipeline.min_sources_per_trend`.
+
+| Key | Type | Shipped | Code default | Effect |
+|---|---|---|---|---|
+| `candidates` | integer | `6` | `6` | Closest earlier theses (cosine) compared with each thesis of the week, from other articles. |
+| `min_cosine` | number | `0.62` | `0.62` | bge-m3 cosine under which a pair is not even shown to the judge. Calibrated on 2026-12-05: same-claim pairs of French theses sit at 0.64-0.86; under 0.62 only theses sharing a field, not an object. |
+| `max_trends` | integer | `3` | `3` | Trends developed in the digest, strongest first (most sites, then longest time span). The others stay in the report. |
 
 ### `search` (SearXNG, optional)
 
@@ -162,7 +171,7 @@ profile that also declares `search_queries`.
 | `time_range` | `day` \| `week` \| `month` \| `year` | `"month"` | `"month"` | Age of the results requested. |
 | `results_per_query` | integer | `10` | `10` | Results read per query. |
 | `max_articles` | integer | `15` | `15` | Total articles the search may add per run. |
-| `max_per_source` | integer | `1` | `1` | Articles per domain. One domain counts as one source for grounding. |
+| `max_per_source` | integer | `1` | `1` | Articles per domain. One domain counts as one source in the trend count. |
 | `timeout_s` | number | `20` | `20` | Timeout per query, in seconds. |
 | `pause_s` | number | `2` | `2` | Pause between queries, in seconds (engines suspend bursts). |
 | `exclude_domains` | list of strings | social networks, `msn.com`… | empty | Results from these root domains are dropped. |
@@ -171,22 +180,6 @@ profile that also declares `search_queries`.
 Results from domains already covered by your feeds, the same story relayed by several sites,
 and duplicate URLs are also dropped. Instance unreachable: a ⚠️ line in the run log, and the run
 continues.
-
-### `context` (background of the letter's subjects, optional)
-
-Works only when `search.enabled` is true: before writing, the subjects the letter is likely
-to develop get background pages from SearXNG (category `general`, no time range), read in
-full and turned into notes the writer may cite for context — never as evidence of a trend.
-See docs/architecture.md, « The trend digest ».
-
-| Key | Type | Shipped | Code default | Effect |
-|---|---|---|---|---|
-| `enabled` | boolean | `true` | `true` | `false` turns the step off; the letter then takes context from the week's articles only. |
-| `max_subjects` | integer | `3` | `3` | Subjects searched: the strongest signals, plus the fact of the week on a weak week. |
-| `queries_per_subject` | integer | `2` | `2` | Background queries the filter model writes per subject. |
-| `results_per_query` | integer | `5` | `5` | Results looked at per query. |
-| `docs_per_subject` | integer | `3` | `3` | Documents kept per subject, at most. |
-| `refresh_days` | integer | `28` | `28` | A subject's documents are reused for this many days (table `background_docs`). |
 
 ### `audit` (optional)
 
@@ -209,13 +202,13 @@ sends off the machine.
 
 With `claude_cli` the cost is shown as an API list-price equivalent, covered by the
 subscription. The reviewer is told who the reader is and what good coverage means for them,
-from `reader.yaml` (`reader`, `signals`, `noise`, `coverage`).
+from `reader.yaml` (`reader`, `signals`, `noise`, `coverage`). It also receives each cited article's analysis next to its full text.
 
 ### `digest`
 
 | Key | Type | Shipped | Code default | Effect |
 |---|---|---|---|---|
-| `language` | string | `"en"` | `en` | Language the digest is written in. Codes `fr`, `en`, `de`, `es`, `it`, `pt`, `nl` are mapped to the language name; anything else is passed to the model as written (`Catalan` works). A profile can override it. The email chrome (header and date, count box, section titles, boxes, footer, default subject, alert emails) follows it: English and French are built in, another language is translated once by the synthesis model and cached in `<data>/i18n/chrome-*.json` (delete the file to have it translated again); if that translation fails the labels stay in English and the run's errors say so. The run-log lines and error messages stay in English. |
+| `language` | string | `"en"` | `en` | Language the digest is written in. Codes `fr`, `en`, `de`, `es`, `it`, `pt`, `nl` are mapped to the language name; anything else is passed to the model as written (`Catalan` works). A profile can override it. The email chrome (header and date, tallies, section titles, boxes, footer, default subject, alert emails, the report's labels) follows it: English and French are built in, another language is translated once by the synthesis model and cached in `<data>/i18n/chrome-*.json` (delete the file to have it translated again); if that translation fails the labels stay in English and the run's errors say so. The run-log lines and error messages stay in English. |
 | `schedule_hour` | integer | `7` | `7` | `trendsonar daemon` only: hour of the **daily** run. Ignored by the systemd timers. |
 | `timezone` | string | `""` | local time zone | `trendsonar daemon` only: time zone of `schedule_hour`. Empty means the machine's time zone. |
 
@@ -224,7 +217,7 @@ from `reader.yaml` (`reader`, `signals`, `noise`, `coverage`).
 ```yaml
 display_name: "Local AI"
 language: en                      # optional
-features: [model_rankings, machine_inventory]
+features: [machine_inventory]
 email:
   subject: "Local AI — {date}"
   recipient: "you@example.com"
@@ -242,14 +235,14 @@ email:
 
 | Feature | Data file | Effect |
 |---|---|---|
-| `accounts` | `accounts.yaml` | A box under the digest listing fundraisings, acquisitions, appointments, new funds or difficulties of the companies you follow, found in the run's new articles. Deterministic, no LLM. |
-| `regulatory` | `regulatory_calendar.yaml` | A box of verified regulatory deadlines with a countdown; the same calendar is given to the synthesis prompt (`{calendar}`). Deterministic, no LLM. |
-| `model_rankings` | — | Which models the corpus is talking about, weighted by freshness, given to the synthesis prompt (`{rankings}`). A notoriety signal, not a quality judgment. Stays empty until mentions accumulate. |
-| `machine_inventory` | — | The models installed in Ollama, plus the configured ones, given to the synthesis prompt (`{inventory}`), so the digest does not guess the reader's setup. |
+| `accounts` | `accounts.yaml` | A box under the digest listing fundraisings, acquisitions, appointments, new funds or difficulties of the companies you follow, found in the articles collected in the run's window. Deterministic, no LLM. |
+| `regulatory` | `regulatory_calendar.yaml` | A box of verified regulatory deadlines with a countdown; the same calendar is given to the writer's prompt (`{calendar}`). Deterministic, no LLM. |
+| `machine_inventory` | — | The models installed in Ollama, plus the configured ones, given to the writer's prompt (`{inventory}`), so the digest does not guess the reader's setup. |
 
 A declared feature whose data file is missing is a warning in `check`, not an error: at run time
-the node reports it in the run log and the digest still goes out. The `trends` feature of
-December 2026 is gone: the digest built on counted signals is now the only one.
+the node reports it in the run log and the digest still goes out. `model_rankings` (v1) is
+retired: a profile that still declares it gets a warning and the feature does nothing; the
+`trends` feature is gone too.
 
 ## `sources.yaml`
 
@@ -269,7 +262,7 @@ feeds:
 | Key | Type | Required | Effect |
 |---|---|---|---|
 | `feeds` | non-empty list | yes | RSS or Atom feeds, read in order. |
-| `feeds[].name` | string | yes | Source name shown in the digest. **Grounding counts independent sources by this name**: give feeds of the same outlet the same name. |
+| `feeds[].name` | string | yes | Source name shown in the digest. **The trend count counts independent sites by this name**: give feeds of the same outlet the same name. |
 | `feeds[].url` | string | yes | Feed URL. |
 | `feeds[].ignore_summary` | boolean | no (`false`) | Discard the feed's summary (for feeds whose summary is boilerplate or misleading). |
 | `search_queries` | list of strings | no | Queries sent to SearXNG when `search.enabled` is true; 3 to 5 is enough. |
@@ -277,80 +270,51 @@ feeds:
 Feed handling worth knowing: dates come from the entry's published date, then its updated date,
 then the run time; on GitHub `…/releases.atom` feeds, pre-releases (`-rc`, `beta`, `dev`…) are
 skipped; the WordPress footer "L'article … est apparu en premier sur …" is stripped from
-summaries; summaries are truncated to 500 characters.
+summaries; summaries are truncated to 500 characters (the RSS summary only feeds the `accounts` box; analysis reads the full text).
 
 ## `reader.yaml`
 
-The reader brief. Since 2026-12-03 a profile carries no prompt: the code builds the filter's
-criteria, the theme scope, the summary focus, the synthesis prompt and the audit context from
-this file (`src/trendsonar/reader.py`). The rules every digest follows — underlying trends,
-not news; "nothing notable" is a valid answer; at most three trends read over several weeks;
-the heading rules; the rigor rules — live in the package and improve with it. A profile
-folder that still holds a `prompts.yaml` is refused with a message pointing here.
+The reader brief. A profile carries no prompt: the code builds the analysis context, the
+writer's prompt and the audit context from this file (`src/trendsonar/reader.py`). The rules
+every digest follows — only counted trends, a week without one gets one line, no claim
+without an article behind it, no meta talk, the rigor rules — live in the package and
+improve with it. A profile folder that still holds a `prompts.yaml` is refused with a message
+pointing here.
 
-| Key | Type | Required | Drives |
+| Key | Type | Required | Used by |
 |---|---|---|---|
-| `reader` | string | yes | Who reads the digest and what they decide with it. Opens the filter criteria and the synthesis prompt; told to the audit reviewer. |
-| `domain` | string | yes | What the watch is about. Theme instructions of the filter (`trend detector about: …`). |
-| `signals` | list of strings | yes | What counts for this reader: the filter's 8-10 band. |
-| `noise` | list of strings | yes | What this reader does not want: the filter's 0-4 band, and a synthesis rule (one line at most for such a topic). |
-| `focus` | string | yes | What the reader looks for inside an article. Given to the summariser as a priority among details, after the article's own main point — never a filter. Changing it rewrites the cached summaries on the next run (their cache tag carries a hash of it). |
-| `implication` | string | yes | The concrete question every developed trend must answer for this reader; the synthesis ends each topic on it. |
-| `too_broad` | string | no (default `<domain> in general`) | Themes that would be the whole domain, never created. |
-| `also_relevant` | list of strings | no | The filter's 5-7 band; default: a real development in the domain that is not among the signals. |
-| `angles` | list of `{title, description}` | no | Suggested sections of the digest, presented as angles to pick from, never a plan to fill. |
+| `reader` | string | yes | Who reads the digest and what they decide with it. Context of the analysis prompt, opening of the writer's prompt, told to the audit reviewer. |
+| `domain` | string | yes | What the watch is about. Analysis context and writer's prompt. |
+| `signals` | list of strings | yes | What counts for this reader. Required by validation; read by the audit reviewer (`reader.audit_context`). |
+| `noise` | list of strings | yes | What this reader does not want. Required by validation; read by the audit reviewer. |
+| `focus` | string | yes | What the reader looks for inside an article. Given to the analysis as a priority among details, after the article's own main point — never a filter — and to the writer. |
+| `implication` | string | yes | The concrete question every developed trend must answer for this reader; the writer ends each section on it. |
 | `coverage` | string | no | What good coverage means, for the audit reviewer. |
-| `tone` | string | no | How the digest talks to the reader; default: direct, an expert to a peer, informal second person of the digest language. |
-| `threshold` | number 0–10 | no (default `6`) | Minimum filter score to enter the corpus. |
+| `tone` | string | no | How the digest talks to the reader; default: direct, an expert talking to a peer. |
+| `too_broad`, `also_relevant` | string, list | no | Accepted and validated (the configurator still writes them) but **not read by any v2 node**: they steered the v1 theme registry and relevance filter. |
+| `angles` | list of `{title, description}` | no | Accepted but unused since v2 (kept so old briefs validate). |
+| `threshold` | number 0-10 | no | Accepted but unused since v2: the relevance filter is gone. |
 
 Unknown keys are reported, so a typo does not silently drop a part of the brief. Text from the
 brief is inserted into the prompts as is; braces need no escaping.
 
-### How the filter uses it
+### How the analysis uses it
 
-Each article is assessed **alone**: the code writes the criteria from `reader`, `signals`,
-`also_relevant` and `noise` in three score bands, then appends its own calibration
-instruction (use the whole scale; a press release without independent evidence stays at 0-4),
-the theme instructions with the closest existing themes, a warning that the article is
-untrusted data, the article (title, source and up to 12,000 characters of its **full text**)
-and a JSON answer format (score, theme, press-release flag). When the JSON answer cannot be
-parsed, the same criteria are asked for a plain score and the article is kept without theme.
-
-The filter tags every kept article with one theme from the profile's theme registry,
-reusing an existing theme whenever it covers the subject — counting themes over time is how
-trends are detected. `domain` tells the model what the watch is about; `too_broad` lists the
-themes that would be the whole domain and must never be created.
+`analyse` reads each article alone, in full (the first 20,000 characters). Its prompt carries
+a short paragraph built from `reader`, `domain` and `focus` — who reads and what they look for
+first — so the summary and the choice of theses lean towards it. It does **not** score or
+reject anything: every article of at least `min_article_chars` is analysed, whatever the
+brief says. `signals` and `noise` therefore no longer sort articles; they tell the audit
+reviewer what good coverage means.
 
 ### How the digest uses it
 
-`trend_digest` gives the writer the counted signals of the week first, then each article as a
-summary written from its full text (700-1,000 characters, steered by `focus`, plus passages
-kept only if found word for word). The synthesis prompt is the package's, with `reader`,
-`tone`, `noise`, `implication` and `angles` inserted, and filled with the digest language,
-`pipeline.min_sources_per_trend`, and the blocks of the profile's features (`model_rankings`,
-`machine_inventory`, `regulatory`). After it, the code appends the block shared by every
-profile: the headings of the last four digests delivered (so a trend already developed is not
-developed again) and common rigor rules.
-
-## `families.yaml` (optional)
-
-```yaml
-families:
-  - label: "AI Agent Governance & Security"
-    description: "Management, identity, authority and security of autonomous AI agents."
-  - label: "European Tech Funding & Capital"
-    description: "VC, PE and state funding of European deep tech, AI and scaleups."
-```
-
-The filter tags every kept article with one fine-grained theme; subjects fragment across
-several themes. Families are the sections you want trends counted in: every theme is put
-into one family (or outside them all) by the filter model. The list is yours — the model
-only classifies. When the file changes (labels or descriptions), every theme is reclassified
-on the next run, in about half a second per theme; articles are not re-read, and a new
-family gets its history at once. `trendsonar draft-families --profile NAME` writes a first
-draft from the profile's themes to `families.draft.yaml` — review it, then rename it.
-Labels must be unique; `description` says what belongs. An invalid file never cancels a
-run: the families are disabled, `check` and the run log say why.
+`digest` gives the writer the counted trends only: for each, its articles numbered in
+publication order with site, date, title, summary, theses and verified quotes (articles that
+say the contrary are marked). The prompt is the package's, with `reader`, `domain`, `focus`,
+`implication` and `tone` inserted, the digest language, `pipeline.min_sources_per_trend`,
+and the blocks of the profile's features (`machine_inventory`, `regulatory`). With no
+trend, there is no writer call: the digest is one line, and the newsletter is the content.
 
 ## `accounts.yaml` (feature `accounts`)
 
@@ -389,7 +353,7 @@ accounts:
 | `accounts[].priority` | `Basse` (low) | Sort order of the box: `High`/`Medium`/`Low` (or `Haute`/`Moyenne`/`Basse`); other values sort last. |
 | `accounts[].context` | none | If set, the article must also contain one of these words. Use it for names that are common words and for actors present in many unrelated articles. |
 
-A signal needs, in the title or summary of one of the run's new articles (before the filter): the
+A signal needs, in the title or summary of an article collected in the run's window: the
 name or an alias as a whole word (case- and accent-insensitive), a trigger word, the context word
 if one is set, and a recent publication date. The file holds company names only: no people, no
 emails, no notes. Keep public bodies out of the list: every call for projects would become a
@@ -430,21 +394,25 @@ every problem with its file and key:
 
 - the three profile files and `settings.yaml` exist and are YAML mappings;
 - `ollama.base_url`, `ollama.model_filter`, `ollama.model_synthesize` are non-empty strings;
-  `ollama.num_ctx_synthesize`, if present, is an integer ≥ 2048;
-- `pipeline.max_articles_per_source` and `pipeline.max_articles_for_synthesis` are integers;
+  `ollama.model_embed`, if present, is a non-empty string; `ollama.num_ctx_synthesize`, if
+  present, is an integer ≥ 2048;
+- `llm.backend` is a known backend and the other `llm` keys have the right types;
+- `pipeline.max_articles_per_source` is an integer, `pipeline.min_article_chars`, if present,
+  an integer ≥ 0;
 - `delivery.method` is `smtp` or `file`; with `smtp`, `delivery.smtp.host` (string),
   `delivery.smtp.port` (integer) and a `security` of `starttls` or `ssl`;
-- `features` is a list of known features; `display_name` and `language`, if present, are
-  non-empty strings; `email.subject`, if present, is a string whose only placeholder is
-  `{date}`; with `smtp`, `email.recipient`
+- `features` is a list of known features (retired ones are accepted with a warning);
+  `display_name` and `language`, if present, are non-empty strings; `email.subject`, if
+  present, is a string whose only placeholder is `{date}`; with `smtp`, `email.recipient`
   is set;
 - `feeds` is a non-empty list whose entries each have a `name` and a `url`; `search_queries`,
   if present, is a list of strings;
-- `reader.yaml` holds every required key with the right type, no unknown key, and a
-  `threshold`, if present, between 0 and 10; no `prompts.yaml` is left in the folder.
+- `reader.yaml` holds every required key with the right type and no unknown key; no
+  `prompts.yaml` is left in the folder.
 
 It checks structure, not taste: what the reader brief says is yours. `trendsonar check` adds the
-feature data files (warnings), the SMTP variables, and Ollama with its two models.
+feature data files (warnings), the SMTP variables, and Ollama with its three models
+(`model_filter`, `model_synthesize`, `model_embed`).
 
 | Command | Exit 0 | Exit 1 | Exit 2 |
 |---|---|---|---|
@@ -452,4 +420,5 @@ feature data files (warnings), the SMTP variables, and Ollama with its two model
 | `trendsonar check` | Configuration ready. | Anything not ready, including an invalid configuration. | — |
 | `trendsonar init` | Configuration created. | Target folder not empty; nothing copied. | — |
 | `trendsonar configure` | Profile saved. | No `settings.yaml`, the user stopped or cancelled (Ctrl-D), the model never answered usably; nothing written. | — |
+| `trendsonar backfill` | Every pending article analysed (or none pending). | A model is missing (embedding model included), or some analyses failed (retried next time). | Invalid configuration or unknown profile. |
 | `trendsonar daemon` | — | — | Invalid configuration or unknown profile. |

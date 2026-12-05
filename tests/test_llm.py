@@ -83,20 +83,38 @@ def test_cli_accepts_llm_and_no_collect():
     args = build_parser().parse_args(["run", "--profile", "p", "--llm", "claude:opus",
                                       "--no-collect", "--dry-run"])
     assert args.llm == "claude:opus" and args.no_collect and args.dry_run
-    args = build_parser().parse_args(["backfill-themes", "--profile", "p", "--llm", "claude"])
-    assert args.llm == "claude"
 
 
-def test_preflight_with_claude_checks_the_binary_and_never_fails_on_ollama(monkeypatch):
+def test_preflight_with_claude_checks_the_binary_then_the_embedding_model(monkeypatch):
+    """
+    v2: the thesis vectors need bge-m3 on Ollama whatever the chat backend — Ollama down or
+    the embedding model missing cancels the run; the local chat models are not required.
+    """
     profile = {"settings": _settings(backend="claude_code", claude_bin="no-such-claude-xyz")}
-    polled = []
-    monkeypatch.setattr("trendsonar.main.wait_for_ollama", lambda url: polled.append(url))
+    polled, answer = [], {"models": None}
+    monkeypatch.setattr("trendsonar.main.wait_for_ollama",
+                        lambda url: polled.append(url) or answer["models"])
     missing = check_models(profile)
     assert len(missing) == 1 and "no-such-claude-xyz" in missing[0]
     assert polled == []                      # binary missing: nothing else is waited for
     monkeypatch.setattr(llm.shutil, "which", lambda b: "/usr/bin/" + b)
-    # Ollama down (wait returns None) only costs the embeddings: not a missing model
-    assert check_models(profile) == [] and polled == ["http://x"]
+    missing = check_models(profile)          # Ollama down
+    assert len(missing) == 1 and "Ollama unreachable" in missing[0]
+    answer["models"] = {"other:latest"}
+    assert check_models(profile) == ["bge-m3"]
+    answer["models"] = {"bge-m3:latest"}     # the local chat models are not needed
+    assert check_models(profile) == []
+
+
+def test_preflight_with_ollama_requires_the_embedding_model(monkeypatch):
+    profile = {"settings": _settings()}
+    monkeypatch.setattr("trendsonar.main.wait_for_ollama",
+                        lambda url: {"small:9b", "big:27b"})
+    assert check_models(profile) == ["bge-m3"]
+    profile["settings"]["ollama"]["model_embed"] = "nomic-embed"
+    monkeypatch.setattr("trendsonar.main.wait_for_ollama",
+                        lambda url: {"small:9b", "big:27b", "nomic-embed:latest"})
+    assert check_models(profile) == []
 
 
 def test_bad_llm_option_exits_2(monkeypatch, tmp_path, capsys):
@@ -110,17 +128,20 @@ def test_bad_llm_option_exits_2(monkeypatch, tmp_path, capsys):
 # ── separate data per cloud model ─────────────────────────────────────────────
 
 def _seed_db(path):
+    """A v2 local database holding one analysed article, its vectors, a link and an audit."""
     import sqlite3
+    from trendsonar import store
+    store.init_db(path)
+    store.upsert_article(path, {"id": "a", "url": "https://x/a", "status": "ok",
+                                "full_text": "text", "length": 4, "source": "S"})
+    store.save_analysis(path, "a", {"summary": "s", "theses": [{"text": "t", "quote": "q",
+                                                                "quote_ok": True}],
+                                    "themes": ["x"], "kind": "news"}, "local:27b", "en")
+    store.save_vectors(path, "a", [b"\x00\x00\x80?"], "bge-m3")
+    store.save_link(path, "a", 0, "b", 0, 0.9, "same_claim", "local:27b")
     with sqlite3.connect(path) as c:
-        c.execute("CREATE TABLE articles_corpus (id TEXT, full_text TEXT, fetch_status TEXT, "
-                  "score REAL, brief TEXT, digest_summary TEXT, press_release INT, "
-                  "themes_assessed_at TEXT)")
-        c.execute("INSERT INTO articles_corpus VALUES ('a', 'text', 'ok', 9, 'b', 's', 1, 'now')")
-        c.execute("CREATE TABLE themes (id INT, label TEXT)")
-        c.execute("INSERT INTO themes VALUES (1, 'x')")
-        c.execute("CREATE TABLE seen_articles (id TEXT)")
-        # 'a' is in the corpus; 'rejected' was scored under the threshold by the local filter
-        c.execute("INSERT INTO seen_articles VALUES ('a'), ('rejected')")
+        c.execute("CREATE TABLE digest_audits (id INTEGER PRIMARY KEY, overall REAL)")
+        c.execute("INSERT INTO digest_audits (overall) VALUES (5)")
 
 
 def test_claude_run_gets_its_own_seeded_data(tmp_path):
@@ -136,24 +157,49 @@ def test_claude_run_gets_its_own_seeded_data(tmp_path):
 
     note = llm.use_model_data(profile)
     new_db = tmp_path / "data" / "db" / "local-ai--claude-opus-5-5.db"
-    assert "backfill-themes" in note and profile["paths"].db("local-ai") == new_db
+    assert "trendsonar backfill --profile local-ai" in note
+    assert profile["paths"].db("local-ai") == new_db
     with sqlite3.connect(new_db) as c:
-        # texts and seen state kept, everything a model produced wiped
-        assert c.execute("SELECT full_text, fetch_status, score, brief, digest_summary, "
-                         "press_release, themes_assessed_at FROM articles_corpus").fetchone() \
-            == ("text", "ok", None, None, None, None, None)
-        assert c.execute("SELECT count(*) FROM themes").fetchone() == (0,)
-        assert c.execute("SELECT count(*) FROM seen_articles").fetchone() == (1,)
+        # the article, its text and its read verdict kept; everything a model produced wiped
+        assert c.execute("SELECT full_text, status, summary, theses, themes, kind, "
+                         "analysis_lang, analysis_model, analysed_at FROM articles").fetchone() \
+            == ("text", "ok", None, None, None, None, None, None, None)
+        for table in ("thesis_vectors", "similarity_links", "digest_audits"):
+            assert c.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
     with sqlite3.connect(paths.db("local-ai")) as c:   # the local history is untouched
-        assert c.execute("SELECT score, brief FROM articles_corpus").fetchone() == (9, "b")
-        assert c.execute("SELECT count(*) FROM seen_articles").fetchone() == (2,)
-    # The local digests are not copied: their headings would become Claude's memory
+        assert c.execute("SELECT summary, kind FROM articles").fetchone() == ("s", "news")
+        assert c.execute("SELECT count(*) FROM thesis_vectors").fetchone() == (1,)
+    # The local emails are not copied: the Claude history starts empty
     assert not profile["paths"].reports("local-ai").exists()
     assert not list((tmp_path / "data" / "db").glob("*.seeding-*"))
 
     # Second run: the model's data is reused as it is, no new seed
     profile["paths"] = paths
     assert llm.use_model_data(profile) == ""
+
+
+def test_a_v1_source_is_migrated_before_the_seed(tmp_path):
+    """A Claude database is never seeded from a v1 file (docs/v2-plan.md)."""
+    import sqlite3
+    from trendsonar.paths import Paths
+    paths = Paths(tmp_path / "config", tmp_path / "data")
+    paths.db_dir.mkdir(parents=True)
+    with sqlite3.connect(paths.db("p")) as c:
+        c.execute("CREATE TABLE articles_corpus (id TEXT PRIMARY KEY, url TEXT, title TEXT, "
+                  "source TEXT, summary TEXT, published TEXT, score REAL, collected_at TEXT, "
+                  "full_text TEXT, fetch_status TEXT, digest_summary TEXT)")
+        c.execute("INSERT INTO articles_corpus VALUES ('a', 'https://x/a', 'T', 'S', '', "
+                  "'2026-11-20', 9, '2026-11-20', ?, 'ok', 'local summary')", ("w " * 900,))
+        c.execute("CREATE TABLE seen_articles (id TEXT)")
+    profile = {"name": "p", "paths": paths,
+               "settings": {**_settings(backend="claude_code", claude_model="m"),
+                            "pipeline": {"min_article_chars": 1500}}}
+    llm.use_model_data(profile)
+    with sqlite3.connect(profile["paths"].db("p")) as c:
+        tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "articles_corpus" not in tables and "seen_articles" not in tables
+        assert c.execute("SELECT id, status FROM articles").fetchall() == [("a", "ok")]
+    assert (paths.db_dir / "p.db.v1-backup").exists()
 
 
 def test_a_seed_that_fails_halfway_leaves_no_target(tmp_path, monkeypatch):
@@ -167,28 +213,6 @@ def test_a_seed_that_fails_halfway_leaves_no_target(tmp_path, monkeypatch):
     with pytest.raises(llm.sqlite3.OperationalError):
         llm.seed_model_db(src, target)
     assert not target.exists() and not list(tmp_path.glob("*.seeding-*"))
-
-
-def test_unscored_rows_never_reach_the_writer(tmp_path):
-    """Rows of a seeded Claude database that the backfill did not score stay out."""
-    from trendsonar.nodes.filter import _init_corpus_db
-    from trendsonar.nodes import synthesize as syn
-    from trendsonar.nodes import trend_digest as td
-    db = tmp_path / "p.db"
-    _init_corpus_db(db)
-    from trendsonar.nodes.fulltext import init_fulltext_columns
-    init_fulltext_columns(db)
-    with llm.sqlite3.connect(db) as c:
-        for i, score in (("a", 8.0), ("b", None)):
-            c.execute("INSERT INTO articles_corpus (id, url, title, source, summary, published, "
-                      "score, collected_at, full_text, fetch_status) VALUES "
-                      "(?, ?, 'T', ?, 's', date('now'), ?, datetime('now'), ?, 'ok')",
-                      (i, f"https://x/{i}", f"S{i}", score, "word " * 400))
-    td.init_summary_column(db)
-    corpus = list(td._load_rows(db, 1500).values())
-    assert [a["id"] for a in corpus] == ["a"]
-    # and the formatter itself no longer crashes on a missing score
-    assert "Score: ?" in syn._format_articles([{**corpus[0], "score": None}])
 
 
 def test_ollama_keeps_the_profile_data():
@@ -263,27 +287,17 @@ def test_clean_json(raw, expected):
     assert llm.clean_json(raw) == expected
 
 
-def test_no_collect_skips_every_feed(monkeypatch):
+def test_no_collect_skips_every_feed(monkeypatch, tmp_path):
     from trendsonar.nodes import collect as col
-    monkeypatch.setattr(col, "fetch_feed", lambda *a, **k: pytest.fail("feed read"),
-                        raising=False)
-    profile = {"sources": [{"name": "A", "url": "http://a"}], "no_collect": True,
+    from trendsonar.paths import Paths
+    monkeypatch.setattr(col, "_fetch_feed", lambda *a, **k: pytest.fail("feed read"))
+    profile = {"name": "p", "paths": Paths(tmp_path / "c", tmp_path / "d"),
+               "sources": [{"name": "A", "url": "http://a"}], "no_collect": True,
                "settings": {"pipeline": {"max_articles_per_source": 5}}}
-    out = col.make_collect_node(profile)({"errors": [], "run_log": []})
-    assert out["articles_raw"] == [] and "no-collect" in out["run_log"][-1]["summary"]
-
-
-def test_a_refused_article_does_not_stop_the_filter():
-    """A refusal on one article leaves it unscored; scoring of the others goes on."""
-    from trendsonar.nodes import filter as flt
-
-    class Refuses:
-        def invoke(self, messages):
-            raise llm.ClaudeAnswerError("refusal")
-    assert flt._invoke(Refuses(), "x").content == ""
-
-    class Down:
-        def invoke(self, messages):
-            raise RuntimeError("usage limit reached")
-    with pytest.raises(flt.LLMUnavailableError):
-        flt._invoke(Down(), "x")
+    out = col.make_collect_node(profile)({"errors": [], "run_log": [],
+                                          "run_date": "2026-12-05"})
+    assert out["articles_raw"] == [] and out["collected"] == []
+    assert "no-collect" in out["run_log"][-1]["summary"]
+    # The report says so, and the window is still set (the week comes from the database)
+    assert out["collect_report"]["no_collect"] is True
+    assert out["window"] == {"start": "2026-11-28", "end": "2026-12-05"}

@@ -10,14 +10,13 @@ visible. The test exercises the full path, with network and disk replaced.
 import trendsonar.main as main
 
 
-def test_send_alert_archives_and_sends(monkeypatch):
-    saved, sent = [], []
-    monkeypatch.setattr(main, "_save_report",
-                        lambda html, run_date, name, force=False, **kw: saved.append((name, force)))
+def test_send_alert_goes_through_send_as_an_alert(monkeypatch):
+    """The send node archives and delivers it; `alert` keeps last_sent where it was."""
+    sent = []
 
     def fake_send_node(profile):
         def send(state):
-            sent.append(state["digest_html"])
+            sent.append(state)
             return {"errors": [], "run_log": []}
         return send
 
@@ -25,27 +24,26 @@ def test_send_alert_archives_and_sends(monkeypatch):
     profile = {"force": True, "email": {"subject": "x", "recipient": "x"}}
     main.send_alert(profile, "local-ai", "2026-10-07", ["qwen3.8:27b"])
 
-    assert saved == [("local-ai", True)]
-    assert len(sent) == 1 and "qwen3.8:27b" in sent[0]
+    assert len(sent) == 1 and "qwen3.8:27b" in sent[0]["email_html"]
+    assert sent[0]["alert"] is True and sent[0]["report_html"] == ""
 
 
 def test_send_failure_sends_the_escaped_trace(monkeypatch):
     """Exception outside the nodes: a "run interrupted" email goes out, trace escaped."""
-    saved, sent = [], []
-    monkeypatch.setattr(main, "_save_report", lambda *a, **k: saved.append(a))
+    sent = []
 
     def fake_send_node(profile):
-        return lambda state: sent.append(state["digest_html"]) or {"errors": []}
+        return lambda state: sent.append(state["email_html"]) or {"errors": []}
 
     monkeypatch.setattr(main, "make_send_node", fake_send_node)
     main.send_failure({}, "business", "2026-10-07", RuntimeError("database <corrupted>"),
                       "Traceback\n  File x\nRuntimeError: database <corrupted>")
-    assert len(saved) == 1 and len(sent) == 1
+    assert len(sent) == 1
     assert "Run interrupted" in sent[0] and "<corrupted>" not in sent[0]
 
 
 def test_dry_run_sends_nothing(monkeypatch, tmp_path):
-    """--dry-run: send touches neither SMTP nor seen_articles."""
+    """--dry-run: send touches neither SMTP nor the database (last_sent)."""
     import smtplib
     from trendsonar.nodes.send import make_send_node
 
@@ -57,39 +55,18 @@ def test_dry_run_sends_nothing(monkeypatch, tmp_path):
     monkeypatch.setenv("TRENDSONAR_HOME", str(tmp_path))
     profile = {"name": "business", "settings": {}, "dry_run": True, "force": True,
                "email": {"subject": "Business — {date}", "recipient": "x@y.z"}}
-    out = make_send_node(profile)({"digest_html": "<p>x</p>", "run_date": "2026-10-07",
-                                   "errors": [], "run_log": [],
-                                   "articles_scored": [{"id": "a"}]})
+    out = make_send_node(profile)({"email_html": "<p>x</p>", "run_date": "2026-10-07",
+                                   "errors": [], "run_log": []})
     assert out["run_log"][-1]["icon"] == "🧪"
     assert not (tmp_path / "data" / "db" / "business.db").exists()
 
 
-def test_send_removes_both_audit_slots(monkeypatch, tmp_path):
-    """Audit disabled or failed upstream: neither marker may reach the email or the archive."""
-    import smtplib
-    from trendsonar.nodes.send import make_send_node
-    from trendsonar.nodes.synthesize import AUDIT_REPORT_SLOT, AUDIT_SLOT
-
-    monkeypatch.setattr(smtplib, "SMTP", lambda *a, **k: (_ for _ in ()).throw(AssertionError()))
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("TRENDSONAR_HOME", str(tmp_path))
-    profile = {"name": "business", "settings": {}, "dry_run": True, "force": True,
-               "email": {"subject": "Business — {date}", "recipient": "x@y.z"}}
-    html = f"<p>x</p>{AUDIT_SLOT}<p>y</p>{AUDIT_REPORT_SLOT}<div class='footer'></div>"
-    make_send_node(profile)({"digest_html": html, "run_date": "2026-10-07", "errors": [],
-                             "run_log": [], "articles_scored": [],
-                             "report_path": str(tmp_path / "r.html")})
-    archived = (tmp_path / "r.html").read_text()
-    assert AUDIT_SLOT not in archived and AUDIT_REPORT_SLOT not in archived
-
-
-def test_dry_run_archive_always_set_apart(monkeypatch, tmp_path):
-    from trendsonar.nodes.synthesize import _report_path
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("TRENDSONAR_HOME", str(tmp_path))
-    p = _report_path("2026-10-07", "business", ".md", force=True, dry_run=True)
-    assert "-force-" in p.name
-    assert _report_path("2026-10-07", "business", ".md", force=True).name == "2026-10-07.md"
+def test_dry_run_archive_always_set_apart(tmp_path):
+    from trendsonar.nodes.send import archive_paths
+    email, report = archive_paths("2026-10-07", tmp_path, force=True, dry_run=True)
+    assert "-force-" in email.name and email.stem == report.stem.removesuffix("-report")
+    assert archive_paths("2026-10-07", tmp_path, force=True, dry_run=False)[0].name == \
+        "2026-10-07.html"
 
 
 # ── Send retries (src/trendsonar/nodes/send.py, _deliver) ─────────────────────────────────
@@ -128,7 +105,7 @@ def _send_profile():
 
 
 def _state():
-    return {"digest_html": "<p>x</p>", "run_date": "2026-10-12", "errors": [], "run_log": []}
+    return {"email_html": "<p>x</p>", "run_date": "2026-10-12", "errors": [], "run_log": []}
 
 
 def test_send_retries_after_dns_outage(monkeypatch):
@@ -183,7 +160,7 @@ def test_run_exits_with_error_if_send_failed(monkeypatch):
 
     class FakeGraph:
         def invoke(self, initial):
-            return {"run_log": [], "corpus": [], "articles_filtered": [],
+            return {"run_log": [], "week": [], "collected": [],
                     "errors": ["send: delivery to x@y.z failed — DNS"]}
 
     monkeypatch.setattr(main, "load_profile", lambda name, paths=None: {"name": name, "settings": {}})
@@ -195,11 +172,11 @@ def test_run_exits_with_error_if_send_failed(monkeypatch):
 
 
 def test_run_does_not_exit_with_error_if_marking_failed(monkeypatch):
-    """Email sent but database not updated: not a failed send."""
+    """Email sent but last_sent not recorded: not a failed send."""
     class FakeGraph:
         def invoke(self, initial):
-            return {"run_log": [], "corpus": [], "articles_filtered": [],
-                    "errors": ["send: email sent but seen_articles marking failed — x"]}
+            return {"run_log": [], "week": [], "collected": [],
+                    "errors": ["send: email sent but last_sent not recorded — x"]}
 
     monkeypatch.setattr(main, "load_profile", lambda name, paths=None: {"name": name, "settings": {}})
     monkeypatch.setattr(main, "check_models", lambda p: [])
@@ -210,9 +187,8 @@ def test_run_does_not_exit_with_error_if_marking_failed(monkeypatch):
 def test_send_alert_names_claude_when_the_backend_is_claude(monkeypatch):
     """With llm.backend claude_code the missing piece is Claude Code, not an Ollama model."""
     sent = []
-    monkeypatch.setattr(main, "_save_report", lambda *a, **k: None)
     monkeypatch.setattr(main, "make_send_node",
-                        lambda profile: lambda state: sent.append(state["digest_html"]) or {})
+                        lambda profile: lambda state: sent.append(state["email_html"]) or {})
     profile = {"settings": {"llm": {"backend": "claude_code"}},
                "email": {"subject": "x", "recipient": "x"}}
     main.send_alert(profile, "local-ai", "2026-12-02", ["`claude` not found"])
@@ -227,9 +203,8 @@ def test_alert_emails_follow_the_digest_language(monkeypatch):
     digest. No model call: the catalog is read with translate=False.
     """
     sent = []
-    monkeypatch.setattr(main, "_save_report", lambda *a, **k: None)
     monkeypatch.setattr(main, "make_send_node",
-                        lambda profile: lambda state: sent.append(state["digest_html"])
+                        lambda profile: lambda state: sent.append(state["email_html"])
                         or {"errors": []})
     profile = {"language": "fr", "settings": {}}
     main.send_alert(profile, "local-ai", "2026-12-03", ["qwen3.8:27b"])

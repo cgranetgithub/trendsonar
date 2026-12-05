@@ -8,13 +8,14 @@ from dotenv import load_dotenv
 
 from trendsonar.chrome import chrome, language_code
 from trendsonar.config import ConfigError, feature_warnings, list_profiles, load_profile
-from trendsonar.paths import EXAMPLES_HOME, Paths, profile_paths, resolve
+from trendsonar.paths import EXAMPLES_HOME, Paths, resolve
 from trendsonar.graph import build_graph
 from trendsonar.llm import (apply_llm_override, backend as llm_backend, claude_available,
                             llm_settings, use_model_data)
 from trendsonar.state import WatchState
 from trendsonar.nodes.send import make_send_node
-from trendsonar.nodes.synthesize import _render_html, _save_report
+# v1 renderer, still used for the alert and failure emails until report.py takes them over
+from trendsonar.nodes.synthesize import _render_html
 
 
 # Maximum time to wait for Ollama to answer at the start of the run, in seconds.
@@ -66,7 +67,12 @@ def wait_for_ollama(base_url: str) -> set[str] | None:
 def check_models(profile: dict) -> list[str]:
     """
     Check BEFORE launching the pipeline that the configured models (model_filter,
-    model_synthesize) are really installed in Ollama. Returns the list of missing names.
+    model_synthesize, and the embedding model `model_embed`) are really installed in
+    Ollama. Returns the list of missing names.
+
+    The embedding model is required since v2: every thesis gets a bge-m3 vector, and the
+    similarity step matches the week against the base with them — a run without it would
+    store theses that are never matched.
 
     Why: on 2026-07-25, qwen3.5:9b was deleted from Ollama (model housekeeping) and the
     pipeline ran for 5 weeks producing empty digests, with no visible error.
@@ -78,20 +84,16 @@ def check_models(profile: dict) -> list[str]:
     A model that is really absent will not install itself: no useful wait.
     """
     ollama_cfg = profile["settings"]["ollama"]
-    wanted = [ollama_cfg["model_filter"], ollama_cfg["model_synthesize"]]
-    # Claude backend (llm.py): the chat models are Claude's, only the binary is checked.
-    # Ollama is still used for embeddings (theme shortlist), which degrade on their own
-    # with a warning when Ollama is down — not a reason to cancel the run.
+    embed = ollama_cfg.get("model_embed", "bge-m3")
+    wanted = [ollama_cfg["model_filter"], ollama_cfg["model_synthesize"], embed]
+    # Claude backend (llm.py): the chat models are Claude's, the binary is checked; Ollama
+    # still serves the embeddings (Claude has no embedding model), so it must answer and
+    # have the embedding model.
     if llm_backend(profile["settings"]) == "claude_code":
         problem = claude_available(profile["settings"])
         if problem:
             return [problem]
-        # Still wait for Ollama at boot: without embeddings the theme shortlist falls back
-        # to usage for the whole run, and themes created that way are never redone
-        if wait_for_ollama(ollama_cfg["base_url"]) is None:
-            print("[preflight] ⚠️ Ollama unreachable: themes will be shortlisted by usage "
-                  "this run (embeddings unavailable)")
-        return []
+        wanted = [embed]
 
     installed = wait_for_ollama(ollama_cfg["base_url"])
     if installed is None:
@@ -117,12 +119,21 @@ def select_model_data(profile: dict) -> None:
         profile["display_name"] = f"{profile.get('display_name') or profile['name']} · {model}"
 
 
+def alert_state(html: str, run_date: str) -> dict:
+    """
+    The state handed to the send node for an alert or failure email: the body, no report,
+    and `alert` so that a successful delivery does not move last_sent (no week was covered).
+    """
+    return {"email_html": html, "report_html": "", "run_date": run_date, "alert": True,
+            "errors": [], "run_log": []}
+
+
 def send_alert(profile: dict, profile_name: str, run_date: str, missing: list[str]):
     """
     Send an alert email (in place of the digest) when a model is missing.
     The user reads emails, not the systemd journal: the alert must arrive through the
-    same channel as the digest. The report is also archived in data/reports/ like a normal
-    digest.
+    same channel as the digest. The send node also archives it in data/reports/ like a
+    normal email.
 
     The retries are those of the send node (SEND_RETRY_DELAYS_S): the first cause of alert
     is a run right after the boot, when DNS is not yet resolving.
@@ -144,18 +155,14 @@ def send_alert(profile: dict, profile_name: str, run_date: str, missing: list[st
     )
     html = _render_html(note, run_date, 0, profile_name, language_code(profile),
                         display_name=profile.get("display_name"), t=t)
-    # `force` comes from the profile (set by run()): the variable does not exist in this
-    # scope, and its absence made the alert crash on a NameError — the "model not found"
-    # email never went out (review of 2026-10-07, regression of 2026-09-07).
-    _save_report(html, run_date, profile_name, profile.get("force", False),
-                 reports_dir=profile_paths(profile).reports(profile_name))
 
-    # The send node catches its errors and retries itself: we read its return value to know
-    # whether it went out. Best effort: otherwise, the systemd journal and the archived
-    # report remain the only traces. The service exits with an error, visible in
-    # `systemctl --user`.
-    result = make_send_node(profile)({"digest_html": html, "run_date": run_date,
-                                      "errors": [], "run_log": []})
+    # The send node archives the email (with the profile's `force`: a forced run writes
+    # alongside — the alert crashed on a NameError for a missing `force` once, review of
+    # 2026-10-07), catches its errors and retries itself: we read its return value to know
+    # whether it went out. `alert`: last_sent is not moved. Best effort: otherwise, the
+    # systemd journal and the archived email remain the only traces. The service exits
+    # with an error, visible in `systemctl --user`.
+    result = make_send_node(profile)(alert_state(html, run_date))
     if result.get("errors"):
         print(f"[{profile_name}] Alert email definitively not sent")
 
@@ -184,22 +191,116 @@ def send_failure(profile: dict, profile_name: str, run_date: str, exc: Exception
     )
     html = _render_html(note, run_date, 0, profile_name, language_code(profile),
                         display_name=profile.get("display_name"), t=t)
-    _save_report(html, run_date, profile_name, profile.get("force", False),
-                 reports_dir=profile_paths(profile).reports(profile_name))
     try:
-        make_send_node(profile)({"digest_html": html, "run_date": run_date,
-                                 "errors": [], "run_log": []})
+        make_send_node(profile)(alert_state(html, run_date))
     except Exception as send_exc:
         print(f"[{profile_name}] \"Run interrupted\" email not sent: {send_exc}")
+
+
+def initial_state(profile_name: str, run_date: str) -> WatchState:
+    """
+    Initial state of the graph (v2 keys, docs/v2-plan.md "State") — every field is filled
+    in by the successive nodes; the empty values let a node read any key safely.
+    """
+    return {
+        "profile": profile_name,
+        "run_date": run_date,
+        "errors": [],
+        "run_log": [],
+        "window": {},
+        "collected": [],
+        "articles_raw": [],
+        "collect_report": {},
+        "clean_report": [],
+        "week": [],
+        "analysis_report": {},
+        "similar": {},
+        "digest_md": "",
+        "corpus": [],
+        "synthesis_instructions": "",
+        "prompt_context": "",
+        "figures": [],
+        "checks_coverage": {},
+        "audit": {},
+        "regulatory_context": "",
+        "regulatory_prompt": "",
+        "audit_meta": {},
+        "writer_model": "",
+        "accounts_html": "",
+        "email_html": "",
+        "report_html": "",
+    }
+
+
+def backfill(profile_name: str, paths: Paths | None = None, llm: str | None = None,
+             limit: int | None = None) -> int:
+    """
+    `trendsonar backfill`: analyses every article of the base read in full and not analysed
+    yet (summary, theses, quotes, vectors), oldest first, each stored as soon as it is done —
+    an interrupted backfill resumes where it stopped. The similarity step compares the
+    week's theses with these: without a backfill, nothing can "come back" for weeks.
+    Then it embeds again the theses of articles analysed without vectors (any date). A lost
+    Claude login or a usage limit stops it early (exit 1; run it again later).
+    With `--llm claude:<model>` it fills that model's own database (seeded from the local
+    one on first use, see llm.use_model_data), with `analysis.workers` calls in parallel.
+    Returns an exit code.
+    """
+    from trendsonar import store
+    from trendsonar.nodes.analyse import analyse_rows, reembed_missing
+    from trendsonar.nodes.fulltext import min_article_chars
+    from trendsonar.paths import profile_paths
+    try:
+        profile = load_profile(profile_name, paths)
+        if llm:
+            apply_llm_override(profile["settings"], llm)
+    except (ConfigError, ValueError) as e:
+        print(f"[{profile_name}] ❌ {e}", file=sys.stderr)
+        return 2
+    select_model_data(profile)
+    missing = check_models(profile)
+    if missing:
+        print(f"[{profile_name}] ❌ model(s) not available: {missing}")
+        return 1
+    db_path = profile_paths(profile).db(profile_name)
+    store.init_db(db_path, min_article_chars(profile["settings"]["pipeline"]))
+    rows = store.pending_analysis(db_path)
+    if limit:
+        rows = rows[:limit]
+    print(f"[{profile_name}] backfill: {len(rows)} article(s) to analyse → {db_path}")
+    t0 = time.monotonic()
+
+    def progress(i, n, row, outcome):
+        elapsed = time.monotonic() - t0
+        eta = elapsed / i * (n - i)
+        print(f"  {i}/{n} {'✓' if outcome == 'ok' else '✗ ' + outcome[:120]} "
+              f"{(row.get('title') or '')[:70]} · {elapsed / 60:.0f} min, ~{eta / 60:.0f} left",
+              flush=True)
+
+    report = analyse_rows(profile, rows, progress=progress)
+    # Theses analysed without vectors (embedding model down, now or on an earlier run):
+    # embedded again, or they would never reach the similarity memory
+    vectors = reembed_missing(profile)
+    stopped = (f" · STOPPED ({report['stopped']}): {report['skipped']} not analysed, "
+               f"run backfill again" if report["stopped"] else "")
+    print(f"[{profile_name}] backfill done: {report['new']} analysed, "
+          f"{len(report['failed'])} failed (retried next time), {report['theses']} theses · "
+          f"vectors computed again for {vectors['done']}, {vectors['left']} still without · "
+          f"{report['tokens_in']:,}→{report['tokens_out']:,} tokens · "
+          f"{(time.monotonic() - t0) / 60:.0f} min{stopped}")
+    return 0 if not (report["failed"] or report["stopped"] or vectors["left"]) else 1
 
 
 def run(profile_name: str, force: bool = False, dry_run: bool = False,
         paths: Paths | None = None, llm: str | None = None, no_collect: bool = False):
     """
     Run the complete pipeline for a given profile.
-    - force=True: bypasses the SQLite dedup (useful to test without waiting for the next day)
+    - force=True: only changes the archive naming — the email is archived alongside
+      (`<date>-force-HHMM`) when one already exists for the day. Nothing else is bypassed:
+      v2 has no "seen" state, the window and the article cache decide what a run covers
+    - dry_run=True: the whole pipeline, nothing delivered, last_sent not moved, archive set
+      apart (implies force)
     - llm: "ollama" | "claude" | "claude:<model>" — overrides settings.yaml > llm for this run
-    - no_collect=True: no feed is read; the run works on the stored corpus only
+    - no_collect=True: no feed is read; the run works on the week already in the database
     Exits with an error code (visible in systemd) if an Ollama model is missing.
 
     An invalid configuration exits before anything else, without an email: the delivery
@@ -223,9 +324,10 @@ def run(profile_name: str, force: bool = False, dry_run: bool = False,
         send_failure(profile, profile_name, run_date, e, traceback.format_exc())
         sys.exit(1)
     profile["no_collect"] = no_collect
-    # --dry-run implies --force: a test does not consume the dedup, and marks nothing as seen
-    profile["force"] = force or dry_run  # passed to the dedup and send nodes via the profile dict
-    profile["dry_run"] = dry_run         # send does not send; archives always "-force-"
+    # --force only changes the archive naming (send); --dry-run implies it
+    profile["force"] = force or dry_run
+    profile["dry_run"] = dry_run         # send does not deliver nor move last_sent; archives
+                                         # always "-force-"
 
     # Preflight check: does Ollama answer, and do the configured models exist?
     missing = check_models(profile)
@@ -236,29 +338,7 @@ def run(profile_name: str, force: bool = False, dry_run: bool = False,
 
     graph = build_graph(profile)
 
-    # Initial state of the graph — most fields are filled in by the successive nodes
-    initial: WatchState = {
-        "profile": profile_name,
-        "articles_raw": [],
-        "articles_read": [],
-        "articles_rejected": [],
-        "articles_filtered": [],
-        "articles_scored": [],
-        "digest_html": "",
-        "digest_md": "",
-        "audit": {},
-        "grounding": [],
-        "figures": [],
-        "report_path": "",
-        "corpus": [],
-        "run_date": run_date,
-        "errors": [],
-        "regulatory_context": "",
-        "regulatory_prompt": "",
-        "trends": [],
-        "trends_info": {},
-        "run_log": [],
-    }
+    initial = initial_state(profile_name, run_date)
 
     print(f"[{profile_name}] Starting — {initial['run_date']}")
     try:
@@ -266,9 +346,8 @@ def run(profile_name: str, force: bool = False, dry_run: bool = False,
     except Exception as e:
         # Last safety net. Each node catches its own errors, but an exception outside their
         # try (bug, corrupted database) used to kill the run silently: no email, nothing but
-        # the systemd journal, which the user does not read. No article is marked as seen
-        # (only `send` does that, after a successful send): they will all come back on the
-        # next run.
+        # the systemd journal, which the user does not read. last_sent is not moved (only
+        # `send` does that, after a successful delivery): the next window covers this week.
         import traceback
         trace = traceback.format_exc()
         print(f"[{profile_name}] ❌ Run interrupted: {e}\n{trace}")
@@ -284,18 +363,17 @@ def run(profile_name: str, force: bool = False, dry_run: bool = False,
     if result["errors"]:
         print(f"[{profile_name}] Errors: {result['errors']}")
 
-    # The digest covers the sliding-window corpus, not only the articles kept today: the
-    # old count displayed "0 articles in the digest" for runs that had in fact sent a
-    # 50-article digest.
-    n_corpus = len(result.get("corpus") or [])
-    n_new = len(result.get("articles_filtered") or [])
-    print(f"[{profile_name}] Done — digest over {n_corpus} corpus articles "
-          f"({n_new} kept today).")
+    # The week covers every article read in full inside the window, also those read by an
+    # earlier run — not only the ones collected today.
+    n_week = len(result.get("week") or [])
+    n_collected = len(result.get("collected") or [])
+    print(f"[{profile_name}] Done — {n_week} articles read in full in the week "
+          f"({n_collected} collected this run).")
 
     # A digest written but never sent is a failure of the run, not a detail of the log.
     # On 2026-10-12, the security send failed on DNS and the service ended "Finished":
     # nothing in `systemctl --user --failed` showed it.
-    # Exact prefix: "email sent but marking failed" is not a failed send.
+    # Exact prefix: "email sent but last_sent not recorded" is not a failed send.
     # (Must match the error message built in src/trendsonar/nodes/send.py.)
     if any(e.startswith("send: delivery to") for e in result["errors"]):
         sys.exit(1)
@@ -359,22 +437,20 @@ def check(profile_names: list[str], paths: Paths) -> int:
         resp = httpx.get(f"{ollama['base_url']}/api/tags", timeout=5)
         resp.raise_for_status()
         installed = {m["name"] for m in resp.json().get("models", [])}
-        for key in ([] if claude_backend else ["model_filter", "model_synthesize"]):
-            name = ollama[key]
+        # The embedding model is required since v2 (thesis vectors for the similarity
+        # step), with either backend: Claude has no embedding model
+        wanted = {"model_embed": ollama.get("model_embed", "bge-m3")}
+        if not claude_backend:
+            wanted = {"model_filter": ollama["model_filter"],
+                      "model_synthesize": ollama["model_synthesize"], **wanted}
+        for key, name in wanted.items():
             if name not in installed and f"{name}:latest" not in installed:
                 failed = True
                 print(f"❌ ollama: {key} `{name}` is not installed (ollama pull {name})")
-        # The embedding model is a warning, not a failure: without it the filter still
-        # tags themes, with a shortlist by usage instead of by similarity (themes.py)
-        embed = ollama.get("model_embed", "bge-m3")
-        if embed not in installed and f"{embed}:latest" not in installed:
-            print(f"⚠️ ollama: model_embed `{embed}` is not installed (ollama pull {embed}) — "
-                  f"themes will be shortlisted by usage, not by similarity")
     except Exception as e:
-        # With the Claude backend Ollama only serves embeddings: a warning, as for bge-m3
-        failed = failed or not claude_backend
-        print(f"{'⚠️' if claude_backend else '❌'} ollama: unreachable at "
-              f"{ollama['base_url']} — {e}")
+        # Ollama serves the embeddings even with the Claude backend: a failure either way
+        failed = True
+        print(f"❌ ollama: unreachable at {ollama['base_url']} — {e}")
     print("❌ configuration not ready" if failed else "✅ configuration ready")
     return 1 if failed else 0
 
@@ -440,30 +516,6 @@ def daemon(profile_name: str, paths: Paths):
         print("\nStopping.")
 
 
-def themes_command(args, paths: Paths) -> int:
-    """`backfill-themes` and `draft-families` (trendsonar/backfill.py). Exit code 1 on error."""
-    from trendsonar.backfill import backfill_themes, draft_families
-    try:
-        profile = load_profile(args.profile, paths)
-        if args.llm:
-            apply_llm_override(profile["settings"], args.llm)
-    except (ValueError, ConfigError) as e:
-        print(f"❌ {e}")
-        return 1
-    select_model_data(profile)
-    missing = check_models(profile)
-    if missing:
-        print(f"❌ model(s) not available: {', '.join(missing)}")
-        return 1
-    if args.command == "backfill-themes":
-        if args.months < 1:
-            print("❌ --months must be at least 1")
-            return 1
-        result = backfill_themes(profile, months=args.months, limit=args.limit)
-        return 1 if result.get("aborted") else 0
-    return 0 if draft_families(profile) else 1
-
-
 def build_parser() -> argparse.ArgumentParser:
     home_help = ("Folder holding config/, data/ and .env (default: $TRENDSONAR_HOME, then the "
                  "current directory if it holds config/settings.yaml, then "
@@ -487,14 +539,16 @@ def build_parser() -> argparse.ArgumentParser:
     run_p = sub.add_parser("run", parents=[home], help="Run the pipeline once for a profile")
     run_p.add_argument("--profile", required=True, help="Profile name (a folder of <config>/profiles)")
     run_p.add_argument("--force", action="store_true",
-                       help="Ignore the « seen » state (re-run without waiting for new articles)")
+                       help="Archive the email alongside (<date>-force-HHMM) when one already "
+                            "exists for the day; nothing else is bypassed (no « seen » state "
+                            "since v2: the window and the article cache decide)")
     run_p.add_argument("--dry-run", action="store_true",
-                       help="Whole pipeline, nothing delivered, nothing marked seen "
+                       help="Whole pipeline, nothing delivered, last delivery date unchanged "
                             "(implies --force, archive set apart)")
     run_p.add_argument("--llm", default=None, help=llm_help)
     run_p.add_argument("--no-collect", action="store_true",
-                       help="Read no feed: work on the stored corpus only (compare models on "
-                            "identical articles)")
+                       help="Read no feed: the week comes from the database only (compare "
+                            "models on identical articles)")
 
     check_p = sub.add_parser("check", parents=[home],
                              help="Validate the configuration, credentials and Ollama")
@@ -505,13 +559,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Interview that writes a profile's reader brief (reader.yaml)")
     configure_p.add_argument("--profile", default=None,
                              help="Refine this profile's brief (default: create a new profile)")
-    only = configure_p.add_mutually_exclusive_group()   # one step alone, never both
-    only.add_argument("--sources", action="store_true",
-                      help="Only propose sources for an existing profile (--profile)")
-    only.add_argument("--validate", action="store_true",
-                      help="Only check an existing profile's brief on real articles of its "
-                           "sources (--profile)")
+    configure_p.add_argument("--sources", action="store_true",
+                             help="Only propose sources for an existing profile (--profile)")
     configure_p.add_argument("--llm", default=None, help=llm_help)
+
+    backfill_p = sub.add_parser(
+        "backfill", parents=[home],
+        help="Analyse every stored article not analysed yet (theses for the similarity step)")
+    backfill_p.add_argument("--profile", required=True)
+    backfill_p.add_argument("--llm", default=None, help=llm_help)
+    backfill_p.add_argument("--limit", type=int, default=None,
+                            help="Analyse at most N articles (oldest first)")
 
     sub.add_parser("init", parents=[home],
                    help="Create a configuration folder from the shipped examples")
@@ -519,22 +577,6 @@ def build_parser() -> argparse.ArgumentParser:
     daemon_p = sub.add_parser("daemon", parents=[home],
                               help="Troubleshooting: run a profile every day at digest.schedule_hour")
     daemon_p.add_argument("--profile", required=True)
-
-    backfill_p = sub.add_parser(
-        "backfill-themes", parents=[home],
-        help="Tag the last months of a profile's corpus with themes (theme history)")
-    backfill_p.add_argument("--profile", required=True)
-    backfill_p.add_argument("--months", type=int, default=3,
-                            help="History depth in months (default: 3)")
-    backfill_p.add_argument("--limit", type=int, default=None,
-                            help="At most this many articles (to try it out)")
-    backfill_p.add_argument("--llm", default=None, help=llm_help)
-
-    draft_p = sub.add_parser(
-        "draft-families", parents=[home],
-        help="Write a draft families.yaml from a profile's themes, to edit")
-    draft_p.add_argument("--profile", required=True)
-    draft_p.add_argument("--llm", default=None, help=llm_help)
 
     # Its own options (--last, --details, --json…) are passed through to audit_report.main.
     sub.add_parser("audit-report", parents=[home], add_help=False,
@@ -561,12 +603,12 @@ def main(argv: list[str] | None = None):
     if args.command == "configure":
         from trendsonar.configure import configure
         sys.exit(configure(paths, profile_name=args.profile, llm_spec=args.llm,
-                           sources_only=args.sources, validate_only=args.validate))
+                           sources_only=args.sources))
+    if args.command == "backfill":
+        sys.exit(backfill(args.profile, paths, llm=args.llm, limit=args.limit))
     if args.command == "run":
         run(args.profile, force=args.force, dry_run=args.dry_run, paths=paths,
             llm=args.llm, no_collect=args.no_collect)
-    elif args.command in ("backfill-themes", "draft-families"):
-        sys.exit(themes_command(args, paths))
     elif args.command == "daemon":
         daemon(args.profile, paths)
     elif args.command == "audit-report":
