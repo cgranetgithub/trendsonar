@@ -139,31 +139,31 @@ class TestFeatures:
         shutil.copy(FIXTURES / "regulatory_calendar.yaml", folder)
         shutil.copy(FIXTURES / "accounts.yaml", folder)
         nodes = set(build_graph(load_profile("mine", paths)).get_graph().nodes)
-        assert {"regulatory", "accounts", "grounding", "read", "trend_digest"} <= nodes
-        assert not {"brief", "synthesize"} & nodes   # one writing path since 2026-12-03
-        assert "audit" not in nodes  # audit follows settings, absent here
+        assert {"regulatory", "accounts", "collect", "clean", "analyse", "send"} <= nodes
+        # v2 lot 1: the v1 nodes are unplugged, and no audit until the digest exists
+        assert not {"dedup", "read", "filter", "trends", "trend_digest", "grounding",
+                    "audit"} & nodes
 
         plain = _home(tmp_path / "plain", name="local-ai")  # a built-in NAME, no features
         nodes = set(build_graph(load_profile("local-ai", plain)).get_graph().nodes)
         assert not {"regulatory", "accounts"} & nodes
 
-    def test_articles_are_read_before_the_filter(self, tmp_path):
-        """dedup → read → filter → trends → [regulatory] → trend_digest (2026-12-03)."""
+    def test_v2_pipeline_order(self, tmp_path):
+        """collect → clean → analyse → [regulatory] → [accounts] → send (v2, lot 1)."""
         from trendsonar.graph import build_graph
 
         def edges(profile):
             return {(e.source, e.target) for e in build_graph(profile).get_graph().edges}
 
         plain = edges(load_profile("p", _home(tmp_path / "plain")))
-        assert {("dedup", "read"), ("read", "filter"), ("filter", "trends"),
-                ("trends", "trend_digest"), ("trend_digest", "grounding")} <= plain
-        assert ("dedup", "filter") not in plain
+        assert {("collect", "clean"), ("clean", "analyse"), ("analyse", "send")} <= plain
 
-        paths = _home(tmp_path, profile={"features": ["regulatory"]}, name="reg")
+        paths = _home(tmp_path, profile={"features": ["regulatory", "accounts"]}, name="reg")
         shutil.copy(FIXTURES / "regulatory_calendar.yaml", paths.profile_dir("reg"))
+        shutil.copy(FIXTURES / "accounts.yaml", paths.profile_dir("reg"))
         reg = edges(load_profile("reg", paths))
-        assert {("read", "filter"), ("trends", "regulatory"),
-                ("regulatory", "trend_digest")} <= reg
+        assert {("analyse", "regulatory"), ("regulatory", "accounts"),
+                ("accounts", "send")} <= reg
 
 
 class TestDigestLanguage:

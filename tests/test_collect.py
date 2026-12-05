@@ -131,3 +131,109 @@ def test_prerelease_detected_from_tag_url():
     src = {"name": "Ollama Releases", "url": "https://github.com/ollama/ollama/releases.atom"}
     arts = _fetch_feed(_client(body), src, 10)
     assert [a["url"].rsplit("/", 1)[-1] for a in arts] == ["v0.40.0"]
+
+
+# ── the collect node: window, cap after the window, report (v2) ─────────────
+
+def _rss(*items) -> bytes:
+    """An RSS feed; each item is (link, pubDate or None)."""
+    body = "".join(
+        f"<item><title>T {link}</title><link>{link}</link>"
+        + (f"<pubDate>{date}</pubDate>" if date else "") + "</item>"
+        for link, date in items)
+    return f"<rss version='2.0'><channel><title>F</title>{body}</channel></rss>".encode()
+
+
+FEEDS = {
+    # Not sorted: an old post listed first, then three fresh ones
+    "https://a.example/rss": _rss(
+        ("https://a.example/old", "Mon, 02 Nov 2026 08:00:00 +0000"),
+        ("https://a.example/1", "Tue, 01 Dec 2026 08:00:00 +0000"),
+        ("https://a.example/2", "Wed, 02 Dec 2026 08:00:00 +0000"),
+        ("https://a.example/3", "Thu, 03 Dec 2026 08:00:00 +0000")),
+    # Undated entry: collection date, in the window, date_known False; and an entry that
+    # the first feed also carries (two sections of one outlet)
+    "https://b.example/rss": _rss(("https://b.example/undated", None),
+                                  ("https://a.example/3", "Thu, 03 Dec 2026 08:00:00 +0000")),
+    "https://dead.example/rss": None,
+}
+
+
+@pytest.fixture
+def feeds(monkeypatch):
+    from trendsonar.nodes import collect as col
+
+    def handler(request):
+        body = FEEDS[str(request.url)]
+        if body is None:
+            return httpx.Response(404, content=b"gone")
+        return httpx.Response(200, content=body, headers={"content-type": "application/xml"})
+
+    real_client = httpx.Client
+    monkeypatch.setattr(col.httpx, "Client",
+                        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
+
+
+def _node_profile(tmp_path, cap=2) -> dict:
+    from trendsonar.paths import Paths
+    return {"name": "p", "paths": Paths(tmp_path / "c", tmp_path / "d"),
+            "sources": [{"name": "A", "url": "https://a.example/rss"},
+                        {"name": "B", "url": "https://b.example/rss"},
+                        {"name": "Dead", "url": "https://dead.example/rss"}],
+            "settings": {"pipeline": {"max_articles_per_source": cap}}}
+
+
+def test_collect_keeps_the_window_then_caps_most_recent_first(tmp_path, feeds):
+    from trendsonar.nodes.collect import make_collect_node
+    out = make_collect_node(_node_profile(tmp_path))(
+        {"errors": [], "run_log": [], "run_date": "2026-12-05"})
+    assert out["window"] == {"start": "2026-11-28", "end": "2026-12-05"}
+    urls = [a["url"] for a in out["collected"]]
+    # A: the old post is outside the window; of the 3 fresh ones the 2 most recent are kept.
+    # B: its copy of a.example/3 is the same entry (same id), counted once.
+    assert urls == ["https://a.example/3", "https://a.example/2", "https://b.example/undated"]
+    assert out["articles_raw"] == out["collected"]
+    undated = out["collected"][-1]
+    assert undated["date_known"] is False and undated["origin"] == "rss"
+    assert out["collected"][0]["date_known"] is True
+
+    rows = {r["name"]: r for r in out["collect_report"]["sources"]}
+    assert rows["A"] == {"name": "A", "url": "https://a.example/rss", "entries": 4,
+                         "in_window": 3, "kept": 2, "error": ""}
+    assert rows["B"]["entries"] == 2 and rows["B"]["in_window"] == 2 and rows["B"]["kept"] == 1
+    assert rows["Dead"]["entries"] == 0 and "404" in rows["Dead"]["error"]
+    assert out["collect_report"]["no_collect"] is False
+    summary = out["run_log"][-1]["summary"]
+    assert "2/3 sources parsed" in summary and "failed: Dead" in summary
+    assert "6 entries, 5 published since 2026-11-28 · 3 kept" in summary
+
+
+def test_collect_window_reaches_back_to_the_last_delivery(tmp_path, feeds):
+    """A missed week: the window starts at last_sent, the November post is back in."""
+    from trendsonar import store
+    from trendsonar.nodes.collect import make_collect_node
+    profile = _node_profile(tmp_path, cap=10)
+    db = profile["paths"].db("p")
+    store.init_db(db)
+    store.set_meta(db, "last_sent", "2026-11-14")
+    out = make_collect_node(profile)({"errors": [], "run_log": [], "run_date": "2026-12-05"})
+    assert out["window"]["start"] == "2026-11-14"
+    assert "https://a.example/old" not in [a["url"] for a in out["collected"]]   # Nov 2
+    store.set_meta(db, "last_sent", "2026-10-01")    # never more than 21 days back
+    out = make_collect_node(profile)({"errors": [], "run_log": [], "run_date": "2026-12-05"})
+    assert out["window"]["start"] == "2026-11-14"
+
+
+def test_select_in_window():
+    from trendsonar.nodes.collect import select_in_window
+    entries = [{"published": "2026-11-01"}, {"published": "2026-12-02T10:00:00+00:00"},
+               {"published": "2026-12-04"}, {"published": "2026-11-28"}]
+    in_window, kept = select_in_window(entries, "2026-11-28", 2)
+    assert len(in_window) == 3
+    assert [a["published"][:10] for a in kept] == ["2026-12-04", "2026-12-02"]
+
+
+def test_entry_date_none_when_the_feed_gives_none():
+    from trendsonar.nodes.collect import _entry_date
+    entry = feedparser.parse(b"<rss><channel><item><title>x</title></item></channel></rss>").entries[0]
+    assert _entry_date(entry) is None

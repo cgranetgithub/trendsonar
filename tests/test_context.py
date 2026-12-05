@@ -189,8 +189,3 @@ def test_a_corrupt_cache_row_is_ignored(tmp_path):
     docs, stats, errors = ctx.gather_background(SETTINGS, db, "2026-12-04", [("Qwen", [])],
                                                 set(), 1500, FakeLLM())
     assert docs == [] and stats["cached"] == 0 and errors == []
-
-
-def test_a_claude_run_does_not_inherit_background_notes(tmp_path):
-    from trendsonar.llm import MODEL_TABLES
-    assert "background_docs" in MODEL_TABLES

@@ -12,7 +12,7 @@ from trendsonar.nodes.filter import _init_corpus_db
 from trendsonar.nodes.fulltext import init_fulltext_columns
 from trendsonar.paths import Paths
 
-from tests.briefs import LOCAL_AI, READER
+from tests.briefs import READER
 
 BODY = "text " * 400
 SYNTH = ("You write for a local-AI reader in {language}. {inventory}{rankings}{calendar}"
@@ -188,28 +188,6 @@ def test_the_synthesis_prompt_is_built_from_the_reader_brief(tmp_path, monkeypat
     assert "concrete implication for this reader: does it change" in synth
     assert "NEVER write \"already reported\"" in synth or "No previous digest" in synth
     assert "{" not in synth.split("COUNTED SIGNALS")[0]      # every placeholder filled
-
-
-def test_graph_always_uses_trend_digest(tmp_path):
-    import yaml
-    from trendsonar.config import load_profile
-    from trendsonar.graph import build_graph
-    paths = Paths(tmp_path / "config", tmp_path / "data", "test")
-    folder = paths.profile_dir("p")
-    folder.mkdir(parents=True)
-    paths.settings_file.write_text(yaml.safe_dump({
-        "ollama": {"base_url": "http://x", "model_filter": "f", "model_synthesize": "s"},
-        "pipeline": {"max_articles_per_source": 8, "max_articles_for_synthesis": 50},
-        "delivery": {"method": "file"}}))
-    (folder / "profile.yaml").write_text(yaml.safe_dump({"features": []}))
-    (folder / "reader.yaml").write_text(yaml.safe_dump(LOCAL_AI, allow_unicode=True))
-    (folder / "sources.yaml").write_text(yaml.safe_dump(
-        {"feeds": [{"name": "F", "url": "https://e/rss"}]}))
-    edges = {(e.source, e.target)
-             for e in build_graph(load_profile("p", paths)).get_graph().edges}
-    assert {("filter", "trends"), ("trends", "trend_digest"),
-            ("trend_digest", "grounding")} <= edges
-    assert not any("brief" in e or "synthesize" in e for e in edges)
 
 
 # ── review fixes (2026-12-01) ───────────────────────────────────────────────

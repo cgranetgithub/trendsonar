@@ -10,7 +10,7 @@ DIVERSITY of independent sources.
 SearXNG is a self-hosted metasearch engine: it aggregates several public engines with no
 key or subscription, which stays in the local spirit of the project. It runs on the
 server, see deploy/searxng/. Results become ordinary articles and go through the whole
-chain: deduplication, filter score, corpus, synthesis, grounding check.
+chain: clean (full-text reading), analysis, similarity, digest.
 
 What the 2026-10-07 measurement imposed, and which explains the choices below:
   - The "general" category returns SEO pages ("79 % of companies run AI agents: 65
@@ -19,10 +19,13 @@ What the 2026-10-07 measurement imposed, and which explains the choices below:
     recoverable relative date.
   - Engines get suspended quickly ("too many requests"): a pause between queries and
     tolerance for partial answers are indispensable.
-  - The same announcement comes back relayed by several sites under different titles, and
-    press releases slip into newspaper domains: hence the "same story", "press release"
-    and "one article per domain" rejections (see select_articles), without which the
-    search would fabricate false convergences.
+  - Press releases slip into newspaper domains, and one group publishes under several
+    subdomains: hence the "press release" and "one article per domain" rejections (see
+    select_articles).
+  - v2 (2026-12-05, maintainer's decision): no "same story" rejection any more — the only
+    deduplication left in the pipeline is exact (same canonical URL, same text). Two sites
+    relaying one announcement are both kept; telling a relay from an independent source is
+    the similarity step's job, on the theses, not a title comparison's.
 """
 
 import hashlib
@@ -55,11 +58,6 @@ MULTI_TENANT_HOSTS = (
 # second-to-last label, not the last one.
 SECOND_LEVEL_LABELS = {"co", "com", "org", "net", "ac", "gov", "edu", "or", "ne", "go", "gob"}
 
-# Titles of the same story under different words: overlap threshold (Jaccard on words of
-# more than three letters) above which two search results are taken to be the same event.
-# See select_articles, rejection no. 5.
-SAME_STORY_JACCARD = 0.3
-
 # URL parameters that do not designate different content: advertising tracking.
 TRACKING_PARAMS = re.compile(r"^(utm_|fbclid$|gclid$|mc_cid$|mc_eid$|ref$|ocid$|cmpid$)")
 
@@ -81,7 +79,7 @@ def source_identity(url: str) -> str:
     """
     Source name of a result: its root domain, except on a multi-tenant host.
 
-    This is the name the grounding node counts to decide whether a trend rests on several
+    This is the name the similarity step counts to decide whether a trend rests on several
     INDEPENDENT sources. At the full-host level, "finance.yahoo.com" and "news.yahoo.com"
     would count as two sources when they are a single outlet.
     """
@@ -184,25 +182,18 @@ def parse_results(payload: dict, query: str, now: datetime) -> list[dict]:
     return candidates
 
 
-def title_words(title: str) -> set[str]:
-    """Significant words of a title: lowercase, more than three letters (drops "the", "AI"...)."""
-    return {w for w in re.findall(r"\w+", title.lower()) if len(w) > 3}
-
-
-def jaccard(a: set[str], b: set[str]) -> float:
-    """Overlap of two word sets, from 0 (disjoint) to 1 (identical)."""
-    return len(a & b) / len(a | b) if a and b else 0.0
-
-
 def select_articles(candidates: list[dict], rss_sources: set[str], excluded: set[str],
                     max_articles: int, max_per_source: int, now: datetime,
-                    excluded_url_patterns: tuple[str, ...] = ()) -> tuple[list, dict]:
+                    excluded_url_patterns: tuple[str, ...] = (),
+                    window_start: str | None = None) -> tuple[list, dict]:
     """
     Keeps the candidates that really bring something, and turns them into Articles.
 
-    Returns (articles, stats). Pure function: no network, no database.
+    Returns (articles, stats). Pure function: no network, no database. `stats["results"]`
+    lists EVERY candidate with its verdict, for the collect report:
+    {"title", "url", "site", "date", "kept", "reason"} (reason "" when kept).
 
-    Six rejections, in this order, each counted in the stats:
+    Rejections, in this order, each counted in the stats:
       1. Canonical URL duplicate — the same article returned by two queries or two engines.
       2. Excluded domain — social networks, video platforms, re-publishing sites (msn.com):
          they are not media outlets, or not independent ones.
@@ -214,80 +205,80 @@ def select_articles(candidates: list[dict], rss_sources: set[str], excluded: set
       4. Source already covered by one of the profile's RSS feeds — what the search brings
          is what our feeds do not see. A The Decoder article found by search does not widen
          diversity, it doubles an existing feed.
-      5. Same story as a result already kept — against false multiples. In the real run of
-         2026-10-07, four sites (letsdatascience, nationalhealthexecutive,
-         innovationnewsnetwork, thepharmacist) relayed the same UK government announcement
-         under four different titles: four "independent sources" for a single press
-         release. The 0.78 similarity of the dedup node, made for near word-for-word
-         reprints, merged none of them. So we compare title words (Jaccard >=
-         SAME_STORY_JACCARD) between search results. The threshold is low on purpose:
-         wrongly losing a result costs one article out of fifteen, letting a false
-         multiple through costs a false convergence. It remains imperfect — on that run it
-         merges three of the four titles; the fourth ("Government backs NHS AI
-         regulations...") shares too few words. RSS titles are not compared: that an
-         outlet outside our feeds covers a subject of our feeds is the very information
-         the search came to find.
+      5. Outside the window — published before `window_start` (YYYY-MM-DD), like an RSS
+         entry. Checked before the quotas: an old result must not take a domain's slot.
       6. Source quota reached — an aggregator that publishes three articles does not weigh
          three times: with one article per domain, each domain counts as one voice, which
-         is what the grounding node assumes when it counts distinct sources.
+         is what the similarity step assumes when it counts distinct sites.
+      7. Total cap reached — `max_articles` kept already; the rest is listed, not kept.
 
-    An undated candidate keeps the query time, as `collect` already does for an undated
-    RSS feed: it is then treated as discovered that day, and the round-robin of the corpus
-    selection caps the weight of that day like any other.
+    The "same story" rejection (title-word overlap between results) was removed in v2: the
+    pipeline only drops exact duplicates (see the module docstring).
+
+    An undated candidate keeps the query time, as `collect` does for an undated RSS entry
+    (its `date_known` is False): it is then treated as published that day.
     """
     stats = {"candidates": len(candidates), "duplicate_url": 0, "excluded_domain": 0,
-             "press_release": 0, "covered_by_rss": 0, "same_story": 0, "source_quota": 0,
-             "undated": 0, "kept": 0}
+             "press_release": 0, "covered_by_rss": 0, "outside_window": 0,
+             "source_quota": 0, "over_cap": 0, "undated": 0, "kept": 0, "results": []}
     seen_urls, per_source, articles = set(), {}, []
-    kept_title_words = []   # words of the titles already kept, for rejection no. 5
+
+    def verdict(c: dict, site: str, reason: str, counter: str | None = None):
+        """One row of the report; `counter` is the stats key incremented on a rejection."""
+        if counter:
+            stats[counter] += 1
+        stats["results"].append({"title": c["title"], "url": c["url"], "site": site,
+                                 "date": c.get("published") or "", "kept": not reason,
+                                 "reason": reason})
 
     for c in candidates:
-        if len(articles) >= max_articles:
-            break
         canon = canonical_url(c["url"])
+        source = source_identity(c["url"])
         if canon in seen_urls:
-            stats["duplicate_url"] += 1
+            verdict(c, source, "duplicate URL", "duplicate_url")
             continue
         seen_urls.add(canon)
 
-        source = source_identity(c["url"])
         if not source or source in excluded:
-            stats["excluded_domain"] += 1
+            verdict(c, source, "excluded domain", "excluded_domain")
             continue
         if any(pattern in c["url"].lower() for pattern in excluded_url_patterns):
-            stats["press_release"] += 1
+            verdict(c, source, "press release", "press_release")
             continue
         if source in rss_sources:
-            stats["covered_by_rss"] += 1
+            verdict(c, source, "already covered by our feeds", "covered_by_rss")
             continue
-        words = title_words(c["title"])
-        if any(jaccard(words, kept) >= SAME_STORY_JACCARD for kept in kept_title_words):
-            stats["same_story"] += 1
+        published = c["published"]
+        if window_start and published and published[:10] < window_start[:10]:
+            verdict(c, source, "published before the window", "outside_window")
             continue
         if per_source.get(source, 0) >= max_per_source:
-            stats["source_quota"] += 1
+            verdict(c, source, "per-domain quota", "source_quota")
+            continue
+        if len(articles) >= max_articles:
+            verdict(c, source, "total cap reached", "over_cap")
             continue
         per_source[source] = per_source.get(source, 0) + 1
-        kept_title_words.append(words)
 
-        published = c["published"]
+        date_known = bool(published)
         if not published:
             stats["undated"] += 1
             published = now.isoformat()
 
         article = Article(
             # The identifier derives from the canonical URL: the same article seen under
-            # two addresses (tracking parameters, www) must be recognized as already seen.
+            # two addresses (tracking parameters, www) must be recognized as one.
             id=hashlib.sha256(canon.encode()).hexdigest()[:16],
             title=c["title"],
             url=c["url"],
             source=source,
             published=published,
             summary=c["summary"],
-            score=0.0,
         )
         article["origin"] = SEARCH_ORIGIN
+        article["date_known"] = date_known
         articles.append(article)
+        verdict(c, source, "")
 
     stats["kept"] = len(articles)
     return articles, stats
@@ -325,7 +316,8 @@ def fetch_query(client: httpx.Client, cfg: dict, query: str) -> dict:
 
 
 def search_articles(cfg: dict, queries: list[str], rss_sources: set[str],
-                    client: httpx.Client | None = None, sleep=time.sleep) -> tuple[list, dict, list]:
+                    client: httpx.Client | None = None, sleep=time.sleep,
+                    window_start: str | None = None) -> tuple[list, dict, list]:
     """
     Runs the profile's queries and returns (articles, stats, errors).
 
@@ -334,6 +326,7 @@ def search_articles(cfg: dict, queries: list[str], rss_sources: set[str],
     the degradation is visible in the log rather than silent.
 
     `client` and `sleep` are injectable for tests, which run with the network cut.
+    `window_start` (YYYY-MM-DD) rejects results published before the run's window.
     """
     now = datetime.now(timezone.utc)
     per_query = int(cfg.get("results_per_query", 10))
@@ -367,6 +360,7 @@ def search_articles(cfg: dict, queries: list[str], rss_sources: set[str],
         max_per_source=int(cfg.get("max_per_source", 1)),
         now=now,
         excluded_url_patterns=excluded_patterns,
+        window_start=window_start,
     )
     stats["queries"] = len(queries)
     stats["failed_queries"] = len(errors)
