@@ -252,7 +252,7 @@ Two different articles on the same story are both kept.
   summary sentence or thesis holding a figure absent from the article is dropped. Invalid
   JSON → one retry, then `analysis_report.failed`, retried next run.
 - **similar** (`similarity.py`, `nodes/similar.py`) — cosine shortlist
-  (`similarity.candidates` 6, `similarity.min_cosine` 0.70, to calibrate) against OTHER
+  (`similarity.candidates` 6, `similarity.min_cosine` 0.62, calibrated 2026-12-05) against OTHER
   articles of any date; one judge call per week article (`same_claim`, `same_object`,
   `contrary`, `unrelated`), each pair judged once; a subject = one week thesis + its linked
   candidates, merged only through week theses, **never through an old article** (no
@@ -434,7 +434,7 @@ goes through `str.format` values (never parsed for braces).
 **Settings made explicit:** `ollama.num_ctx_synthesize` (32,768), `pipeline.min_article_chars`
 (1,500), `pipeline.min_sources_per_trend` (3), `pipeline.max_articles_per_source`,
 `analysis.workers` (4, Claude only), `similarity.candidates` (6), `similarity.min_cosine`
-(0.70), `similarity.max_trends` (3), `digest.timezone` (daemon mode). Delivery: `smtp` (host,
+(0.62), `similarity.max_trends` (3), `digest.timezone` (daemon mode). Delivery: `smtp` (host,
 port, `security: starttls|ssl`; credentials `EMAIL_SENDER`/`EMAIL_PASSWORD`; host and port
 read before the retry loop) or `file`.
 

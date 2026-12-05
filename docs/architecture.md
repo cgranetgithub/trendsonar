@@ -133,7 +133,7 @@ in the main thread.
 **similar** (`nodes/similar.py`, pure logic in `similarity.py`):
 
 1. `find_candidates` — for each week thesis, the `similarity.candidates` (6) closest theses of
-   OTHER articles (any date, this week included) with cosine ≥ `similarity.min_cosine` (0.70).
+   OTHER articles (any date, this week included) with cosine ≥ `similarity.min_cosine` (0.62).
 2. `judge_article` — one call per week article with its unjudged pairs: `same_claim`,
    `same_object`, `contrary`, `unrelated` (anything else = unrelated). Stored in
    `similarity_links`; a failure leaves that article's pairs unjudged, retried next run.
