@@ -1,7 +1,7 @@
 # Installation
 
 This guide takes a new Linux machine from nothing to a weekly digest delivered by a systemd
-timer. Everything runs locally: the articles are scored and the digest is written by
+timer. Everything runs locally: the articles are analysed and the digest is written by
 open-weight models served by Ollama. The two optional parts that reach outside the machine,
 the SearXNG search and the audit, are off in the shipped settings.
 
@@ -36,9 +36,9 @@ The shipped settings are tuned for the reference machine, an RTX 3090 Ti with 24
 
 | Setting | Shipped value | Role |
 |---|---|---|
-| `ollama.model_filter` | `qwen3.8:27b` | Assesses each new article alone (score, theme, press-release flag), classifies themes into families, extracts excerpts (one short call per article, `num_ctx` 16,384, no thinking). |
-| `ollama.model_embed` | `bge-m3` | Shortlists the existing themes shown to the filter (small embedding model). |
-| `ollama.model_synthesize` | `qwen3.8:27b` | Writes the digest (long calls, thinking enabled). |
+| `ollama.model_filter` | `qwen3.8:27b` | Analyses each article of the week alone (summary, theses with quotes, themes, kind: one short call per article, `num_ctx` 16,384, no thinking) and judges the closest thesis pairs. |
+| `ollama.model_embed` | `bge-m3` | One vector per thesis, compared by cosine to find what comes back (small embedding model). |
+| `ollama.model_synthesize` | `qwen3.8:27b` | Writes the digest (one long call per run, thinking enabled). |
 | `ollama.num_ctx_synthesize` | `32768` | Context window of the synthesis model. |
 
 Measured there at a 32K context: `qwen3.8:27b` takes 17 GB, 100% on the GPU. Two models of the
@@ -114,17 +114,17 @@ one folder instead, pass `--home DIR` (or set `TRENDSONAR_HOME=DIR`): configurat
 ## Pull the models
 
 Pull the models named in `settings.yaml` (`ollama.model_filter`, `ollama.model_synthesize`
-and `ollama.model_embed`). With the shipped settings the filter and the writer are the same
-27B model:
+and `ollama.model_embed`). With the shipped settings the analysis model and the writer are the
+same 27B model:
 
 ```bash
 ollama pull qwen3.8:27b
 ollama pull bge-m3
 ```
 
-The run refuses to start without `model_filter` or `model_synthesize`; without
-`model_embed` it runs, but the theme shortlist falls back to the most used themes (`check`
-warns) and `backfill-themes` refuses to start.
+The run refuses to start (and `check` fails) when any of the three is missing: since v2 every
+thesis gets a bge-m3 vector, so the embedding model is required, also under the Claude
+backend.
 
 If you changed the models in `settings.yaml`, pull those instead.
 
@@ -137,7 +137,7 @@ trendsonar check --profile my-watch   # one profile
 
 `check` runs the same validation as a real run, plus the SMTP credentials (when
 `delivery.method` is `smtp`) and one attempt, without waiting, to reach Ollama and find the
-two models. Example output with one profile written and Ollama stopped (on a fresh
+three models. Example output with one profile written and Ollama stopped (on a fresh
 configuration with no profile yet, `check` says so and exits 1):
 
 ```
@@ -176,21 +176,26 @@ The shipped settings use `delivery.method: file`: no email is sent, and the dige
 ~/.local/share/trendsonar/reports/my-watch/<YYYY-MM-DD>.html
 ```
 
-with a Markdown copy (`<YYYY-MM-DD>.md`) next to it. Open the HTML file in a browser. The full
-run log is printed on the terminal at the end of the run; the digest carries its first part,
-up to `trend_digest` (the later stages show up as boxes in the digest).
+with a Markdown copy (`<YYYY-MM-DD>.md`) and the full step-by-step report
+(`<YYYY-MM-DD>-report.html`) next to it. Open the HTML file in a browser: the digest, then the
+newsletter of the week. The report shows what each step collected, kept and decided, with
+links; with `smtp` it is attached to the email. The run log is printed on the terminal at the
+end of the run.
 
-Expect a thin first digest. Trends are counted week by week over the corpus the profile
-accumulates: the first run has a single collection to work with, and nothing can rise yet
-(`trendsonar backfill-themes` tags an existing corpus to give the counts a history). A digest
-that says "nothing salient this week" is a valid result, not a failure.
+Expect a thin first digest. A trend is a thesis of the week that articles of other sites
+published BEFORE the window already put forward: the first run covers 7 days and has little
+earlier material to match against, so a digest of one line ("no trend this week") is a valid
+result, not a failure. Every run adds to the base, and `trendsonar backfill --profile
+my-watch` analyses articles stored without an analysis (a migrated v1 database) so they can be
+matched.
 
 Two flags for testing:
 
 | Command | Effect |
 |---|---|
-| `trendsonar run --profile my-watch --dry-run` | Whole pipeline, nothing delivered, nothing marked as seen; the digest is archived as `<date>-force-HHMM.html`. |
-| `trendsonar run --profile my-watch --force` | Ignores the "seen" state, so already delivered articles are processed again; marks nothing as seen; written next to the day's digest (`-force-HHMM`) if one already exists. |
+| `trendsonar run --profile my-watch --dry-run` | Whole pipeline, nothing delivered, `last_sent` untouched (so the next run covers the same window); archived as `<date>-force-HHMM.*`. |
+| `trendsonar run --profile my-watch --force` | Runs and delivers as usual, but when the day's email is already archived the new one is written next to it (`-force-HHMM`) instead of over it. There is no "seen" state to ignore. |
+| `trendsonar run --profile my-watch --no-collect` | Skips feeds and search and works on the week already stored. |
 
 ## Receive the digest by email
 
@@ -227,9 +232,13 @@ Two flags for testing:
 
 5. Run `trendsonar check` again: it now also verifies that the two variables are set.
 
+The email carries the digest, the per-step tallies, the audit summary, the newsletter of the
+week (within about 60 KB, then titles only) and the full report as an HTML attachment.
+
 A failed send is retried 4 times over about 8 minutes, except an authentication refusal, which
-is not retried. As long as a digest has not been delivered, its articles are not marked as
-seen: they come back on the next run.
+is not retried. As long as a digest has not been delivered, the date of the last delivery
+(`last_sent`) does not move: the next run's window starts there (up to 21 days back), so
+nothing is lost.
 
 ## Schedule with systemd
 
@@ -283,10 +292,10 @@ Points to know:
   user unit cannot be ordered after a system unit (the directive would be silently ignored).
   With `Persistent=true`, a slot missed while the machine was off is caught up a few seconds
   after boot, often before Ollama answers. The program therefore waits itself: before
-  starting the pipeline it polls Ollama for up to 5 minutes, then checks that both models are
-  installed. If Ollama never answers or a model is missing, it delivers an alert report
+  starting the pipeline it polls Ollama for up to 5 minutes, then checks that the three models
+  are installed. If Ollama never answers or a model is missing, it delivers an alert report
   instead of the digest (through the configured delivery method) and exits with code 1,
-  without consuming the day's articles.
+  without moving `last_sent`, so no article is lost.
 - A run that fails to deliver its digest, or stops on an unexpected error, also exits with
   code 1, so it is listed by `systemctl --user --failed`.
 
@@ -303,19 +312,19 @@ RSS feeds and the run log says so.
 
 ## Optional: audit by a frontier model
 
-The audit has the finished digest reread by a cloud model (Claude) that scores it on five
-criteria and explains its findings under the digest. It never writes or changes the digest
+The audit has the finished digest reread by a cloud model (Claude) that scores it on six
+criteria and explains its findings in the email and in the report. It never writes or changes the digest
 and cannot block its delivery. (The other optional cloud use, the Claude backend that runs
 every LLM call on Claude, is described in configuration.md under `llm`.)
 
 It is **off** in the shipped settings (`audit.enabled: false`); with `false` the node is not
 even part of the pipeline and nothing leaves the machine.
 
-**What it sends off the machine when enabled:** the digest; the titles, sources, excerpts and
-full text (capped at 8,000 characters per article) of the corpus articles, all already public;
-and the synthesis instructions as sent (the profile prompt, the shared rigor rules, the
-headings of previous digests and, with `machine_inventory`, the list of installed Ollama
-models).
+**What it sends off the machine when enabled:** the digest; the titles, sources, analyses and
+full text (capped at 8,000 characters per article) of the articles cited by the trends, all
+already public; and the writer's instructions as sent (the reader brief, the shared rigor
+rules and, with `machine_inventory`, the list of installed Ollama models). With no trend this
+week there is nothing to audit and nothing is sent.
 
 Two backends (`audit.backend`):
 
@@ -387,9 +396,10 @@ If you set up SearXNG, see its README for its unit and container.
 | `invalid configuration:` followed by a list; exit code 2, no email | `ConfigError`: each line names a file and a key. Fix them and run `trendsonar check`. An unknown profile name also exits with 2 and lists the profiles found. |
 | `send` line `delivery failed (…)` with an SMTP authentication error, not retried | The SMTP server refused the credentials. For Gmail, generate a new App Password and put it in `.env`. |
 | `❌ delivery smtp: environment variable(s) not set` | `.env` missing, in the wrong folder, or incomplete. The `Credentials:` line of `check` shows where it is expected. |
-| `trend_digest` line `no article read in full in two weeks · no digest` | Nothing passed the filter recently. Normal on the first runs. Otherwise read the `collect` and `filter` lines of the run log: dead feeds, a filter error, or a `threshold` in `reader.yaml` too strict. |
-| `invalid configuration:` naming `prompts.yaml`, or `unknown feature 'trends'` | A profile written before 2026-12-03. Describe its reader in `reader.yaml` (see [writing-a-profile.md](writing-a-profile.md)), delete `prompts.yaml`, and remove `trends` from `features`. |
-| Run log `N refused (non-public address)` on the `read` line | The full-text reader only fetches public addresses. On machines whose DNS returns private addresses for public sites (some VPNs and transparent proxies) or that reach the web only through a proxy, full-text reading does not work; those articles are not scored and are retried on the next run. Since every article must be read before it is scored, such a machine collects nothing. |
+| The digest is one line ("no trend this week") | No thesis of the week was carried by at least `pipeline.min_sources_per_trend` distinct sites with one published before the window. Normal on the first runs and on most weeks. To see why, read section 5 of the report (each thesis with its candidate matches, cosine and verdicts); if the `clean` line shows few `ok` articles, read the `collect` and `clean` sections: dead feeds, texts under `min_article_chars`, refused downloads. |
+| `analyse` line with `failed` articles, or `without vectors` | The analysis model returned invalid JSON twice, or the embedding model did not answer. The articles are retried on the next run (or with `trendsonar backfill`); check `ollama list` for `model_embed`. |
+| `invalid configuration:` naming `prompts.yaml` | A profile written before 2026-12-03. Describe its reader in `reader.yaml` (see [writing-a-profile.md](writing-a-profile.md)) and delete `prompts.yaml`. A `model_rankings` feature only gives a warning (retired). |
+| Run log `N refused (non-public address)` on the `clean` line | The full-text reader only fetches public addresses. On machines whose DNS returns private addresses for public sites (some VPNs and transparent proxies) or that reach the web only through a proxy, full-text reading does not work; those articles are not analysed and are retried on the next run. Since every article must be read before it is analysed, such a machine collects nothing. |
 | `collect` line shows `failed: <source>` or `no entries: <source>` | The feed is dead, moved or blocks the request. Repair or remove it in `sources.yaml` (see [writing-a-profile.md](writing-a-profile.md)). |
 | `search unavailable (…)` | SearXNG is not running at `search.base_url`. The run continued on the RSS feeds. |
 | systemd status `203/EXEC` | `~/.local/bin/trendsonar` does not exist: install the command, or fix `ExecStart=`. |

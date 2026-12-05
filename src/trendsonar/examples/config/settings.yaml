@@ -37,7 +37,9 @@ llm:
 #          profile's profile.yaml.
 #   file — no email: the digest is the HTML archive written under the data directory
 #          (reports/{profile}/{date}.html). Useful to try trendsonar without an SMTP account.
-# Either way, articles are marked « seen » only once delivery succeeded.
+# Either way, the date of the last delivery (`last_sent`, in the profile database) moves only
+# once delivery succeeded: the next run's window starts there, so a failed run loses nothing.
+# With smtp the full step-by-step report is attached to the email.
 delivery:
   method: file         # start with file; switch to smtp once .env holds the credentials
   smtp:
@@ -46,17 +48,18 @@ delivery:
     security: starttls   # starttls (port 587) | ssl (port 465)
 
 pipeline:
-  max_articles_per_source: 8     # cap per source — keeps a prolific source from monopolizing the digest
+  max_articles_per_source: 8     # most recent entries kept per source, after the window filter — keeps a prolific feed from flooding the run
 
   # Minimum length of an article, in characters of cleaned text. Every new article is read
-  # in full (clean step) and analysed on its text, not the title and RSS summary. A text
+  # in full (clean step); the analysis works on that text, not the title and RSS summary. A text
   # shorter than this is a news brief, a micro-post or a short release note — not an article
-  # of substance — and never enters the corpus. Same threshold for every source.
+  # of substance — and is not analysed. Same threshold for every source.
   # Measured on 2026-11-30: median article 5,200 characters; 72-81% of articles reach 1,500.
   min_article_chars: 1500
 
-  # Number of INDEPENDENT sources required before a claim may be presented as a
-  # trend. Two posts from the same blog count as one source.
+  # Number of distinct SITES required before a subject is a trend (counted in Python by the
+  # similar step; one of them must have published before the run window). Two posts from
+  # the same blog count as one.
   # See the doctrine at the top of CLAUDE.md: we look for underlying trends, not news.
   # Raising this threshold makes digests rarer and safer — that is the intended direction.
   min_sources_per_trend: 3
@@ -91,8 +94,9 @@ similarity:
 #     charged to a claude.ai plan; Max includes monthly API credits that can be linked to a
 #     Console organization). Required if the digests ever go to third parties.
 #
-# What this sends off the server: the digest; the titles, sources, briefs and full text
-# (capped at 8,000 characters per article) of the corpus, all already public; and the
+# What this sends off the server: the digest; the titles, sources, analyses and full text
+# (capped at 8,000 characters per article) of the articles behind the trends, all already
+# public; and the
 # writer's instructions as sent (rigor rules and, with the machine_inventory feature, the
 # inventory of the machine's Ollama models).
 audit:
@@ -131,11 +135,11 @@ search:
   # "news" category only: measured on 07/10/2026, "general" returned SEO pages,
   # LinkedIn posts and no date on 29 results.
   categories: "news"
-  time_range: "month"       # day | week | month | year — a month covers the synthesis horizon
+  time_range: "month"       # day | week | month | year — a month covers the longest window (21 days)
   results_per_query: 10     # results read per query (roughly a first page)
   max_articles: 15          # TOTAL cap on articles brought in by search, per run
   # Articles from a single domain, at most. One: each domain counts as one voice, as the
-  # grounding node assumes, and an aggregator republishing three press releases does not
+  # trend count assumes, and an aggregator republishing three press releases does not
   # weigh three times.
   max_per_source: 1
   timeout_s: 20             # per query — SearXNG itself waits ~3 s for its engines

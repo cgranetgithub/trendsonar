@@ -32,17 +32,6 @@ alone. Most candidates fail — measured on 2026-12-03, 7 working feeds out of 4
 rather than inventing addresses. Check what it wrote against step 2 below; the outlets that
 matter most to you are often the ones you name yourself.
 
-Last, the interview offers to **check the description on real articles**. It fetches the
-latest articles of your feeds (about 30, taken feed by feed), reads them in full and scores
-them with the filter's own prompt, as a weekly run would. It then shows up to ten articles
-the filter would keep and ten it would reject, and you give the numbers of those it got
-wrong, with a sentence on why. Your disagreements go back into the interview, which
-rewrites the description; once you accept it, the disputed articles are scored again and you
-see whether the change took (`✅ 4 → 6`). When few articles pass at all, the step says that
-the sources, not the description, are off. Nothing is recorded: no corpus, no theme, nothing
-marked seen. `trendsonar configure --profile NAME --validate` runs this check alone; a few
-minutes on the reference card (~3 s an article).
-
 This tutorial builds a profile by hand, and explains what each key does — read it to edit
 what `configure` wrote. Every key is described in [configuration.md](configuration.md).
 
@@ -50,8 +39,8 @@ what `configure` wrote. Every key is described in [configuration.md](configurati
 
 trendsonar looks for **underlying trends**, not news. It does not aim at quantity, frequency or
 exhaustiveness. A short digest that says one solid thing is better than a rich digest that
-pads. A week without a trend is the most frequent case: the letter then tells the strongest
-fact of the week, without calling it a trend.
+pads. A week without a trend is the most frequent case: the digest is then a single line, and the
+newsletter of the week (one short summary per article) is the content.
 
 What a profile must not push the model into:
 
@@ -63,13 +52,15 @@ What a profile must not push the model into:
 - confusing a vendor announcement with a result, a preprint with peer-reviewed work, a demo with
   a deployment.
 
-The pipeline enforces this itself: what is a trend is decided by counting independent
-sources per theme week by week, the model only explains what the count found, the prompt is
-told how many independent sources a trend needs (`pipeline.min_sources_per_trend`), and the
-grounding check flags, in a red box right under the digest, any trend section citing fewer
-distinct sources. These rules are the package's, the same for every profile. Your profile
-decides the rest: what is collected, and who the reader is — which decides what passes the
-filter, what the summaries keep and what the digest concludes.
+The pipeline enforces this itself: what is a trend is **counted in Python**. A trend is a
+thesis of the week that earlier articles of other sites already put forward: at least
+`pipeline.min_sources_per_trend` distinct sites (press releases excluded), one of them
+published before the run's window. The model only extracts theses, judges candidate pairs and
+writes up the trends it is given, every fact with its `[N]`; a week without a counted trend
+gets one line, and the `check` node flags any figure of the digest absent from the cited
+article. These rules are the package's, the same for every profile. Your profile decides the
+rest: what is collected, and who the reader is — which decides what the summaries and theses
+lean towards and what the digest concludes.
 
 ## 1. Create the folder
 
@@ -108,7 +99,7 @@ sources the field really has (specialist media, researchers, official bodies, pr
 blogs), and keep feeds that write about the theme, not general feeds where it is one topic among
 fifty.
 
-**One outlet, one name.** Grounding counts independent sources by the feed `name`. Two sections
+**One outlet, one name.** The trend count counts independent sites by the feed `name`. Two sections
 of the same outlet must share the same `name`, or one outlet is counted as two sources:
 
 ```yaml
@@ -130,19 +121,19 @@ grep -m3 -oE '<(pubDate|published|updated)>[^<]+' feed.xml      # are entries da
 ```
 
 You want a `200`, an XML content type, entries, and dates. An entry without a date is dated with
-the day it was collected, which breaks the reading over publication dates that the synthesis
-relies on. A feed whose last entries are a year old adds nothing.
+the day it was collected, which breaks the reading over publication dates that the window
+and the "before the window" test of a trend rely on. A feed whose last entries are a year old adds nothing.
 
 Things to know about how feeds are read:
 
 | Behaviour | Consequence for you |
 |---|---|
-| Only the first `pipeline.max_articles_per_source` entries (8 shipped) of each feed are read per run. | A feed that publishes dozens of posts between two weekly runs is only partly read. Prefer a topical sub-feed of a high-volume outlet. |
-| Every new article is downloaded and read in full; a cleaned text under `pipeline.min_article_chars` (1,500 characters) is dropped, and the filter scores the text, not the summary. | A feed of news briefs, micro-posts or short release notes brings almost nothing; a site that refuses downloads (paywall, 403) brings nothing at all. Check the `read` line of the run log. |
-| `ignore_summary: true` discards a feed's summary. | Use it when the summary is boilerplate or misleading (for instance the same old text repeated under every post), so it is never cited as content. |
+| Only the entries published in the run's window (since the last delivery, 7 days at least, 21 at most) are kept, and of those the `pipeline.max_articles_per_source` (8 shipped) most recent per feed. | A feed that publishes dozens of posts a week is only partly read. Prefer a topical sub-feed of a high-volume outlet. |
+| Every collected article is downloaded once and read in full; a cleaned text under `pipeline.min_article_chars` (1,500 characters) is not analysed, and there is no relevance filter: what is long enough is kept. | A feed of news briefs, micro-posts or short release notes brings almost nothing; a site that refuses downloads (paywall, 403) brings nothing at all. Check the `clean` section of the report. |
+| `ignore_summary: true` discards a feed's summary. | Use it when the summary is boilerplate or misleading (for instance the same old text repeated under every post); the summary only feeds the `accounts` box. |
 | On GitHub `…/releases.atom` feeds, pre-releases are skipped. | Release feeds can be used for projects you track. |
 
-After each run, the `collect` line of the run log names the feeds that **failed** and those that
+After each run, the `collect` line of the run log (and section 1 of the report, per source) names the feeds that **failed** and those that
 answered with **no entries**: that is the signal to repair or remove a feed.
 
 ## 3. Write the search queries (optional)
@@ -173,58 +164,52 @@ terms, from what they actually want:
 reader: >-
   an early-stage investor in digital health, who decides which subjects to look into
 domain: "connected medical devices, diagnostic AI, hospital software"
-signals:                      # scores 8-10: what this reader looks for
+signals:                      # what this reader looks for (read by the audit reviewer)
   - a regulatory clearance (FDA, CE) of a connected device or a diagnostic AI
   - a clinical trial result with its numbers
   - a deployment in hospitals, with its scale
-noise:                        # scores 0-4: what this reader does not want
+noise:                        # what this reader does not want (read by the audit reviewer)
   - consumer wellness apps
   - press releases with no evidence
-focus: >-                     # what the summaries keep first, after the article's main point
+focus: >-                     # what the analysis keeps first, after the article's main point
   the indication, the regulatory stage, the clinical evidence, the amount raised
 implication: >-               # the question every developed trend must answer
   what does it change for where to invest in the next year?
 # optional
-too_broad: "digital health in general; medical AI in general"
-also_relevant:                # scores 5-7
-  - an analysis of reimbursement with practical consequences
-angles:                       # possible sections, never a plan to fill
-  - title: "Regulation"
-    description: "clearances, refusals, new rules, and what they unlock"
 coverage: >-                  # for the audit reviewer, if enabled
   the major FDA decisions of the period; vendor claims told apart from trial results
 tone: "direct, an investor talking to an investor"
-threshold: 6                  # minimum filter score to enter the corpus
 ```
+
+`threshold`, `angles`, `too_broad` and `also_relevant` are still accepted (older briefs, and
+the configurator, write them) but no v2 node reads them: they steered the relevance filter,
+the theme registry and the section plan, all removed.
 
 What each key drives:
 
-- **`reader`, `signals`, `also_relevant`, `noise`** become the filter's scoring criteria, in
-  three bands (8-10, 5-7, 0-4). The filter is an **entry gate**, deliberately generous:
-  diversity of sources matters more than severity. The `filter` line of the run log shows
-  `N% scored ≥ 8`: if most articles get 8 or more, `signals` is too broad.
-- **`domain` and `too_broad`** tell the filter what a theme is: never the whole domain.
-  Without `too_broad`, a profile's most frequent "theme" tends to be the profile itself.
-- **`focus`** tells the summariser what to keep among an article's details, after its own
-  main point. Measured on 2026-12-03: a five-model test kept the facts the reader needed in
-  3 runs out of 3 with it, 0 out of 4 without.
-- **`noise` and `implication`** become rules of the synthesis: a topic in `noise` gets one
-  line at most, and every developed trend ends on `implication`.
-- **`angles`** are suggested sections. Keep them few: a thematic taxonomy of seven sections
-  mechanically produced a list of events in seven sections, because any corpus has something
-  for every box.
+- **`reader`, `domain` and `focus`** become the context of the analysis prompt: who reads, what
+  the watch is about, what to look for first. The analysis **does not score or reject**
+  anything, so nothing here keeps an article out; it only steers the summary and which theses
+  are drawn from it. `focus` is a priority among details, after the article's own main point
+  — never a filter. Measured on 2026-12-03 (v1 summaries): a five-model test kept the facts the
+  reader needed in 3 runs out of 3 with it, 0 out of 4 without.
+- **`reader`, `domain`, `focus`, `implication` and `tone`** are also inserted in the writer's
+  prompt: every developed trend ends on `implication`, in the `tone`.
+- **`signals`, `noise` and `coverage`** are required by validation (`signals` and `noise`) and
+  are what the audit reviewer is told about the reader and what good coverage means for them.
+  They no longer sort articles.
 
-**Describe what the reader actually wants, never a proxy.** The filter sorts for exactly what
-the brief describes. A business-watch profile once derived its priority market from a prospect
-list that happened to be dominated by one sector: its first digest talked about nothing else.
-When the interest changes, update `reader.yaml`, or the filter keeps sorting for the old one.
-Note that the corpus keeps the score an article received when it first entered it: a new
-brief affects new articles, not those already in the corpus.
+**Describe what the reader actually wants, never a proxy.** The analysis and the writer lean
+towards exactly what the brief describes. A business-watch profile once derived its priority
+market from a prospect list that happened to be dominated by one sector: its first digest
+talked about nothing else. When the interest changes, update `reader.yaml`. The analysis of an
+article is stored with it and never redone: a new brief affects the articles analysed from
+then on, not those already analysed.
 
 **Do not restate the rules.** The doctrine (underlying trends, "nothing notable" is a valid
-answer), the expected structure (at most 3 trends, read over several weeks, a final section
-for what was set aside), the heading rules and the rigor rules are the package's, built into
-every synthesis prompt. Writing them in the brief only adds noise.
+answer), the expected structure (one section per counted trend, at most three), the heading
+rules and the rigor rules are the package's, built into the writer's prompt. Writing them in
+the brief only adds noise.
 
 ## 6. Choose features
 
@@ -232,12 +217,13 @@ every synthesis prompt. Writing them in the brief only adds noise.
 |---|---|---|
 | `accounts` | You follow specific companies and want their fundraisings, acquisitions, appointments or difficulties listed in a box. The one deliberate exception to "no news tracking": an event on a company you follow is actionable. | `accounts.yaml` |
 | `regulatory` | Your readers depend on regulatory application dates. | `regulatory_calendar.yaml`, each date read in the official text |
-| `model_rankings` | The theme is local models and you want the digest to know which ones the sources discuss. | Nothing: the block is added to the synthesis prompt. |
-| `machine_inventory` | The digest gives advice about the reader's own machine. | Nothing: the inventory is added to the synthesis prompt. |
+| `machine_inventory` | The digest gives advice about the reader's own machine. | Nothing: the inventory is added to the writer's prompt. |
 
-Counting themes needs history: `trendsonar backfill-themes` tags the last months of an existing
-corpus, and a `families.yaml` (`trendsonar draft-families` proposes one) groups fine themes so
-that a subject told in several words still rises as one.
+A trend needs history: it is a subject that earlier articles already put forward. A new profile
+starts with whatever its feeds still carry; for an existing database whose articles have no
+analysis yet (a v1 database migrated in place, or a Claude database seeded from the local
+one), `trendsonar backfill --profile NAME` analyses them, oldest first, so this week's theses
+have something to be matched against. `model_rankings` (v1) is retired and does nothing.
 
 File formats and matching rules: [configuration.md](configuration.md#features). Both `accounts`
 and `regulatory` are deterministic (no LLM) and stay silent when in doubt.
@@ -249,35 +235,36 @@ trendsonar check --profile my-watch
 trendsonar run --profile my-watch --dry-run
 ```
 
-`--dry-run` runs the whole pipeline, delivers nothing and marks nothing as seen, so you can
-repeat it. The digest is archived as
-`~/.local/share/trendsonar/reports/my-watch/<date>-force-HHMM.html`. Articles that pass the filter
-do enter the profile's corpus, and pages read in full are cached: a dry run is not entirely
-without effect, which is what lets the corpus build up while you iterate.
+`--dry-run` runs the whole pipeline and delivers nothing; it does not move `last_sent`, so the
+next real run still covers the same window. The email and the report are archived as
+`~/.local/share/trendsonar/reports/my-watch/<date>-force-HHMM.*`. A dry run is not entirely
+without effect: pages read in full, analyses and similarity verdicts are stored (nothing is
+downloaded or analysed twice), which is what lets the base build up while you iterate.
+`--no-collect` redoes the run on the week already stored, with no feed or search request.
 
-A new profile starts with an empty corpus, and real trends need several weeks of publication
-dates: judge the profile after a few weekly runs, not after the first digest.
+A new profile starts with an empty base, and a trend needs an article published before the
+window: judge the profile after a few weekly runs, not after the first digest.
 
 When the profile is ready, schedule it with a timer (see
 [installation.md](installation.md#schedule-with-systemd)).
 
-## 8. Read the run log
+## 8. Read the run log and the report
 
-The full run log is printed on the terminal (and in the systemd journal) at the end of each run.
-The copy at the bottom of the digest is rendered by the writer (`trend_digest`), so it stops
-there: the
-`grounding`, `accounts`, `audit` and `send` lines appear only in the terminal and journal (their
-results are visible in the digest as boxes). One line per stage:
+The full run log is printed on the terminal (and in the systemd journal) at the end of each
+run, and is section 8 of the **report**, the HTML document attached to the email (and archived
+as `<date>-report.html`) that shows every step's data: what was collected and kept, every
+article by clean status, the summaries, theses with their quotes, and each thesis with its
+candidate matches and verdicts. One line per stage:
 
 | Line | What to look at |
 |---|---|
-| `collect` | `N/M sources parsed`; `failed:` and `no entries:` name the feeds to fix. With search on, a second line says what SearXNG brought and what it rejected. |
-| `dedup` | Articles already seen or duplicated by title. |
-| `read` | `N downloaded · K kept (≥1,500 chars) · rejected: … short, … blocked, … empty · … failed (retried)`. Only kept articles are scored. Many `short` on one feed: it publishes briefs, not articles. The terminal and journal list every rejected article with its length and title. |
-| `filter` | `N assessed one by one · K kept (threshold ≥6/10)`, `N% scored ≥ 8`, press releases, and the themes reused or created (plus the families classification). Almost everything kept: `signals` is too broad. Almost nothing: too narrow, or the feeds are off-topic. Mostly new themes week after week: the subjects are scattered, or `too_broad` is missing. |
-| `trends` | `N tagged articles over W weeks · K signal(s)` and their labels, or `nothing salient this week`. |
-| `trend_digest` | Signals, articles summarised (new ones, asked again for a figure not in the article, reduced to verbatim passages), prompt size and model, or `nothing salient`. |
-| `grounding` | Trend claims counted and those under the source threshold (terminal and journal only — see below). In the digest, a red box right under the text points to the sections concerned; an orange box lists figures not found in the cited article. |
+| `collect` | `N/M sources parsed · entries, published since <date> · kept`; `failed:` and `no entries:` name the feeds to fix. With search on, a second line says what SearXNG brought and what it rejected. |
+| `clean` | Articles by status: `ok` (read in full, long enough), `short`, `paywall`, `empty`, `blocked`, `duplicate`, and the retried `failed` / `refused`; `week` = the articles of the window. Many `short` on one feed: it publishes briefs, not articles. The terminal and journal list every non-ok article with its length and title. |
+| `analyse` | `N analysed, K already analysed, F failed · theses · tokens · model`. Failed articles are retried on the next run. |
+| `similar` | `theses of the week vs stored · candidates ≥ min_cosine · judge calls, pairs cached · links · subjects · trend(s)`. No trend on a young base is normal. |
+| `digest` | Trends, articles in the material, prompt size and tokens; or `0 trends` with no writer call. |
+| `check` | Figure-bearing passages checked and those with a figure not found in the cited article (orange box in the digest). Terminal and journal only, like `accounts`, `audit` and `send`. |
+
 
 Errors also appear in red in the digest. A digest that says nothing salient, with a clean run
 log, is the profile working as intended.
