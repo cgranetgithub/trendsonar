@@ -101,6 +101,11 @@ RULES
   a limit (a recommended amount above the minimum, a size that exceeds the reader's
   hardware), say it — never keep only the favourable figure. Never write a causal link
   ("in response to", "because") that the material does not state.
+- When articles give successive states of the same fact (a resignation then a return, a
+  draft then an adoption), the most recent article gives the current state: tell the
+  earlier one as past, never as current. Never write a general negative ("nothing is
+  adopted", "no one has…") that an article of the material contradicts.
+- A thing to check or to watch names what an article says; never invent one.
 - Several sites relaying the same announcement (the same press release, the same launch,
   the same wording) are ONE source: say it is one announcement relayed, never a
   convergence. A press release is the company speaking about itself, not a result.
