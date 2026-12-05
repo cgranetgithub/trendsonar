@@ -255,8 +255,12 @@ Two different articles on the same story are both kept.
   (`similarity.candidates` 6, `similarity.min_cosine` 0.62, calibrated 2026-12-05) against OTHER
   articles of any date; one judge call per week article (`same_claim`, `same_object`,
   `contrary`, `unrelated`), each pair judged once; a subject = one week thesis + its linked
-  candidates, merged only through week theses, **never through an old article** (no
-  transitive catch-alls); trend rule above, strongest first, `similarity.max_trends` (3).
+  candidates, merged only when two week theses make the **same claim** — never through an
+  old article, never on a mere `same_object` link (first real run, 2026-12-05: chained
+  `same_object` links put KV cache, engines, MCP and API security under one heading); trend
+  rule above, strongest first, `similarity.max_trends` (3). The writer gets each subject's
+  anchor thesis and its heading restates it. Only vectors of the week's size are compared
+  (another `model_embed` gives another size).
 - **digest** (`nodes/digest.py`) — the trends' articles in publication order, numbered [N],
   with summaries, theses and verified quotes (≤ 8 per trend, 40,000 characters); prompt from
   the reader brief, the inventory and the calendar. One `## ` section per trend whose heading
@@ -265,8 +269,11 @@ Two different articles on the same story are both kept.
   with its [N]; no meta talk (counts, thresholds, "the material"). Tone: the October 2026
   digests (local-ai, 2026-10-16).
 - **render / send** (`report.py`, `nodes/render.py`, `nodes/send.py`) — email: digest,
-  figures box, feature boxes, audit summary, tallies, then the newsletter within ~60 KB
-  (beyond it, linked titles). The full report is attached (`report-<profile>-<date>.html`)
+  figures box, problems of the run, feature boxes, audit summary, tallies, then the
+  newsletter within ~60 KB (beyond it, linked titles), the whole body under 90 KB
+  (`EMAIL_MAX_BYTES`: Gmail clips past ~102 KB — the first general-ai run made 118 KB). The
+  digest is followed by its numbered sources (email, report and `.md`). A Claude run names
+  its model in the subject. The full report is attached (`report-<profile>-<date>.html`)
   and archived in `<data>/reports/<profile>/` with `<date>.html` and `<date>.md`;
   `<date>-force-HHMM` for dry-runs and forced runs when the day's email exists (on
   2026-09-07 a validation run overwrote the digest the user had read).
@@ -304,9 +311,18 @@ An unattended agent must never lose a week silently:
 - Each node wraps its body in a `try/except`: a failure degrades the run, it does not kill it.
   The error goes into `state["errors"]` and a ❌ line into `state["run_log"]`.
 - There is no "seen" state any more: **the window and the article cache decide** what a run
-  covers. A failed or refused download keeps a non-final status and is retried; an analysis
-  or judge failure leaves the article unanalysed or unjudged and is retried next run; a
-  similarity failure costs the trend section, never the newsletter.
+  covers. Since `last_sent` moves the window, "retried next run" is made true explicitly
+  for 21 days (`WINDOW_MAX_DAYS`): failed or refused downloads published in the last 21
+  days are downloaded again even when no feed lists them (`store.retry_candidates`); a feed
+  that failed is read from its first missed day once it answers (`meta.feed_failures`, one
+  per-source cap per week covered); every unanalysed article of the last 21 days is
+  analysed; theses without vectors are embedded again (any date). An article read for the
+  first time this way but published before the window **joins the week** (else it reached
+  the memory but never a newsletter). A lost Claude login or usage limit stops the analyses
+  (`analysis_report.stopped`), the rest wait for the next run. A judge failure leaves the
+  article unjudged; a similarity failure costs the trend section, never the newsletter. A
+  failed, stopped or incomplete analysis or similarity step never reads as a quiet week
+  (`rp_no_trend_incomplete`, `rp_trend_failed`).
 - `meta.last_sent` moves only after a **successful, non-dry-run, non-alert** delivery: a
   failed run widens the next window (up to 21 days) instead of losing a week. A dry-run
   delivers nothing and moves nothing.
@@ -652,9 +668,31 @@ engines suspend themselves; the log lists them.
 
 ## Measurements (v2)
 
-TODO: the first calibration (`similarity.min_cosine` on real data, judge verdict
-distribution) and the comparison of the local and Sonnet newsletters on both profiles are
-added here after the first real runs.
+First real runs, 2026-12-05, reference machine (week from 2026-11-28; database = the v1
+history migrated then backfilled).
+
+- **Calibration of `min_cosine`** (Sonnet theses, bge-m3): pairs the judge called
+  `same_claim` sit at cosine 0.64–0.86; under 0.62 only pairs that share a field, not an
+  object → 0.62.
+- **Backfill**: local qwen3.8:27b ~7 s per article (local-ai 222 articles in 26 min,
+  general-ai 442 in 63 min); Sonnet, 4 workers, ~2 s per article (220 in 7 min).
+- **local-ai, Sonnet** (77 articles, 52 newly ok): analysis 175 s (282 theses), similarity
+  159 s (978 stored theses, 819 candidates, 74 judge calls, 185 links, 54 subjects, 3
+  trends), digest 43 s, audit 204 s; email 66 KB. Two audits: **6/10** overall both times
+  (grounding 7–8, over-interpretation 6, representativeness 4, diversity 6, neutrality
+  7–8, clarity 7). What the audits blamed: model sizes and limits lost in summaries (the
+  favourable figure kept, the 32 GB requirement dropped), a catch-all first section, the
+  corpus missing releases the reader needs (feeds, not the pipeline). Prompts adjusted
+  after each (limits kept, attributions, decision facts in summaries; same-claim merge).
+- **local-ai, local** (75 articles): analysis 1,106 s (210 theses — fewer than Sonnet's
+  282), similarity 626 s (443 candidates, 63 calls, 78 links — less than half of Sonnet's),
+  33 subjects, 3 trends; digest 67 s; check: 3 of 12 figure passages not found (Sonnet: 0).
+- **general-ai, Sonnet** (219-article week): similarity 257 s for 775 week theses, 3,055
+  candidates, 206 judge calls. The 5-hour subscription limit hit mid-run: 132 articles
+  unjudged, the digest call refused — the email still went out with the newsletter and the
+  errors, as designed. A whole Sonnet week (backfill excluded) costs ~0.8 M input tokens
+  for local-ai and ~1.5 M for general-ai, plus ~0.3 M per audit: one profile per 5-hour
+  window is the safe pace on a subscription.
 
 ## Git & contribution workflow
 
