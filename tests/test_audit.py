@@ -29,7 +29,6 @@ from trendsonar.nodes.audit import (
     make_audit_node,
     save_audit,
 )
-from trendsonar.nodes.synthesize import AUDIT_SLOT
 
 from tests.briefs import READER
 
@@ -37,11 +36,11 @@ from tests.briefs import READER
 
 CORPUS = [
     {"title": "Faille critique dans OpenSSH", "source": "CERT-FR", "summary": "Un résumé.",
-     "published": "2026-09-01T08:00:00+00:00", "score": 9.0, "url": "https://x.invalid/1"},
+     "published": "2026-09-01T08:00:00+00:00", "kind": "news", "url": "https://x.invalid/1"},
     {"title": "Nouveau modèle open-weight", "source": "HackerNews", "summary": "Un autre.",
-     "published": "2026-09-02T08:00:00+00:00", "score": 7.0, "url": "https://x.invalid/2"},
+     "published": "2026-09-02T08:00:00+00:00", "url": "https://x.invalid/2"},
     {"title": "Analyse du marché", "source": "CERT-FR", "summary": "Un troisième.",
-     "published": "2026-09-03T08:00:00+00:00", "score": 6.0, "url": "https://x.invalid/3"},
+     "published": "2026-09-03T08:00:00+00:00", "url": "https://x.invalid/3"},
 ]
 
 VERDICT = {
@@ -59,11 +58,11 @@ def _response(payload: dict, before: str = "", after: str = "") -> str:
     return f"{before}\n```json\n{json.dumps(payload, ensure_ascii=False)}\n```\n{after}"
 
 
-def _state(digest_md="# Digest\n\nUn paragraphe.", corpus=None, html=None) -> dict:
+def _state(digest_md="# Digest\n\nUn paragraphe.", corpus=None) -> dict:
+    """A v2 state after the digest node: no digest_html (send renders from the state)."""
     return {
         "digest_md":   digest_md,
         "corpus":      CORPUS if corpus is None else corpus,
-        "digest_html": html if html is not None else f"<body>Digest {AUDIT_SLOT}<div class='footer'>f</div></body>",
         "run_date":    "2026-09-05",
         "errors":      [],
         "run_log":     [],
@@ -88,12 +87,13 @@ class TestPromptConstruction:
         for a in CORPUS:
             assert a["title"] in p
 
-    def test_local_scores_are_passed_on(self):
-        """
-        The local filter's score is sent deliberately: it lets the reviewer say whether
-        the filtering ranked badly, not only whether the writing went astray.
-        """
-        assert "local score 9.0/10" in _build_audit_prompt("d", CORPUS)
+    def test_no_score_and_no_background_in_the_corpus(self):
+        """v2 corpus entries have no score and no background flag; the corpus is the
+        material of the trends only and the judge is told so."""
+        p = _build_audit_prompt("d", CORPUS)
+        assert "local score" not in p and "BACKGROUND" not in p
+        assert "kind: news" in p
+        assert "articles of the trends only" in p
 
     def test_full_text_is_passed_when_the_article_was_read(self):
         """
@@ -112,7 +112,7 @@ class TestPromptConstruction:
         """An article behind a paywall: the judge must know the digest only had the summary."""
         from trendsonar.nodes.audit import _format_corpus
         out = _format_corpus([dict(CORPUS[0], full_text=None)])
-        assert "RSS summary only (article NOT read in full)" in out
+        assert "Summary only (no full text available)" in out
         assert "Un résumé." in out
 
     def test_full_text_is_capped_and_says_so(self):
@@ -131,12 +131,12 @@ class TestPromptConstruction:
         """
         from trendsonar.nodes.audit import _format_corpus
         out = _format_corpus([dict(CORPUS[0], brief=None, full_text="Le texte complet.")])
-        assert "RSS summary only (article NOT read in full)" in out
+        assert "Summary only (no full text available)" in out
         assert "Le texte complet." not in out and "Un résumé." in out
 
     def test_missing_publication_date_does_not_crash(self):
         from trendsonar.nodes.audit import _format_corpus
-        assert "published  ·" in _format_corpus([dict(CORPUS[0], published=None)])
+        assert "published  " in _format_corpus([dict(CORPUS[0], published=None)])
 
     def test_source_distribution_is_computed(self):
         d = _source_distribution(CORPUS)
@@ -305,12 +305,20 @@ class TestNode:
         node = make_audit_node(_profile(tmp_path),
                                run_audit=lambda s, p, c: (_response(VERDICT), 50_000, 3_000, 5))
         res = node(_state())
-        assert AUDIT_SLOT not in res["digest_html"]
-        assert "COUNTER-REVIEW" in res["digest_html"]
+        # v2: the node renders nothing, it returns the result and the call's meta
+        assert "digest_html" not in res
         assert res["audit"]["overall"] == 6.0
+        meta = res["audit_meta"]
+        assert meta["model"] == "claude-opus-5" and meta["tokens_in"] == 50_000
+        assert meta["tokens_out"] == 3_000 and meta["searches"] == 5
+        assert meta["cost"] == pytest.approx(0.325) and meta["subscription"] is True
+        assert meta["notes"] == [] and meta["average"] is None and meta["n_history"] == 0
+        assert "failure" not in meta
         assert res["run_log"][-1]["icon"] == "🔍"
         assert "$0.325" in res["run_log"][-1]["summary"]
         assert not res.get("errors")
+        # what send renders from it
+        assert "COUNTER-REVIEW" in _render_audit(res["audit"], meta)
 
     def test_prompt_sent_to_the_reviewer_names_the_digest_language(self, tmp_path, monkeypatch):
         """The node passes digest_language(profile) to the prompt: "fr" becomes "French"."""
@@ -327,27 +335,14 @@ class TestNode:
         make_audit_node(profile, run_audit=spy)(_state())
         assert "in French" in seen["prompt"]
 
-    def test_section_is_placed_under_the_digest(self, tmp_path, monkeypatch):
-        """
-        The audit must be read immediately under the text it challenges, hence before the
-        sections anchored on the footer (sources, log, stats).
-        """
-        monkeypatch.chdir(tmp_path)
-        monkeypatch.setenv("TRENDSONAR_HOME", str(tmp_path))
-        html = f"<body>LE DIGEST {AUDIT_SLOT}<div>LES SOURCES</div><div class='footer'>f</div></body>"
-        node = make_audit_node(_profile(tmp_path),
-                               run_audit=lambda s, p, c: (_response(VERDICT), 1, 1, 0))
-        out = node(_state(html=html))["digest_html"]
-        assert out.index("LE DIGEST") < out.index("COUNTER-REVIEW") < out.index("LES SOURCES")
-
     def test_unreachable_reviewer(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("TRENDSONAR_HOME", str(tmp_path))
         def boom(s, p, c):
             raise RuntimeError("connection refused")
         res = make_audit_node(_profile(tmp_path), run_audit=boom)(_state())
-        assert AUDIT_SLOT not in res["digest_html"]        # marker removed despite the failure
-        assert "Digest" in res["digest_html"]              # the digest stays intact
+        assert "digest_html" not in res and res["audit"] == {}
+        assert "connection refused" in res["audit_meta"]["failure"]
         assert any("audit" in e for e in res["errors"])
         assert res["run_log"][-1]["icon"] == "⚠️"
 
@@ -366,7 +361,8 @@ class TestNode:
         res = make_audit_node(_profile(tmp_path),
                               run_audit=lambda s, p, c: ("I do not know", 10, 5, 0))(_state())
         assert "unusable" in res["run_log"][-1]["summary"]
-        assert AUDIT_SLOT not in res["digest_html"]
+        assert "unusable" in res["audit_meta"]["failure"] and res["audit"] == {}
+        assert res["errors"] and "digest_html" not in res
 
     def test_without_digest_no_audit_and_no_error(self, tmp_path, monkeypatch):
         """
@@ -380,14 +376,21 @@ class TestNode:
         res = make_audit_node(_profile(tmp_path), run_audit=never)(_state(digest_md="   "))
         assert not res.get("errors")
         assert "skipped" in res["run_log"][-1]["summary"]
-        assert AUDIT_SLOT not in res["digest_html"]
+        assert res["audit"] == {} and "digest_html" not in res
 
-    def test_empty_corpus(self, tmp_path, monkeypatch):
+    def test_a_week_without_trend_skips_the_audit(self, tmp_path, monkeypatch):
+        """The digest is the one-line chrome text and the corpus is empty: skipped with a
+        run-log line, never an error, and the reviewer is not called."""
+        from trendsonar.chrome import CHROME_EN
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("TRENDSONAR_HOME", str(tmp_path))
-        res = make_audit_node(_profile(tmp_path),
-                              run_audit=lambda s, p, c: (_response(VERDICT), 1, 1, 0))(_state(corpus=[]))
-        assert "corpus unavailable" in res["errors"][0]
+        def never(s, p, c):
+            raise AssertionError("the reviewer must not be called")
+        res = make_audit_node(_profile(tmp_path), run_audit=never)(
+            _state(digest_md=CHROME_EN["rp_no_trend"], corpus=[]))
+        assert not res.get("errors") and res["audit"] == {}
+        assert "no trend" in res["run_log"][-1]["summary"] and "skipped" in res["run_log"][-1]["summary"]
+        assert _render_audit(res["audit"], res["audit_meta"]) == ""
 
     def test_previous_errors_are_kept(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
@@ -417,7 +420,8 @@ class TestNode:
                                run_audit=lambda s, p, c: (_response(VERDICT), 1, 1, 0))
         node(_state())                       # first audit: no history
         res = node(_state())                 # second: the average of the previous one is displayed
-        assert "previous audits" in res["digest_html"]
+        assert res["audit_meta"]["n_history"] == 1 and res["audit_meta"]["average"] == 6.0
+        assert "previous audits" in _render_audit(res["audit"], res["audit_meta"])
 
 
 # ── The real call, simulated ──────────────────────────────────────────────────────
@@ -812,7 +816,8 @@ class TestClaudeCli:
         node = audit.make_audit_node(_profile(tmp_path))
         res = node(_state())
         assert calls and "audit: login ends soon — run /login" in res["errors"]
-        assert "covered by the Claude subscription" in res["digest_html"]
+        assert res["audit_meta"]["notes"] == ["login ends soon — run /login"]
+        assert "covered by the Claude subscription" in _render_audit(res["audit"], res["audit_meta"])
         assert res["run_log"][-1]["summary"].endswith(
             "60 000→9 000 tokens · $0.525 (API list price, billed to the Claude subscription)")
 
@@ -826,7 +831,8 @@ class TestClaudeCli:
         profile = _profile(tmp_path)
         profile["settings"]["audit"]["backend"] = "api"
         res = audit.make_audit_node(profile)(_state())
-        assert used == ["api"] and "covered by the Claude subscription" not in res["digest_html"]
+        assert used == ["api"] and res["audit_meta"]["subscription"] is False
+        assert "covered by the Claude subscription" not in _render_audit(res["audit"], res["audit_meta"])
 
 
     def test_unknown_backend_never_falls_back_to_the_paid_api(self, tmp_path, monkeypatch):
@@ -840,7 +846,7 @@ class TestClaudeCli:
         profile["settings"]["audit"]["backend"] = "claude-cli"
         res = audit.make_audit_node(profile)(_state())
         assert any("unknown audit.backend 'claude-cli'" in e for e in res["errors"])
-        assert AUDIT_SLOT not in res["digest_html"]          # digest intact, marker removed
+        assert "unknown audit.backend" in res["audit_meta"]["failure"]
 
     def test_backend_is_saved_with_the_audit(self, tmp_path, monkeypatch):
         import sqlite3
@@ -950,41 +956,43 @@ class TestDetailedReport:
         from trendsonar.nodes.audit import _format_checks
         assert _format_checks(None, None) == "Not available for this run."
         assert "Nothing flagged" in _format_checks([], [])
+        # v2: no trend-claim check any more, only figures and coverage
+        only_figures = _format_checks(None, [], {"figures_checked": 3})
+        assert "covered 3 citing line(s)." in only_figures and "Nothing flagged" in only_figures
+        assert "Trend claim" not in only_figures
 
-    def test_node_fills_both_slots_and_shows_notes(self, tmp_path, monkeypatch):
+    def test_notes_are_shown_in_the_audit_section(self, tmp_path, monkeypatch):
         from trendsonar.nodes import audit
-        from trendsonar.nodes.synthesize import AUDIT_REPORT_SLOT
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("TRENDSONAR_HOME", str(tmp_path))
-        html = f"<body>D {AUDIT_SLOT} x {AUDIT_REPORT_SLOT} RUN-LOG-MARK<div class='footer'>f</div></body>"
         node = audit.make_audit_node(_profile(tmp_path),
                                      run_audit=lambda *a: (_response(DETAILED), 1, 1, 0,
                                                            ["login ends soon"]))
-        res = node(_state(html=html))
-        out = res["digest_html"]
-        assert AUDIT_SLOT not in out and AUDIT_REPORT_SLOT not in out
-        assert out.index("DIGEST COUNTER-REVIEW") < out.index("FULL AUDIT REPORT") < out.index("RUN-LOG-MARK")
-        assert "⚠️ login ends soon" in out
+        res = node(_state())
+        assert "digest_html" not in res
+        assert "⚠️ login ends soon" in _render_audit(res["audit"], res["audit_meta"])
+        assert "FULL AUDIT REPORT" in audit._render_audit_report(res["audit"])
 
     def test_failure_is_visible_in_the_email(self, tmp_path, monkeypatch):
-        """The email's run log is rendered before the audit: the failure must show itself."""
+        """send renders from the state: the failure must travel in audit_meta."""
         from trendsonar.nodes import audit
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("TRENDSONAR_HOME", str(tmp_path))
         def down(*a): raise RuntimeError("You've hit your weekly limit")
         res = audit.make_audit_node(_profile(tmp_path), run_audit=down)(_state())
-        assert "Counter-review unavailable" in res["digest_html"]
-        assert "weekly limit" in res["digest_html"]
+        html = _render_audit(res["audit"], res["audit_meta"])
+        assert "Counter-review unavailable" in html and "weekly limit" in html
+        assert audit._render_audit_report(res["audit"]) == ""
 
 
 class TestReviewFixes:
     def test_pipeline_description_follows_settings(self):
         """Built from settings.yaml: a model change must be described as it is."""
         from trendsonar.nodes.audit import pipeline_description
-        d = pipeline_description({
+        d = " ".join(pipeline_description({
             "ollama": {"model_filter": "small:4b", "model_synthesize": "big:70b"},
-            "pipeline": {"min_sources_per_trend": 4, "min_article_chars": 2000}})
-        for expected in ("small:4b", "big:70b", "under 4", "2,000 characters"):
+            "pipeline": {"min_sources_per_trend": 4, "min_article_chars": 2000}}).split())
+        for expected in ("small:4b", "big:70b", "at least 4 distinct sites", "2,000 characters"):
             assert expected in d
 
     def test_the_judge_is_told_the_summary_focus(self):
@@ -997,17 +1005,16 @@ class TestReviewFixes:
     def test_pipeline_description_states_deliberate_leniency(self):
         """Without it the reviewer proposed per-paragraph counting, which CLAUDE.md rejects."""
         from trendsonar.nodes.audit import pipeline_description
-        d = pipeline_description({})
-        assert "section ON PURPOSE" in d and "never flagged, on purpose" in d
-        assert "not read in full are not checked" in d and "respect these choices" in d
+        d = " ".join(pipeline_description({}).split())
+        assert "when in doubt, the check stays silent" in d
+        assert "has no full text are not checked" in d and "respect these choices" in d
+        assert "section ON PURPOSE" not in d
 
     def test_checks_coverage_is_stated(self):
         from trendsonar.nodes.audit import _format_checks
-        silent = _format_checks([], [], {"figures_checked": 0, "trend_claims": 0,
-                                         "no_headings": True})
-        assert "silence proves nothing" in silent and "no section headings" in silent
-        ok = _format_checks([], [], {"figures_checked": 7, "trend_claims": 2,
-                                     "no_headings": False})
+        silent = _format_checks(None, [], {"figures_checked": 0})
+        assert "silence proves nothing" in silent
+        ok = _format_checks(None, [], {"figures_checked": 7})
         assert "covered 7 citing line(s)." in ok and "Nothing flagged" in ok
 
     def test_items_answered_as_objects_are_readable(self):
@@ -1016,13 +1023,22 @@ class TestReviewFixes:
         assert r["top_findings"] == ["A — B"] and r["strengths"] == ["C"]
 
 
-def test_pipeline_description_of_the_counted_digest():
-    """The judge must know that counting decided the signals and Python wrote the numbers."""
+def test_pipeline_description_of_the_v2_pipeline():
+    """The judge must know the v2 steps: no filter, theses, similarity, what a trend is."""
     from trendsonar.nodes.audit import pipeline_description
-    d = pipeline_description({"ollama": {"model_filter": "f:27b", "model_synthesize": "w:27b"}})
-    assert "written by this program, not" in d and "SUMMARY" in d and "f:27b" in d
-    assert "BRIEF" not in d and "section ON PURPOSE" in d
-    assert "700-1,000 characters" in d
+    d = " ".join(pipeline_description(
+        {"ollama": {"model_filter": "f:27b", "model_synthesize": "w:27b"}}).split())
+    assert "f:27b" in d and "w:27b" in d
+    assert "NO relevance filter" in d and "theses" in d and "Similarity" in d
+    assert "bge-m3" in d and "BEFORE the week" in d and "at least 3 distinct sites" in d
+    assert "word for word" in d and "figure" in d
+    assert "ONLY the articles of the trends" in d
+    # the removed v1 steps are gone
+    for gone in ("theme registry", "SPIKE", "fact of the week", "DOSSIER", "BACKGROUND"):
+        assert gone not in d
+    # the claude backend names its model for both roles
+    c = pipeline_description({"llm": {"backend": "claude_code", "claude_model": "sonnet"}})
+    assert "sonnet" in c and "f:27b" not in c
 
 
 def test_the_judge_gets_the_reader_brief_as_context(tmp_path):
@@ -1034,14 +1050,10 @@ def test_the_judge_gets_the_reader_brief_as_context(tmp_path):
 
 # ── the letter, its dossier and the clarity criterion (2026-12-03) ───────────
 
-def test_the_judge_reads_the_dossier_and_rates_clarity():
-    p = _build_audit_prompt("## Un fait\n\nTexte [1].", CORPUS,
-                            dossier="### Un fait\n- claim → [1], probable")
-    assert "The writer's dossier, shown to the reader under the review" in p
-    assert "claim → [1], probable" in p and '"clarity": 0' in p
-    assert "six criteria" in p and "`clarity` is not part of it" in p
-    head = _build_audit_prompt("d", CORPUS).split("## How this review")[0]
-    assert "<dossier>" not in head and "produced no dossier" in head
+def test_the_prompt_has_no_dossier_and_rates_clarity():
+    p = _build_audit_prompt("## Un fait\n\nTexte [1].", CORPUS)
+    assert "dossier" not in p.lower()
+    assert '"clarity": 0' in p and "six criteria" in p and "`clarity` is not part of it" in p
 
 
 def test_clarity_is_stored_and_old_tables_are_migrated(tmp_path):
@@ -1057,22 +1069,6 @@ def test_clarity_is_stored_and_old_tables_are_migrated(tmp_path):
     save_audit(db, "2026-12-03", "p", "m", {**VERDICT, "clarity": 8}, 1, 1, 0.0)
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT clarity FROM digest_audits").fetchone()[0] == 8
-
-
-def test_the_node_passes_the_dossier_to_the_judge(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("TRENDSONAR_HOME", str(tmp_path))
-    seen = {}
-
-    def spy(system, prompt, cfg):
-        seen["prompt"] = prompt
-        return _response(VERDICT), 1, 1, 0
-
-    state = {**_state(), "dossier_md": "### Sujet\n- claim → [1], probable"}
-    make_audit_node(_profile(tmp_path), run_audit=spy)(state)
-    assert "claim → [1], probable" in seen["prompt"]
-    make_audit_node(_profile(tmp_path), run_audit=spy)(_state())
-    assert "produced no dossier" in seen["prompt"]
 
 
 def test_a_reply_rating_only_clarity_is_unusable():
