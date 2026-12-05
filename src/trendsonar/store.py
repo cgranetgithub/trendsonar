@@ -460,3 +460,31 @@ def load_links(db_path, article_id: str | None = None) -> list[dict]:
                             params).fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+
+def thesis_refs(db_path) -> list[dict]:
+    """
+    Every stored thesis that has a vector, with what the similarity step needs about its
+    article — no full text, so the whole history fits in memory: [{"article_id", "idx",
+    "text", "vector", "source", "published", "kind", "title", "url"}].
+    """
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT a.id, a.title, a.source, a.url, a.published, a.kind, a.theses, "
+            "v.idx, v.vector FROM thesis_vectors v JOIN articles a ON a.id = v.article_id "
+            "WHERE a.analysed_at IS NOT NULL ORDER BY a.id, v.idx").fetchall()
+    conn.close()
+    out = []
+    for r in rows:
+        try:
+            theses = json.loads(r["theses"]) if r["theses"] else []
+        except ValueError:
+            theses = []
+        if r["idx"] >= len(theses):
+            continue  # a vector without its thesis (should not happen): skipped
+        out.append({"article_id": r["id"], "idx": r["idx"],
+                    "text": theses[r["idx"]].get("text") or "", "vector": bytes(r["vector"]),
+                    "source": r["source"] or "", "published": r["published"] or "",
+                    "kind": r["kind"] or "", "title": r["title"] or "", "url": r["url"] or ""})
+    return out

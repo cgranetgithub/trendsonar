@@ -149,21 +149,24 @@ class TestFeatures:
         assert not {"regulatory", "accounts"} & nodes
 
     def test_v2_pipeline_order(self, tmp_path):
-        """collect → clean → analyse → [regulatory] → [accounts] → send (v2, lot 1)."""
+        """collect → clean → analyse → similar → [regulatory] → digest → check → [accounts]
+        → [audit] → render → send (v2)."""
         from trendsonar.graph import build_graph
 
         def edges(profile):
             return {(e.source, e.target) for e in build_graph(profile).get_graph().edges}
 
         plain = edges(load_profile("p", _home(tmp_path / "plain")))
-        assert {("collect", "clean"), ("clean", "analyse"), ("analyse", "send")} <= plain
+        assert {("collect", "clean"), ("clean", "analyse"), ("analyse", "similar"),
+                ("similar", "digest"), ("digest", "check"), ("check", "render"),
+                ("render", "send")} <= plain
 
         paths = _home(tmp_path, profile={"features": ["regulatory", "accounts"]}, name="reg")
         shutil.copy(FIXTURES / "regulatory_calendar.yaml", paths.profile_dir("reg"))
         shutil.copy(FIXTURES / "accounts.yaml", paths.profile_dir("reg"))
         reg = edges(load_profile("reg", paths))
-        assert {("analyse", "regulatory"), ("regulatory", "accounts"),
-                ("accounts", "send")} <= reg
+        assert {("similar", "regulatory"), ("regulatory", "digest"), ("check", "accounts"),
+                ("accounts", "render")} <= reg
 
 
 class TestDigestLanguage:

@@ -29,7 +29,6 @@ from trendsonar.nodes.accounts import (
     normalize,
     render_signals,
 )
-from trendsonar.nodes.synthesize import AUDIT_SLOT
 from trendsonar.paths import Paths
 
 NOW = datetime(2026, 10, 7, 12, 0, tzinfo=timezone.utc)
@@ -141,12 +140,10 @@ class TestTitleAndFile:
         node = make_accounts_node({"name": "agency", "paths": paths})
         recent = datetime.now(timezone.utc).isoformat()
         state = {
-            "digest_html": f"<p>digest</p>{AUDIT_SLOT}<div class='footer'></div>",
             "articles_raw": [{"title": "Océanide lance une gamme réparable", "summary": "",
                               "url": "u", "source": "Points de Vente", "published": recent}],
             "run_log": [], "errors": [],
         }
         out = node(state)
-        assert RAW["settings"]["title"] in out["digest_html"]
-        assert LAUNCH in out["digest_html"]
-        assert AUDIT_SLOT in out["digest_html"]
+        assert RAW["settings"]["title"] in out["accounts_html"]
+        assert LAUNCH in out["accounts_html"]

@@ -71,8 +71,9 @@ class WatchState(TypedDict):
     # ── features ──
     regulatory_context: str           # HTML box of the regulatory deadlines (`regulatory`)
     regulatory_prompt: str            # same calendar as text, for the synthesis prompt
-    digest_html: str                  # v1 key still written by the accounts node (its box
-                                      # is inserted there); the v2 email is `email_html`
+    audit_meta: dict                  # the audit call: model, tokens, cost, or "failure"
+    writer_model: str                 # the model that wrote the digest ("" without a digest)
+    accounts_html: str                # box of the accounts feature (rendered in the email)
     # ── send ──
     email_html: str                   # the email body, rendered before send (report.py)
     report_html: str                  # the full step-by-step report, attached and archived

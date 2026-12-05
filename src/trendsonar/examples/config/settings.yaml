@@ -64,6 +64,21 @@ pipeline:
   # Raising this threshold makes digests rarer and safer — that is the intended direction.
   min_sources_per_trend: 3
 
+# Per-article analysis (v2): summary, theses with verified quotes, themes, kind — one call
+# per article by ollama.model_filter, one bge-m3 vector per thesis (ollama.model_embed).
+analysis:
+  # Calls in parallel with the Claude backend only (`claude -p` processes are independent;
+  # Ollama serves one request at a time on one GPU)
+  workers: 4
+
+# Similarity (v2): which theses of the week come back from earlier articles of other sites.
+# A trend = at least pipeline.min_sources_per_trend distinct sites (press releases
+# excluded), one of them published before the window.
+similarity:
+  candidates: 6        # best earlier theses compared with each thesis of the week
+  min_cosine: 0.70     # bge-m3 cosine under which a pair is not even shown to the judge
+  max_trends: 3        # trends developed in the digest (the others are in the report)
+
 # Counter-review of the digest by a frontier model — DISABLED by default.
 #
 # The pipeline stays 100% local as long as `enabled` is false: the node is not even

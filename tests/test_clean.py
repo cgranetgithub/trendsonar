@@ -240,12 +240,16 @@ def test_nothing_collected(tmp_path, downloads):
     assert out["run_log"][-1]["icon"] == "🧹"
 
 
-def test_the_lot1_graph_runs_end_to_end(tmp_path, downloads, monkeypatch):
+def test_the_v2_graph_runs_end_to_end(tmp_path, downloads, monkeypatch):
     """
-    collect → clean → analyse (placeholder) → send through LangGraph, feeds and pages
-    simulated: every key a node returns must be declared in WatchState, and the week must
-    reach the end of the run.
+    The whole v2 graph through LangGraph — collect → clean → analyse → similar → digest →
+    check → render → send — with feeds, pages, the analysis model and the embeddings
+    simulated: every key a node returns must be declared in WatchState, the week must reach
+    the end of the run analysed, and the email must be written (file delivery).
     """
+    from array import array
+    from types import SimpleNamespace
+    from trendsonar.nodes import analyse as an
     import httpx
     import yaml
     from trendsonar.config import load_profile
@@ -272,9 +276,22 @@ def test_the_lot1_graph_runs_end_to_end(tmp_path, downloads, monkeypatch):
     monkeypatch.setattr(col.httpx, "Client", lambda **kw: real_client(
         transport=httpx.MockTransport(lambda r: httpx.Response(200, content=feed)), **kw))
 
+    answer = ('{"summary": "The article explains a technique.", "theses": [{"text": '
+              '"A technique becomes common.", "quote": "not in the text at all, invented"}], '
+              '"themes": ["technique"], "kind": "analysis"}')
+    monkeypatch.setattr(an, "analysis_llm", lambda settings: SimpleNamespace(
+        invoke=lambda messages: SimpleNamespace(content=answer, response_metadata={})))
+    monkeypatch.setattr(an.analysis, "embed_texts", lambda url, model, texts: [
+        array("f", [1.0, 0.0, 0.0]).tobytes() for _ in texts])
+
     result = build_graph(load_profile("p", paths)).invoke(initial_state("p", "2026-12-05"))
     assert result["collected"] and result["window"]["start"] == "2026-11-28"
     assert [r["status"] for r in result["clean_report"]] == ["ok"]
     assert [a["url"] for a in result["week"]] == ["https://a.example/ok"]
-    assert [e["node"] for e in result["run_log"]] == ["collect", "clean", "analyse", "send"]
-    assert result["run_log"][-1]["icon"] == "📭"     # nothing rendered yet in this lot
+    assert result["week"][0]["summary"] == "The article explains a technique."
+    assert result["week"][0]["theses"][0]["quote_ok"] is False
+    assert [e["node"] for e in result["run_log"]] == [
+        "collect", "clean", "analyse", "similar", "digest", "check", "render", "send"]
+    assert result["similar"]["trends"] == []          # one article: nothing comes back
+    assert "The article explains a technique." in result["email_html"]
+    assert result["report_html"] and result["run_log"][-1]["icon"] != "📭"

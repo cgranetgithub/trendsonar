@@ -224,10 +224,62 @@ def initial_state(profile_name: str, run_date: str) -> WatchState:
         "audit": {},
         "regulatory_context": "",
         "regulatory_prompt": "",
-        "digest_html": "",
+        "audit_meta": {},
+        "writer_model": "",
+        "accounts_html": "",
         "email_html": "",
         "report_html": "",
     }
+
+
+def backfill(profile_name: str, paths: Paths | None = None, llm: str | None = None,
+             limit: int | None = None) -> int:
+    """
+    `trendsonar backfill`: analyses every article of the base read in full and not analysed
+    yet (summary, theses, quotes, vectors), oldest first, each stored as soon as it is done —
+    an interrupted backfill resumes where it stopped. The similarity step compares the
+    week's theses with these: without a backfill, nothing can "come back" for weeks.
+    With `--llm claude:<model>` it fills that model's own database (seeded from the local
+    one on first use, see llm.use_model_data), with `analysis.workers` calls in parallel.
+    Returns an exit code.
+    """
+    from trendsonar import store
+    from trendsonar.nodes.analyse import analyse_rows
+    from trendsonar.nodes.fulltext import min_article_chars
+    from trendsonar.paths import profile_paths
+    try:
+        profile = load_profile(profile_name, paths)
+        if llm:
+            apply_llm_override(profile["settings"], llm)
+    except (ConfigError, ValueError) as e:
+        print(f"[{profile_name}] ❌ {e}", file=sys.stderr)
+        return 2
+    select_model_data(profile)
+    missing = check_models(profile)
+    if missing:
+        print(f"[{profile_name}] ❌ model(s) not available: {missing}")
+        return 1
+    db_path = profile_paths(profile).db(profile_name)
+    store.init_db(db_path, min_article_chars(profile["settings"]["pipeline"]))
+    rows = store.pending_analysis(db_path)
+    if limit:
+        rows = rows[:limit]
+    print(f"[{profile_name}] backfill: {len(rows)} article(s) to analyse → {db_path}")
+    t0 = time.monotonic()
+
+    def progress(i, n, row, outcome):
+        elapsed = time.monotonic() - t0
+        eta = elapsed / i * (n - i)
+        print(f"  {i}/{n} {'✓' if outcome == 'ok' else '✗ ' + outcome[:120]} "
+              f"{(row.get('title') or '')[:70]} · {elapsed / 60:.0f} min, ~{eta / 60:.0f} left",
+              flush=True)
+
+    report = analyse_rows(profile, rows, progress=progress)
+    print(f"[{profile_name}] backfill done: {report['new']} analysed, "
+          f"{len(report['failed'])} failed (retried next time), {report['no_vector']} without "
+          f"vectors, {report['theses']} theses · {report['tokens_in']:,}→"
+          f"{report['tokens_out']:,} tokens · {(time.monotonic() - t0) / 60:.0f} min")
+    return 0 if not report["failed"] else 1
 
 
 def run(profile_name: str, force: bool = False, dry_run: bool = False,
@@ -507,6 +559,14 @@ def build_parser() -> argparse.ArgumentParser:
                            "sources (--profile)")
     configure_p.add_argument("--llm", default=None, help=llm_help)
 
+    backfill_p = sub.add_parser(
+        "backfill", parents=[home],
+        help="Analyse every stored article not analysed yet (theses for the similarity step)")
+    backfill_p.add_argument("--profile", required=True)
+    backfill_p.add_argument("--llm", default=None, help=llm_help)
+    backfill_p.add_argument("--limit", type=int, default=None,
+                            help="Analyse at most N articles (oldest first)")
+
     sub.add_parser("init", parents=[home],
                    help="Create a configuration folder from the shipped examples")
 
@@ -540,6 +600,8 @@ def main(argv: list[str] | None = None):
         from trendsonar.configure import configure
         sys.exit(configure(paths, profile_name=args.profile, llm_spec=args.llm,
                            sources_only=args.sources, validate_only=args.validate))
+    if args.command == "backfill":
+        sys.exit(backfill(args.profile, paths, llm=args.llm, limit=args.limit))
     if args.command == "run":
         run(args.profile, force=args.force, dry_run=args.dry_run, paths=paths,
             llm=args.llm, no_collect=args.no_collect)

@@ -544,6 +544,10 @@ def render_email(state: dict, t: dict | None = None, display_name: str = "",
     if state.get("digest_md"):
         parts.append(_md_to_html(state["digest_md"]))
     parts.append(render_figures(state.get("figures") or [], t))
+    # the feature boxes, rendered by their own nodes (verified regulatory calendar,
+    # signals on followed companies); empty when the feature is off or has nothing
+    parts.append(state.get("regulatory_context") or "")
+    parts.append(state.get("accounts_html") or "")
     parts.append(_render_audit(state.get("audit") or {}, state.get("audit_meta") or {}, t))
 
     tallies_html = render_tallies(state, t)
