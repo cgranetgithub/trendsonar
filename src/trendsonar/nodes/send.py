@@ -10,6 +10,7 @@ from email.mime.text import MIMEText
 
 from trendsonar import store
 from trendsonar.chrome import chrome
+from trendsonar.llm import backend, model_name
 from trendsonar.paths import profile_paths
 
 
@@ -257,6 +258,11 @@ def make_send_node(profile: dict):
                            if subject_template else
                            chrome(profile, translate=False)["subject"].format(
                                name=display_name, date=run_date))
+                # A Claude run names its model in the subject: the maintainer receives the
+                # local and the Claude newsletter of the same week side by side and must
+                # tell them apart from the inbox
+                if backend(settings) == "claude_code":
+                    subject += f" · {model_name(settings, 'synthesize')}"
                 msg = build_message(email_html, report_html, subject, sender, recipient,
                                     profile_name, run_date)
                 n_attempts = _deliver(smtp_cfg, sender, password, msg, profile_name)

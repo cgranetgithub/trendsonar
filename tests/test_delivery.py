@@ -136,6 +136,13 @@ class TestSmtpDelivery:
         assert _last_sent(profile["paths"], "p") == "2026-11-28"
         assert "report attached" in out["run_log"][-1]["summary"]
 
+    def test_a_claude_run_names_its_model_in_the_subject(self, tmp_path, monkeypatch):
+        sent = self._sent(monkeypatch)
+        profile = _smtp_profile(tmp_path)
+        profile["settings"]["llm"] = {"backend": "claude_code", "claude_model": "sonnet"}
+        make_send_node(profile)(_state())
+        assert sent[0]["Subject"] == "S 2026-11-28 · sonnet"
+
     def test_without_report_no_attachment(self, tmp_path, monkeypatch):
         sent = self._sent(monkeypatch)
         make_send_node(_smtp_profile(tmp_path))(_state(report_html=""))
