@@ -378,49 +378,38 @@ def section_analysis(state: dict, t: dict | None = None) -> str:
 
 def section_similar(state: dict, t: dict | None = None) -> str:
     """
-    5. Similarities and subjects. Per week thesis that has candidates: the thesis, then a
-    table (cosine with two decimals, verdict, site, date, linked title, candidate thesis);
-    then the subjects (thesis text(s), number of sites, first to last date, trend or not
-    with the reason), trends highlighted. "" without similarity data.
+    5. Similarities and subjects, in the order a reader checks them:
+    - the subjects first (trends highlighted), each with its articles in date order (site,
+      date, linked title) so that every counted site can be opened;
+    - then each week thesis that has at least one link: a table of its linked candidates
+      (cosine with two decimals, verdict, site, date, linked title, candidate thesis) and a
+      line counting the candidates judged unrelated;
+    - then the theses with no link, one line each (candidates all unrelated, or none above
+      the cosine threshold).
+    Unrelated candidates are counted, not listed: listing them made this section 1.1 MB of
+    a 1.6 MB report on the first real run (2026-12-05). "" without similarity data.
     """
     t = t or CHROME_EN
     sim = state.get("similar") or {}
-    theses = [th for th in sim.get("theses") or [] if th.get("candidates")]
+    all_theses = sim.get("theses") or []
     subjects = sim.get("subjects") or []
-    if not (theses or subjects):
+    if not (any(th.get("candidates") for th in all_theses) or subjects):
         return ""
     out = [_heading(t, "rp_h_similar")]
 
-    for th in theses:
-        rows = []
-        for c in th["candidates"]:
-            verdict = c.get("verdict") or ""
-            known = verdict in LINK_VERDICTS + ("unrelated",)
-            vlabel = html_text(t, f"rp_v_{verdict}") if known else _esc(verdict)
-            color = GREY if verdict == "unrelated" else NAVY
-            cos = c.get("cosine")
-            rows.append("<tr>"
-                        + _td(f"{cos:.2f}" if isinstance(cos, (int, float)) else "",
-                              "white-space:nowrap;")
-                        + _td(f"<span style='color:{color}'>{vlabel}</span>")
-                        + _td(_esc(c.get("source")))
-                        + _td(_esc(_day(c.get("published"))), "white-space:nowrap;")
-                        + _td(_link(c.get("url"), c.get("title") or c.get("url") or "—"))
-                        + _td(_esc(c.get("text"))) + "</tr>")
-        head = "".join(_th(html_text(t, k)) for k in
-                       ("rp_col_cosine", "rp_col_verdict", "rp_col_site", "rp_col_date",
-                        "rp_col_title", "rp_col_thesis"))
-        out.append(f"<div style='margin:18px 0 2px;font-weight:600;font-size:0.9em'>"
-                   f"{_esc(th.get('text'))}</div>"
-                   f"<table style='{TABLE}'><thead><tr>{head}</tr></thead>"
-                   f"<tbody>{''.join(rows)}</tbody></table>")
+    # article id -> (site, date, title, url), from the week theses and their candidates
+    meta: dict = {}
+    for th in all_theses:
+        meta.setdefault(th.get("article_id"), th)
+        for c in th.get("candidates") or []:
+            meta.setdefault(c.get("article_id"), c)
 
     if subjects:
         out.append(f"<h3 style='{H3}'>{html_text(t, 'rp_subjects_title')}</h3>")
         # (article id, thesis index) -> text, to name each subject by its week theses
-        texts = {(th.get("article_id"), th.get("idx")): th.get("text")
-                 for th in sim.get("theses") or []}
-        for s in subjects:
+        texts = {(th.get("article_id"), th.get("idx")): th.get("text") for th in all_theses}
+        ordered = sorted(subjects, key=lambda s: (not s.get("trend"), -(s.get("sites") or 0)))
+        for s in ordered:
             trend = bool(s.get("trend"))
             names = "<br>".join(_esc(texts.get(tuple(k), "")) for k in s.get("theses") or [])
             dates = f"{_esc(_day(s.get('first')))} – {_esc(_day(s.get('last')))}"
@@ -430,11 +419,66 @@ def section_similar(state: dict, t: dict | None = None) -> str:
             reason = f" — {_esc(s.get('reason'))}" if s.get("reason") else ""
             bg = ("background:#eaf6ee;border-left:4px solid #1e8449;" if trend
                   else "background:#fff;border-left:4px solid #ddd;")
+            arts = sorted((meta[a] for a in s.get("articles") or [] if a in meta),
+                          key=lambda m: m.get("published") or "")
+            lines = "".join(
+                f"<div style='margin:2px 0 2px 10px'>{_esc(_day(m.get('published')))} · "
+                f"{_esc(m.get('source'))} · {_link(m.get('url'), m.get('title') or m.get('url') or '—')}"
+                f"</div>" for m in arts)
             out.append(f"<div style='{bg}padding:8px 12px;margin:8px 0;font-size:0.88em'>"
                        f"<div style='font-weight:600'>{names}</div>"
                        f"<div style='{SMALL}'>"
                        f"{html_text(t, 'rp_sites', n=_esc(s.get('sites', 0)))}"
-                       f" · {dates} · {verdict}{reason}</div></div>")
+                       f" · {dates} · {verdict}{reason}</div>{lines}</div>")
+
+    linked, unlinked = [], []
+    for th in all_theses:
+        cands = th.get("candidates") or []
+        (linked if any(c.get("verdict") in LINK_VERDICTS for c in cands) else unlinked).append(th)
+
+    if linked:
+        out.append(f"<h3 style='{H3}'>{html_text(t, 'rp_links_title')}</h3>")
+        head = "".join(_th(html_text(t, k)) for k in
+                       ("rp_col_cosine", "rp_col_verdict", "rp_col_site", "rp_col_date",
+                        "rp_col_title", "rp_col_thesis"))
+    for th in linked:
+        rows = []
+        n_unrelated = 0
+        for c in th["candidates"]:
+            verdict = c.get("verdict") or ""
+            if verdict not in LINK_VERDICTS:
+                n_unrelated += 1
+                continue
+            cos = c.get("cosine")
+            rows.append("<tr>"
+                        + _td(f"{cos:.2f}" if isinstance(cos, (int, float)) else "",
+                              "white-space:nowrap;")
+                        + _td(f"<span style='color:{NAVY}'>"
+                              f"{html_text(t, f'rp_v_{verdict}')}</span>")
+                        + _td(_esc(c.get("source")))
+                        + _td(_esc(_day(c.get("published"))), "white-space:nowrap;")
+                        + _td(_link(c.get("url"), c.get("title") or c.get("url") or "—"))
+                        + _td(_esc(c.get("text"))) + "</tr>")
+        more = (f"<div style='{SMALL}margin:2px 0 0'>"
+                f"{html_text(t, 'rp_unrelated_more', n=n_unrelated)}</div>"
+                if n_unrelated else "")
+        out.append(f"<div style='margin:18px 0 2px;font-weight:600;font-size:0.9em'>"
+                   f"{_esc(th.get('text'))} <span style='{SMALL}font-weight:400'>"
+                   f"{_esc(th.get('source'))} · {_esc(_day(th.get('published')))}</span></div>"
+                   f"<table style='{TABLE}'><thead><tr>{head}</tr></thead>"
+                   f"<tbody>{''.join(rows)}</tbody></table>{more}")
+
+    if unlinked:
+        out.append(f"<h3 style='{H3}'>{html_text(t, 'rp_no_link_title')}</h3>")
+        for th in unlinked:
+            cands = th.get("candidates") or []
+            if cands:
+                best = max((c.get("cosine") or 0) for c in cands)
+                note = html_text(t, "rp_all_unrelated", n=len(cands), cos=f"{best:.2f}")
+            else:
+                note = html_text(t, "rp_no_candidate")
+            out.append(f"<div style='margin:3px 0;font-size:0.85em'>{_esc(th.get('text'))} "
+                       f"<span style='{SMALL}'>{_esc(th.get('source'))} · {note}</span></div>")
     return "".join(out)
 
 

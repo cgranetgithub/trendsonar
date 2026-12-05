@@ -223,6 +223,11 @@ CHROME_EN = {
     "rp_trend_yes": "trend",
     "rp_trend_no": "not a trend",
     "rp_attached": "The full report of every step is attached.",
+    "rp_links_title": "Theses of the week and their links",
+    "rp_unrelated_more": "+ {n} other candidate(s) judged unrelated",
+    "rp_no_link_title": "Theses of the week with no link",
+    "rp_all_unrelated": "{n} candidate(s), all judged unrelated (best cosine {cos})",
+    "rp_no_candidate": "no earlier thesis above the cosine threshold",
     "rp_no_trend": "No subject comes back this week: no thesis of the week is put forward by "
                    "enough independent sites, earlier ones included. The newsletter below "
                    "covers every article read.",
@@ -415,6 +420,11 @@ CHROME_FR = {
     "rp_trend_yes": "tendance",
     "rp_trend_no": "pas une tendance",
     "rp_attached": "Le rapport complet de chaque étape est en pièce jointe.",
+    "rp_links_title": "Thèses de la semaine et leurs liens",
+    "rp_unrelated_more": "+ {n} autre(s) candidat(s) jugé(s) sans rapport",
+    "rp_no_link_title": "Thèses de la semaine sans lien",
+    "rp_all_unrelated": "{n} candidat(s), tous jugés sans rapport (meilleur cosinus {cos})",
+    "rp_no_candidate": "aucune thèse antérieure au-dessus du seuil de cosinus",
     "rp_no_trend": "Aucun sujet ne revient cette semaine : aucune thèse de la semaine n'est "
                    "défendue par assez de sites indépendants, en comptant les plus anciens. "
                    "La newsletter ci-dessous couvre tous les articles lus.",

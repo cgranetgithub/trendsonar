@@ -278,3 +278,33 @@ def test_report_keys_in_both_catalogs():
     for k in en:
         assert (sorted(re.findall(r"\{(\w+)\}", CHROME_EN[k]))
                 == sorted(re.findall(r"\{(\w+)\}", CHROME_FR[k]))), k
+
+
+def test_similar_section_counts_unrelated_candidates_and_lists_subject_articles():
+    """Unrelated candidates are counted, not listed; each subject names its articles."""
+    from trendsonar.report import section_similar
+    cand = lambda aid, verdict, cos: {"article_id": aid, "idx": 0, "text": f"cand {aid}",
+                                      "cosine": cos, "verdict": verdict, "source": f"s-{aid}",
+                                      "published": "2026-10-01", "url": f"https://x/{aid}",
+                                      "title": f"T {aid}"}
+    state = {"similar": {
+        "theses": [
+            {"article_id": "w", "idx": 0, "text": "linked thesis", "source": "s-w",
+             "published": "2026-12-02", "url": "https://x/w", "title": "T w",
+             "candidates": [cand("a", "same_claim", 0.8), cand("b", "unrelated", 0.7),
+                            cand("c", "unrelated", 0.65)]},
+            {"article_id": "w", "idx": 1, "text": "lonely thesis", "source": "s-w",
+             "published": "2026-12-02", "url": "https://x/w", "title": "T w",
+             "candidates": [cand("d", "unrelated", 0.66)]},
+            {"article_id": "w", "idx": 2, "text": "no candidate thesis", "source": "s-w",
+             "published": "2026-12-02", "url": "https://x/w", "title": "T w",
+             "candidates": []}],
+        "subjects": [{"theses": [("w", 0)], "articles": ["w", "a"], "sites": 2,
+                      "first": "2026-10-01", "last": "2026-12-02", "trend": False,
+                      "reason": "only 2 sites"}]}}
+    html = section_similar(state)
+    assert "cand a" in html and "cand b" not in html and "cand d" not in html
+    assert "+ 2 other candidate(s) judged unrelated" in html
+    assert "1 candidate(s), all judged unrelated (best cosine 0.66)" in html
+    assert "no earlier thesis above the cosine threshold" in html
+    assert 'href="https://x/a"' in html or "href='https://x/a'" in html
