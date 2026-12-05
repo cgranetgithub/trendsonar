@@ -73,7 +73,9 @@ analysis:
 # excluded), one of them published before the window.
 similarity:
   candidates: 6        # best earlier theses compared with each thesis of the week
-  min_cosine: 0.70     # bge-m3 cosine under which a pair is not even shown to the judge
+  min_cosine: 0.62     # bge-m3 cosine under which a pair is not even shown to the judge
+                       # (calibrated 2026-12-05: same-claim pairs of French theses sit at
+                       # 0.64-0.86; under 0.62, only theses sharing a field, not an object)
   max_trends: 3        # trends developed in the digest (the others are in the report)
 
 # Counter-review of the digest by a frontier model — DISABLED by default.

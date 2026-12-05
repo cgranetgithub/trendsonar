@@ -28,7 +28,7 @@ from langchain_core.messages import HumanMessage
 from trendsonar.llm import clean_json
 
 DEFAULT_CANDIDATES = 6
-DEFAULT_MIN_COSINE = 0.70
+DEFAULT_MIN_COSINE = 0.62
 DEFAULT_MAX_TRENDS = 3
 
 # Closed list of verdicts; anything else the model writes counts as "unrelated".
